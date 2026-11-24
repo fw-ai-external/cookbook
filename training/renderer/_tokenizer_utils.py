@@ -11,6 +11,7 @@ import os
 from collections.abc import Callable
 from functools import cache
 from typing import TYPE_CHECKING, Any, TypeAlias
+from training.kimi_k2_identity import get_k2_profile
 
 from training.tokenizer_identity import (
     is_code_free_model_name,
@@ -152,18 +153,43 @@ def _get_hf_tokenizer(
 
     patch_duplicate_mistral_regex_kwarg()
 
-    model_name = model_name.split(":")[0]
+    if not os.path.isdir(model_name):
+        model_name = model_name.split(":")[0]
+
+    local_base = base_model is not None and os.path.isdir(base_model)
+    base_context = None if local_base else base_model
+    independent_code_free_context = any(
+        is_code_free_model_name(name)
+        or is_standard_tokenizer_model_name(name)
+        or is_standard_tokenizer_renderer_name(name)
+        for name in (renderer_name, base_context)
+    ) or (
+        local_base
+        and (
+            is_standard_tokenizer_model_name(base_model)
+            or requires_code_free_tokenizer_loading(base_model, local_files_only=True)
+        )
+    )
 
     # The selected V4/V4.1 renderer or base model is independent of mutable artifact
     # identity. All signals constrain loading to installed code; none enables code.
     if os.path.isdir(model_name):
-        if is_kimi_k3_k31_model_name(base_model) or is_kimi_k3_k31_tokenizer_source(model_name):
+        if (
+            is_kimi_k3_k31_model_name(base_context)
+            or (local_base and is_kimi_k3_k31_tokenizer_source(base_model, local_files_only=True))
+            or is_kimi_k3_k31_tokenizer_source(model_name)
+        ):
             # Recognized reviewed Kimi K3/K3.1 data: build the native fast
             # tokenizer from reviewed installed code; checkpoint Python
             # stays inert even under an explicit remote-code request.
             from training.utils.kimi_native_tokenizer import load_native_tokenizer
 
             return load_native_tokenizer(model_name)
+        if not independent_code_free_context and (profile := get_k2_profile(model_name, base_model=base_model)):
+            # lazy: only selected K2 sources need an installed tiktoken reader.
+            from training.utils.kimi_k2_tokenizer import load_k2_tokenizer
+
+            return load_k2_tokenizer(model_name, local_files_only=True, profile=profile)
         if is_minimax_m2_tokenizer_source(model_name) or any(
             is_minimax_m2_model_name(name) for name in (base_model, renderer_name)
         ):
@@ -171,10 +197,7 @@ def _get_hf_tokenizer(
         return AutoTokenizer.from_pretrained(
             model_name,
             trust_remote_code=(
-                not is_code_free_model_name(renderer_name)
-                and not is_code_free_model_name(base_model)
-                and not is_standard_tokenizer_renderer_name(renderer_name)
-                and not is_standard_tokenizer_model_name(base_model)
+                not independent_code_free_context
                 and not is_standard_tokenizer_model_name(model_name)
                 and not requires_code_free_tokenizer_loading(model_name)
             ),
@@ -188,16 +211,14 @@ def _get_hf_tokenizer(
     if os.environ.get("HF_TRUST_REMOTE_CODE", "").lower() in ("1", "true", "yes"):
         kwargs["trust_remote_code"] = True
 
-    # Kimi K2 models require the custom TikTokenTokenizer, which overrides
-    # apply_chat_template to format tool declarations as TypeScript. AutoTokenizer
-    # cannot be relied on to resolve it: on some platforms (x86_64 + certain
-    # transformers releases) the model is forced through TokenizersBackend, and on
-    # K2.5/K2.6 AutoTokenizer.from_pretrained raises outright ("Couldn't instantiate
-    # the backend tokenizer ...") instead of using Kimi's tokenization_kimi auto-map.
-    # Load the custom class directly so the result is correct regardless of the
-    # installed transformers version.
+    # Installed K2 readers preserve profile-specific JSON/TypeScript tool
+    # formatting; AutoTokenizer must not resolve the checkpoint's Python class.
     revision = _KIMI_TOKENIZER_REVISIONS.get(model_name)
-    if is_kimi_k3_k31_model_name(base_model) or is_kimi_k3_k31_tokenizer_source(model_name, revision=revision):
+    if (
+        is_kimi_k3_k31_model_name(base_context)
+        or (local_base and is_kimi_k3_k31_tokenizer_source(base_model, local_files_only=True))
+        or is_kimi_k3_k31_tokenizer_source(model_name, revision=revision)
+    ):
         # Recognized reviewed Kimi K3/K3.1 hub data: the code-free path
         # builds the id-identical fast tokenizer from the pinned data files
         # and never touches ``auto_map``/checkpoint Python, even under the
@@ -205,19 +226,19 @@ def _get_hf_tokenizer(
         from training.utils.kimi_native_tokenizer import load_native_tokenizer
 
         return load_native_tokenizer(model_name, revision=revision)
+    if not independent_code_free_context and (profile := get_k2_profile(model_name, base_model=base_model)):
+        # lazy: preserve the renderer's existing Thinking pin independently of SDK.
+        from training.utils.kimi_k2_tokenizer import load_k2_tokenizer
+
+        return load_k2_tokenizer(model_name, revision=revision, profile=profile)
     code_free = (
-        is_code_free_model_name(renderer_name)
-        or is_code_free_model_name(base_model)
-        or is_standard_tokenizer_renderer_name(renderer_name)
-        or is_standard_tokenizer_model_name(base_model)
+        independent_code_free_context
         or is_standard_tokenizer_model_name(model_name)
         or requires_code_free_tokenizer_loading(model_name, revision=revision)
+        # This canonical publisher prefix only denies execution for unreviewed
+        # K2 variants; it never selects a reader or examines a local basename.
+        or model_name.startswith("moonshotai/Kimi-K2")
     )
-    if not code_free and model_name.startswith("moonshotai/Kimi-K2"):
-        from transformers.dynamic_module_utils import get_class_from_dynamic_module
-
-        cls = get_class_from_dynamic_module("tokenization_kimi.TikTokenTokenizer", model_name, revision=revision)
-        return cls.from_pretrained(model_name, revision=revision)
 
     if code_free:
         # Reviewed DeepSeek V4/V4.1 data ships no remote code, and an

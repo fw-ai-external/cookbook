@@ -60,9 +60,7 @@ def real_wrapped_tokenizer_http_error(url: str) -> OSError:
     ("policy", "expected"),
     [(None, True), (True, True), (False, False)],
 )
-def test_load_tokenizer_forwards_revision_and_remote_code_policy(
-    monkeypatch, policy, expected
-):
+def test_load_tokenizer_forwards_revision_and_remote_code_policy(monkeypatch, policy, expected):
     captured: dict = {}
     fake_tokenizer = object()
 
@@ -70,18 +68,26 @@ def test_load_tokenizer_forwards_revision_and_remote_code_policy(
         captured.update(model=model, kwargs=kwargs)
         return fake_tokenizer
 
-    monkeypatch.setattr(
-        tokenizers.transformers.AutoTokenizer, "from_pretrained", fake_from_pretrained
-    )
+    monkeypatch.setattr(tokenizers.transformers.AutoTokenizer, "from_pretrained", fake_from_pretrained)
 
-    result = tokenizers.load_tokenizer("moonshotai/Kimi-K2.6", "2755962", policy)
+    result = tokenizers.load_tokenizer("acme/unmigrated-tokenizer", "2755962", policy)
 
     assert result is fake_tokenizer
-    assert captured["model"] == "moonshotai/Kimi-K2.6"
+    assert captured["model"] == "acme/unmigrated-tokenizer"
     assert captured["kwargs"] == {
         "revision": "2755962",
         "trust_remote_code": expected,
     }
+
+
+@pytest.mark.parametrize("policy", [None, True, False])
+def test_k2_unreviewed_revision_cannot_enable_checkpoint_code(monkeypatch, policy):
+    def reject(*_args, **_kwargs):
+        raise AssertionError("unreviewed checkpoint reader requested")
+
+    monkeypatch.setattr(tokenizers.transformers.AutoTokenizer, "from_pretrained", reject)
+    with pytest.raises(ValueError, match="reviewed data revision"):
+        tokenizers.load_tokenizer("moonshotai/Kimi-K2.6", "2755962", policy)
 
 
 def test_load_mistral_tokenizer_uses_upstream_regex_fix(monkeypatch):
@@ -91,13 +97,9 @@ def test_load_mistral_tokenizer_uses_upstream_regex_fix(monkeypatch):
         captured.update(model=model, kwargs=kwargs)
         return object()
 
-    monkeypatch.setattr(
-        tokenizers.transformers.AutoTokenizer, "from_pretrained", fake_from_pretrained
-    )
+    monkeypatch.setattr(tokenizers.transformers.AutoTokenizer, "from_pretrained", fake_from_pretrained)
 
-    tokenizers.load_tokenizer(
-        "accounts/fireworks/models/mistral-small-24b-instruct-2501"
-    )
+    tokenizers.load_tokenizer("accounts/fireworks/models/mistral-small-24b-instruct-2501")
 
     assert captured["kwargs"]["fix_mistral_regex"] is True
 
@@ -156,9 +158,7 @@ def test_upstream_mistral_regex_fix_accepts_raw_tokenizer_backend(tmp_path):
         r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|"
         r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
     )
-    backend = tokenizers_lib.Tokenizer(
-        tokenizers_lib.models.WordLevel({"[UNK]": 0}, unk_token="[UNK]")
-    )
+    backend = tokenizers_lib.Tokenizer(tokenizers_lib.models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     backend.pre_tokenizer = tokenizers_lib.pre_tokenizers.Sequence(
         [
             tokenizers_lib.pre_tokenizers.Split(
@@ -193,9 +193,7 @@ def test_load_tokenizer_treats_empty_revision_as_unset(monkeypatch):
         captured.update(model=model, kwargs=kwargs)
         return object()
 
-    monkeypatch.setattr(
-        tokenizers.transformers.AutoTokenizer, "from_pretrained", fake_from_pretrained
-    )
+    monkeypatch.setattr(tokenizers.transformers.AutoTokenizer, "from_pretrained", fake_from_pretrained)
 
     tokenizers.load_tokenizer("Qwen/Qwen3-8B", "")
 
@@ -220,9 +218,7 @@ def test_load_unknown_model_tokenizer_when_generic_config_rope_validation_fails(
             }
         )
     )
-    backend = tokenizers_lib.Tokenizer(
-        tokenizers_lib.models.WordLevel({"[UNK]": 0}, unk_token="[UNK]")
-    )
+    backend = tokenizers_lib.Tokenizer(tokenizers_lib.models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     backend.save(str(model_dir / "tokenizer.json"))
 
     loaded = tokenizers.load_tokenizer(
@@ -282,24 +278,19 @@ def test_load_deployment_tokenizer_uses_generic_deploy_config_fields(monkeypatch
 
 
 @pytest.mark.parametrize("status_code", [404, 504])
-def test_load_tokenizer_propagates_real_huggingface_http_status(
-    monkeypatch, status_code
-):
+def test_load_tokenizer_propagates_real_huggingface_http_status(monkeypatch, status_code):
     with local_status_server(status_code) as url:
 
         def from_pretrained(model, **kwargs):
             raise real_wrapped_tokenizer_http_error(url)
 
-        monkeypatch.setattr(
-            tokenizers.transformers.AutoTokenizer, "from_pretrained", from_pretrained
-        )
+        monkeypatch.setattr(tokenizers.transformers.AutoTokenizer, "from_pretrained", from_pretrained)
 
         with pytest.raises(RuntimeError) as exc_info:
             tokenizers.load_tokenizer("org/model-504")
 
     assert str(exc_info.value) == (
-        "Hugging Face Hub request failed while loading tokenizer "
-        f"'org/model-504' (HTTP {status_code})."
+        "Hugging Face Hub request failed while loading tokenizer " f"'org/model-504' (HTTP {status_code})."
     )
     tokenizer_error = exc_info.value.__cause__
     assert isinstance(tokenizer_error, OSError)
@@ -323,9 +314,7 @@ def test_load_tokenizer_does_not_misclassify_connection_refused_as_http(monkeypa
             raise OSError("Unable to reach tokenizer endpoint") from exc
         raise AssertionError("expected connection refusal")
 
-    monkeypatch.setattr(
-        tokenizers.transformers.AutoTokenizer, "from_pretrained", from_pretrained
-    )
+    monkeypatch.setattr(tokenizers.transformers.AutoTokenizer, "from_pretrained", from_pretrained)
 
     with pytest.raises(OSError, match="Unable to reach tokenizer endpoint") as exc_info:
         tokenizers.load_tokenizer("offline/model")
@@ -377,16 +366,14 @@ def test_load_tokenizer_applies_kimi_bytes_to_unicode_patch(monkeypatch):
         calls.append(1)
         real_patch()
 
-    monkeypatch.setattr(
-        tokenizers, "patch_kimi_tokenizer_bytes_to_unicode", counting_patch
-    )
+    monkeypatch.setattr(tokenizers, "patch_kimi_tokenizer_bytes_to_unicode", counting_patch)
     monkeypatch.setattr(
         tokenizers.transformers.AutoTokenizer,
         "from_pretrained",
         lambda *args, **kwargs: object(),
     )
 
-    tokenizers.load_tokenizer("moonshotai/Kimi-K2.5")
+    tokenizers.load_tokenizer("acme/unmigrated-tokenizer")
 
     assert calls, "load_tokenizer must apply the Kimi tokenizer compat patch"
 
@@ -431,17 +418,13 @@ def _write_tokenizer_dir(
 def _mismatched_dir(tmp_path: Path, name: str = "qwen38-like", **kwargs) -> Path:
     """Qwen3.8's shape: declares Qwen2Tokenizer, model_type maps elsewhere."""
     model_dir = tmp_path / name
-    _write_tokenizer_dir(
-        model_dir, tokenizer_class="Qwen2Tokenizer", model_type="qwen3_5", **kwargs
-    )
+    _write_tokenizer_dir(model_dir, tokenizer_class="Qwen2Tokenizer", model_type="qwen3_5", **kwargs)
     return model_dir
 
 
 def _ambiguous(model_dir: Path) -> bool:
     config = json.loads((model_dir / "tokenizer_config.json").read_text())
-    return tokenizers._tokenizer_selection_is_ambiguous(
-        str(model_dir), config, revision=None, local_files_only=True
-    )
+    return tokenizers._tokenizer_selection_is_ambiguous(str(model_dir), config, revision=None, local_files_only=True)
 
 
 def test_mismatched_declared_class_loads_tokenizer_json_verbatim(tmp_path):
@@ -456,9 +439,7 @@ def test_mismatched_declared_class_loads_tokenizer_json_verbatim(tmp_path):
 
 def test_matching_declared_class_stays_on_auto_tokenizer(tmp_path, monkeypatch):
     model_dir = tmp_path / "qwen2-like"
-    _write_tokenizer_dir(
-        model_dir, tokenizer_class="Qwen2TokenizerFast", model_type="qwen2"
-    )
+    _write_tokenizer_dir(model_dir, tokenizer_class="Qwen2TokenizerFast", model_type="qwen2")
 
     assert not _ambiguous(model_dir)
 
@@ -505,17 +486,13 @@ def test_missing_tokenizer_config_keeps_the_default_path(tmp_path, monkeypatch):
         )
         is None
     )
-    assert tokenizers.load_tokenizer(str(model_dir), local_files_only=True).marker == (
-        "auto"
-    )
+    assert tokenizers.load_tokenizer(str(model_dir), local_files_only=True).marker == ("auto")
 
 
 def test_tokenizer_only_dir_follows_serving_fast_class_rule(tmp_path):
     """Serving's fallback when no model config pins a model_type."""
     fast_dir = tmp_path / "fast-only"
-    _write_tokenizer_dir(
-        fast_dir, tokenizer_class="PreTrainedTokenizerFast", model_type=None
-    )
+    _write_tokenizer_dir(fast_dir, tokenizer_class="PreTrainedTokenizerFast", model_type=None)
     slow_dir = tmp_path / "slow-only"
     _write_tokenizer_dir(slow_dir, tokenizer_class="Qwen2Tokenizer", model_type=None)
 
@@ -537,13 +514,9 @@ def test_declared_add_bos_token_is_forwarded_like_serving(tmp_path):
         bos_in_post_processor=True,
     )
 
-    assert tokenizers.load_tokenizer(str(adds_bos), local_files_only=True).encode(
-        "hello"
-    ) == [0, 1]
+    assert tokenizers.load_tokenizer(str(adds_bos), local_files_only=True).encode("hello") == [0, 1]
     # tokenizer.json prepends BOS, but the declaration says not to.
-    assert tokenizers.load_tokenizer(str(strips_bos), local_files_only=True).encode(
-        "hello"
-    ) == [1]
+    assert tokenizers.load_tokenizer(str(strips_bos), local_files_only=True).encode("hello") == [1]
 
 
 def test_undeclared_post_processor_is_left_verbatim(tmp_path):
@@ -557,13 +530,9 @@ def test_undeclared_post_processor_is_left_verbatim(tmp_path):
 
 def test_declared_post_processor_kwargs_mirror_serving_presence_rule():
     assert tokenizers._declared_post_processor_kwargs({}) == {}
-    assert tokenizers._declared_post_processor_kwargs({"add_bos_token": False}) == {
-        "add_bos_token": False
-    }
+    assert tokenizers._declared_post_processor_kwargs({"add_bos_token": False}) == {"add_bos_token": False}
     # Presence, not truthiness: serving forwards an explicit null too.
-    assert tokenizers._declared_post_processor_kwargs({"add_eos_token": None}) == {
-        "add_eos_token": None
-    }
+    assert tokenizers._declared_post_processor_kwargs({"add_eos_token": None}) == {"add_eos_token": None}
 
 
 def test_verbatim_load_failure_falls_back_like_serving(tmp_path, monkeypatch, caplog):
@@ -605,9 +574,7 @@ def test_verbatim_hub_failure_does_not_fall_back(tmp_path, monkeypatch):
             hf_raise_for_status(httpx.head(url))
             raise AssertionError("hf_raise_for_status must raise on 429")
 
-        monkeypatch.setattr(
-            TokenizersBackend, "from_pretrained", failing_backend_load
-        )
+        monkeypatch.setattr(TokenizersBackend, "from_pretrained", failing_backend_load)
         monkeypatch.setattr(
             tokenizers.transformers.AutoTokenizer,
             "from_pretrained",

@@ -212,6 +212,7 @@ def test_base_model_policy_precedes_kimi_dynamic_import(
     auto_calls: list[tuple[str, dict[str, Any]]] = []
     dynamic_calls: list[tuple[str, str, dict[str, Any]]] = []
     class_loads: list[tuple[str, dict[str, Any]]] = []
+    native_calls: list[tuple[str, dict[str, Any]]] = []
 
     def auto_load(model: str, **kwargs: Any) -> Any:
         auto_calls.append((model, kwargs))
@@ -228,19 +229,29 @@ def test_base_model_policy_precedes_kimi_dynamic_import(
 
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", auto_load)
     monkeypatch.setattr("transformers.dynamic_module_utils.get_class_from_dynamic_module", dynamic_load)
+    monkeypatch.setattr(
+        "training.utils.kimi_k2_tokenizer.load_k2_tokenizer",
+        lambda model, **kwargs: native_calls.append((model, kwargs)) or sentinel,
+    )
     _tokenizer_utils._get_hf_tokenizer.cache_clear()
     try:
         assert _tokenizer_utils.get_tokenizer(model_name, base_model=base_model) is sentinel
     finally:
         _tokenizer_utils._get_hf_tokenizer.cache_clear()
-    if base_model != "acme/unrelated":
+    if base_model != "acme/unrelated" or model_name == "moonshotai/Kimi-K2":
         assert auto_calls == [(model_name, {"trust_remote_code": False})]
         assert not dynamic_calls
         assert not class_loads
+        assert not native_calls
     else:
         assert not auto_calls
-        assert dynamic_calls == [("tokenization_kimi.TikTokenTokenizer", model_name, {"revision": revision})]
-        assert class_loads == [(model_name, {"revision": revision})]
+        profile = {
+            "moonshotai/Kimi-K2-Thinking": "kimi_k2_thinking_v1",
+            "moonshotai/Kimi-K2.5": "kimi_k25_v1",
+            "moonshotai/Kimi-K2.6": "kimi_k26_v1",
+        }[model_name]
+        assert native_calls == [(model_name, {"revision": revision, "profile": profile})]
+        assert not dynamic_calls and not class_loads
 
 
 # ---------------------------------------------------------------------------

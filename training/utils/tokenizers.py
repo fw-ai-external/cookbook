@@ -9,6 +9,7 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 from typing import Any
+from training.kimi_k2_identity import THINKING, COOKBOOK_THINKING_REVISION, get_k2_profile
 
 import transformers
 from training.tokenizer_compat import patch_duplicate_mistral_regex_kwarg
@@ -364,10 +365,16 @@ def load_tokenizer(
     before allowing network access.
     """
     patch_duplicate_mistral_regex_kwarg()
-    if is_kimi_k3_k31_model_name(base_model) or is_kimi_k3_k31_tokenizer_source(
-        tokenizer_model,
-        revision=tokenizer_revision or None,
-        local_files_only=local_files_only,
+    local_base = base_model is not None and Path(base_model).is_dir()
+    base_context = None if local_base else base_model
+    if (
+        is_kimi_k3_k31_model_name(base_context)
+        or (local_base and is_kimi_k3_k31_tokenizer_source(base_model, local_files_only=True))
+        or is_kimi_k3_k31_tokenizer_source(
+            tokenizer_model,
+            revision=tokenizer_revision or None,
+            local_files_only=local_files_only,
+        )
     ):
         # Recognized reviewed Kimi K3/K3.1 data: the checkpoint ships only a
         # tiktoken vocabulary behind a remote-code ``TikTokenTokenizer``, so
@@ -382,14 +389,36 @@ def load_tokenizer(
             revision=tokenizer_revision or None,
             local_files_only=local_files_only,
         )
-    if (
-        is_code_free_model_name(base_model)
+    independent_code_free_context = (
+        is_code_free_model_name(base_context)
         or is_standard_tokenizer_model_name(base_model)
+        or (local_base and requires_code_free_tokenizer_loading(base_model, local_files_only=True))
+    )
+    if tokenizer_model is not None and not independent_code_free_context:
+        profile = get_k2_profile(tokenizer_model, base_model=base_model)
+        if profile:
+            # lazy: match native selection without importing checkpoint modules.
+            from training.utils.kimi_k2_tokenizer import load_k2_tokenizer
+
+            # Base context restricts execution, but cannot pin a different tokenizer repository.
+            revision = tokenizer_revision or (
+                COOKBOOK_THINKING_REVISION if get_k2_profile(tokenizer_model) == THINKING else None
+            )
+            return load_k2_tokenizer(
+                tokenizer_model, revision=revision, local_files_only=local_files_only, profile=profile
+            )
+    if (
+        independent_code_free_context
         or is_standard_tokenizer_model_name(tokenizer_model)
         or requires_code_free_tokenizer_loading(
             tokenizer_model,
             revision=tokenizer_revision or None,
             local_files_only=local_files_only,
+        )
+        or (
+            tokenizer_model is not None
+            and not Path(tokenizer_model).is_dir()
+            and tokenizer_model.startswith("moonshotai/Kimi-K2")
         )
     ):
         resolved_trust_remote_code = False

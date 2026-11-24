@@ -123,24 +123,27 @@ def test_renderer_context_blocks_ambient_and_direct_k2_opt_in(
     assert len(calls) == 1 and calls[0]["trust_remote_code"] is False
 
 
-def test_renderer_unrelated_context_preserves_legacy_k2(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_renderer_unrelated_context_uses_installed_k2(monkeypatch: pytest.MonkeyPatch) -> None:
     renderer = leaf("renderer/_tokenizer_utils.py", "legacy_renderer")
     monkeypatch.setattr(renderer, "is_kimi_k3_k31_tokenizer_source", lambda *a, **k: False)
     monkeypatch.setattr(renderer, "requires_code_free_tokenizer_loading", lambda *a, **k: False)
     calls: list[tuple[Any, ...]] = []
     sentinel = object()
 
-    class LegacyTokenizer:
-        @staticmethod
-        def from_pretrained(*args: Any, **kwargs: Any) -> object:
-            calls.append(args)
-            return sentinel
-
     monkeypatch.setattr(
-        transformers.dynamic_module_utils, "get_class_from_dynamic_module", lambda *a, **k: LegacyTokenizer
+        "training.utils.kimi_k2_tokenizer.load_k2_tokenizer",
+        lambda source, **kwargs: calls.append((source, kwargs)) or sentinel,
     )
     assert renderer.get_tokenizer("moonshotai/Kimi-K2.6", base_model="acme/unrelated") is sentinel
-    assert calls == [("moonshotai/Kimi-K2.6",)]
+    assert calls == [
+        (
+            "moonshotai/Kimi-K2.6",
+            {
+                "revision": "b5aabbfb20227ed42becbf5541dbffd213942c58",
+                "profile": "kimi_k26_v1",
+            },
+        )
+    ]
 
 
 @pytest.mark.parametrize("override", ["MiniMaxAI/MiniMax-M2.5", "acme/opaque", "moonshotai/Kimi-K2.6", "local"])
