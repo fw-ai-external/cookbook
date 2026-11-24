@@ -61,6 +61,54 @@ change renderer identity, chat templates, model weights or processor support.
 An unavailable tokenizer artifact remains unavailable; never enable checkpoint
 Python to work around download or authentication errors.
 
+### Kimi K2 tokenizer loading
+
+The SDK training and sampling clients load Kimi K2 Base, Instruct, Instruct-0905,
+Thinking, K2.5, K2.6 and K2.7-Code with the installed `fireworks.training.sdk.kimi_k2_tokenizer`
+reader. The canonical Thinking SDK data revision remains
+`612681931a8c906ddb349f8ad0f582cb552189cd`; the separately supported Cookbook
+data revision is `a51ccc050d73dab088bf7b0e2dd9b30ae85a4e55`.
+Only vocabulary, tokenizer configuration and chat-template data are downloaded.
+Neither explicit model context nor a familiar local folder name permits
+checkpoint Python execution. Local inputs must match the reviewed data or be
+saved installed-reader bundles.
+
+An independently selected tokenizer profile takes precedence over a different
+local K2 base profile; base context still keeps unknown or foreign overrides
+code-free. Integer sampler stop IDs preserve special tokens through the no-op
+`decode(..., skip_special_tokens=False)` option. Callers can also explicitly
+preserve literal whitespace with `clean_up_tokenization_spaces=False`, alone or
+with that option. Dropping special tokens, enabling whitespace cleanup and
+unknown decode options remain unsupported by this reader.
+
+The installed reader preserves original raw chunk-first encoding and the
+distinct inherited Hugging Face chat-tokenization boundary. Do not replace
+these with Trainer's deliberate special-token-first encoding to make a
+cross-component comparison pass. Thinking uses sorted JSON tool declarations.
+K2.5/K2.6/K2.7-Code retain TypeScript tools and their distinct thinking/history
+controls. K2.5/K2.6 preserve their existing data pins; K2.7-Code uses reviewed
+revision `74797c9c62378b951a1f6fcf5c4631024e9b8bef`.
+
+`save_pretrained` retains `tiktoken.model`, the `TikTokenTokenizer` declaration
+and the inert original `auto_map`; it emits no checkpoint Python. Reload with
+the installed reader. Generic `AutoTokenizer(..., trust_remote_code=False)`
+rejects this representation; removing `auto_map` to make it load can silently
+change reserved token IDs. The additive `fireworks_kimi_k2_profile` marker
+selects installed code, not publisher provenance or model identity.
+
+The Cookbook renderer and recipe loaders use the same installed profiles.
+An older SDK uses the generated Cookbook fallback, not checkpoint Python;
+transitive SDK import errors still propagate rather than silently changing
+readers. Both Cookbook entrypoints retain Thinking's distinct Cookbook pin for
+canonical Thinking sources. An independent tokenizer mirror keeps its caller
+revision (or default branch); a Thinking base never supplies the mirror's revision
+and cannot enable checkpoint Python.
+Unknown K2 publisher variants are restricted to installed code but are not
+assigned a reviewed profile from their names.
+
+This tokenizer migration does not certify multimodal processors, serving
+images or full-weight training for every K2 variant.
+
 ## "Reference loop" means these files
 
 They are the canonical wiring of `FiretitanServiceClient` + `FiretitanTrainingClient` + `TrainingCheckpoints` + deployment sampler hotload. Do not rewrite — fork.

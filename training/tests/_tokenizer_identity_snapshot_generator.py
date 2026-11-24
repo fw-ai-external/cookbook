@@ -50,6 +50,34 @@ def generate_kimi_snapshot_text(sdk_source: str) -> str:
     )
 
 
+def generate_k2_snapshot_text(source: str, *, identity: bool = False) -> str:
+    """Mirror the SDK reader, using the existing installed Cookbook tool encoder."""
+    header = (
+        "# TEMPORARY DUPLICATION: generated SDK K2 fallback for older SDKs.\n"
+        "# Source of truth: fireworks.training.sdk.kimi_k2_identity / kimi_k2_tokenizer.\n"
+        "# Regenerate: python training/tests/_tokenizer_identity_snapshot_generator.py\n"
+        "# Removal: delete fallback once the matching SDK is the supported floor.\n"
+    )
+    if not identity:
+        source = source.replace(
+            "from ._kimi_k2_tools import encode_tools_to_typescript_style",
+            "from training.renderer.kimi_k2_5_tool_declaration_ts import encode_tools_to_typescript_style",
+        ).replace(
+            "from .kimi_k2_identity import",
+            "from training.kimi_k2_identity import",
+        )
+    else:
+        source = source.replace(
+            '            if value in {profile.repository.lower(), profile.model_id, f"accounts/fireworks/models/{profile.model_id}"}:',
+            "            if value in {\n"
+            "                profile.repository.lower(),\n"
+            "                profile.model_id,\n"
+            '                f"accounts/fireworks/models/{profile.model_id}",\n'
+            "            }:",
+        )
+    return header + source
+
+
 def generate_sdk_encoder_text(source: str, profile: str) -> str:
     """Apply only SDK lint's import order and an unused local-name rename."""
     pins = {
@@ -82,6 +110,16 @@ def main() -> int:
         encoding="utf-8",
     )
     print(f"wrote {kimi_snapshot_path}")
+    for module, destination, identity in (
+        ("kimi_k2_identity.py", "kimi_k2_identity.py", True),
+        ("kimi_k2_tokenizer.py", "_kimi_k2_tokenizer_snapshot.py", False),
+    ):
+        source = public_repos / "python-sdk/src/fireworks/training/sdk" / module
+        folder = "cookbook/training" if identity else "cookbook/training/utils"
+        target = public_repos / folder / destination
+        target.write_text(
+            generate_k2_snapshot_text(source.read_text(encoding="utf-8"), identity=identity), encoding="utf-8"
+        )
     # Packaged copies keep SDK message sampling standalone. They are reviewed
     # assets, not a third implementation. Keep the source pins and apply only
     # deterministic SDK lint adaptations; never suppress the SDK's checks.
