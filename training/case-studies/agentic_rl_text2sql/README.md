@@ -43,14 +43,13 @@ evidence the policy learned to navigate new databases rather than memorize schem
 ## The data (BIRD)
 
 This case study uses the [BIRD](https://bird-bench.github.io/) text-to-SQL `dev` set. The raw
-data is **not** shipped (it is large and separately licensed). Download it and place it in this
-folder:
+data is **not** shipped (it is large and separately licensed). The notebook downloads the official June 2024 dev archive when the inputs are missing. You can also place these files in this folder:
 
 - `dev.json` — the BIRD dev questions (question + gold `SQL` + `evidence` + `db_id`).
 - `dev_databases/` — the per-database SQLite files (`<db_id>/<db_id>.sqlite`).
 
 Then generate the derived artifacts (Chroma evidence store + cached gold result sets + the
-train/holdout JSONL) with:
+train/holdout JSONL). Set `FIREWORKS_API_KEY` in your shell for the embedding calls, then run:
 
 ```bash
 python prepare_data.py            # builds chromadb_text2sql/, text2sql_train.jsonl, text2sql_holdout.jsonl
@@ -66,11 +65,9 @@ and `chromadb_text2sql/` are all gitignored.
 ```bash
 # from the cookbook repo root: the cookbook package (with eval-protocol) plus this notebook's tools
 pip install -e "./training[eval]" chromadb langchain-chroma langchain-fireworks python-dotenv matplotlib
-export FIREWORKS_API_KEY=fw_...
 ```
 
-Run [`sql_agent_rl_loop.ipynb`](sql_agent_rl_loop.ipynb) top to bottom from inside the cookbook
-repo — it registers the Kimi K3 renderer from `training/renderer/kimi_k3.py` and imports the
+Run [`sql_agent_rl_loop.ipynb`](sql_agent_rl_loop.ipynb) top to bottom from a Cookbook checkout or Colab — it registers the Kimi K3 renderer from `training/renderer/kimi_k3.py` and imports the
 sibling `sql_tools.py` / `sql_reward.py`. Kimi K3's tokenizer is loaded with
 `trust_remote_code=True`, so `transformers` is required.
 

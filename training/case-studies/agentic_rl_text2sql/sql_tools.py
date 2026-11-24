@@ -118,7 +118,7 @@ def load_vector_store(embeddings=None):
         client=client,
         collection_name=CHROMA_COLLECTION,
         embedding_function=embeddings,
-        collection_metadata={"hnsw:space": "cosine"},
+        create_collection_if_not_exists=False,
     )
 
 
