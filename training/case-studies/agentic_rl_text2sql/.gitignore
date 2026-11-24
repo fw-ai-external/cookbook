@@ -1,6 +1,7 @@
 # Local-only data: download or regenerate with prepare_data.py. Never commit.
 dev.json
 dev_databases/
+.bird-dev-*/
 chromadb_text2sql/
 
 # Generated eval-protocol rows (keep only the sample slice).
