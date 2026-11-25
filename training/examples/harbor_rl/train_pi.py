@@ -36,7 +36,7 @@ COMPLETIONS_PER_PROMPT = 8
 PROMPT_GROUPS_PER_STEP = 8
 MAX_COMPLETION_TOKENS = 65_536
 MAX_SEQUENCE_TOKENS = 524_288
-MAX_HEAD_OFFPOLICY_VERSIONS = 2
+SAMPLING_STEPS_AHEAD = 2
 EVALUATION_INTERVAL = 5
 CHECKPOINT_INTERVAL = 40
 
@@ -82,7 +82,7 @@ def build_config(args: argparse.Namespace, *, run_dir: Path, row_count: int) -> 
         max_seq_len=MAX_SEQUENCE_TOKENS,
         max_rows=row_count,
         shuffle=False,  # the run order is frozen in run-order.json
-        max_head_offpolicy_versions=MAX_HEAD_OFFPOLICY_VERSIONS,
+        sampling_steps_ahead=SAMPLING_STEPS_AHEAD,
         dcp_save_interval=CHECKPOINT_INTERVAL,
         weight_sync_timeout=args.weight_sync_timeout,
         cleanup_on_exit=not args.skip_cleanup,

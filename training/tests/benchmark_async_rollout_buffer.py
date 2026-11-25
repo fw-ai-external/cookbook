@@ -15,7 +15,7 @@ import asyncio
 import json
 import statistics
 import time
-from inspect import getfile
+from inspect import getfile, signature
 from pathlib import Path
 
 from training.utils.phase_tracing import configure_phase_tracing, phase_span
@@ -45,12 +45,17 @@ async def measure(
 
         return RolloutRow(row_id=index, run_factory=rollout)
 
-    options = {"random_rollout_buffer": True, "rollout_seed": 42} if randomize else {}
+    # This benchmark also runs by absolute path against a pre-rename checkout.
+    headroom = "sampling_steps_ahead"
+    if headroom not in signature(AsyncRLCoordinator).parameters:
+        headroom = "max_head_off_policy_versions"
+    options = {headroom: 4}
+    if randomize:
+        options.update(random_rollout_buffer=True, rollout_seed=42)
     coordinator = AsyncRLCoordinator(
         rows=(make_row(index) for index in range(rows)),
         completions_per_prompt=completions,
         prompt_groups_per_step=groups_per_step,
-        max_head_off_policy_versions=4,
         max_concurrent_rollouts=groups_per_step * completions * 2,
         advantage_fn=lambda rewards: rewards,
         **options,

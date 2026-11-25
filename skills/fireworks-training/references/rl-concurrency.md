@@ -52,7 +52,7 @@ knobs are documented in [`rl-async.md`](rl-async.md):
 
 - `max_concurrency_rollout_sample` caps in-flight rollout calls;
 - `prompt_groups_per_step` sets the optimizer-batch size; and
-- `max_head_offpolicy_versions` bounds behavior-policy staleness.
+- `sampling_steps_ahead` sets rollout admission headroom in optimizer batches. A slow rollout can span more published policy versions.
 
 Use the async recipe for completion-triggered refill across optimizer windows
 with independently bounded rollout concurrency and policy staleness.

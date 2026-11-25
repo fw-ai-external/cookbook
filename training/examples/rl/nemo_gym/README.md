@@ -69,7 +69,7 @@ calls are not trained on as policy actions.
 
 Pin `--tokenizer-revision` to use the same recipe tokenizer contract in the
 proxy and training loop. `--deployment-shape`, `--max-seq-len`, and
-`--max-head-offpolicy-versions` pass directly into the shared recipe; context
+`--sampling-steps-ahead` pass directly into the shared recipe; context
 length and `--max-completion-tokens` are independent limits.
 
 Model-call failures retain TITO's structured origin, request/retry information,

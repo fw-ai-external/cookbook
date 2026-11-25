@@ -7,7 +7,7 @@ Each recipe is a single Python file in `training/recipes/` that wires the Traini
 | SFT | `training/recipes/sft_loop.py` |
 | DPO | `training/recipes/dpo_loop.py` |
 | ORPO | `training/recipes/orpo_loop.py` |
-| **RL (primary)** — write a rollout function; recipe owns the loop. Async by default; strict on-policy scheduling via `max_head_offpolicy_versions=0` | `training/recipes/async_rl_loop.py` — see [`rl-async.md`](rl-async.md) |
+| **RL (primary)** — write a rollout function; recipe owns the loop. Async by default; strict on-policy scheduling via `sampling_steps_ahead=0` | `training/recipes/async_rl_loop.py` — see [`rl-async.md`](rl-async.md) |
 | Async RL on the shared serverless pool (experimental) | `training/recipes/experiment/async_rl_loop_serverless.py` — same rollout contract; serverless snapshot publication |
 | RL (simpler, synchronous GRPO reference loop) | `training/recipes/rl_loop.py` |
 | SAO / token-level PPO with a separate value-head critic (experimental; not validated for every model) | `training/recipes/experiment/ppo_value_head_loop.py` — runnable Qwen3-4B example in `training/examples/rl/experiment/sao/qwen3_4b_sao.py` |

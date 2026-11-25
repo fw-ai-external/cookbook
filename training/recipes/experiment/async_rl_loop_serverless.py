@@ -126,7 +126,7 @@ class Config:
     adam_epsilon: float = DEFAULT_ADAM["eps"]
     weight_decay: float = DEFAULT_ADAM["weight_decay"]
 
-    max_head_offpolicy_versions: int = 0
+    sampling_steps_ahead: int = 0
     random_rollout_buffer: bool = field(default=False, kw_only=True)
     """Sample each off-policy batch uniformly from ready prompt groups using ``seed``."""
     max_concurrency_rollout_sample: int | None = None
@@ -252,8 +252,8 @@ def _validate_config(cfg: Config) -> None:
         raise ValueError("min_group_size must be in [1, completions_per_prompt]")
     if cfg.max_incomplete_group_retries < 0:
         raise ValueError("max_incomplete_group_retries must be >= 0")
-    if cfg.max_head_offpolicy_versions < 0:
-        raise ValueError("max_head_offpolicy_versions must be >= 0")
+    if cfg.sampling_steps_ahead < 0:
+        raise ValueError("sampling_steps_ahead must be >= 0")
     if cfg.step_offset < 0:
         raise ValueError("step_offset must be >= 0")
     if cfg.resolved_rows_offset is None:
@@ -357,7 +357,7 @@ def _wandb_config(cfg: Config, *, mode: str) -> dict[str, Any]:
         "max_rows": cfg.max_rows,
         "max_seq_len": cfg.max_seq_len,
         "max_completion_tokens": cfg.max_completion_tokens,
-        "max_head_offpolicy_versions": cfg.max_head_offpolicy_versions,
+        "sampling_steps_ahead": cfg.sampling_steps_ahead,
         "random_rollout_buffer": cfg.random_rollout_buffer,
         "seed": cfg.seed,
         "max_concurrency_rollout_sample": cfg.max_concurrency_rollout_sample,
@@ -789,7 +789,7 @@ async def main(
                 rows=make_row_requests(),
                 completions_per_prompt=cfg.completions_per_prompt,
                 prompt_groups_per_step=cfg.prompt_groups_per_step,
-                max_head_off_policy_versions=cfg.max_head_offpolicy_versions,
+                sampling_steps_ahead=cfg.sampling_steps_ahead,
                 random_rollout_buffer=cfg.random_rollout_buffer,
                 rollout_seed=cfg.seed,
                 max_concurrent_rollouts=cfg.max_concurrency_rollout_sample,

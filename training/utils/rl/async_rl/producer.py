@@ -127,7 +127,7 @@ class RolloutProducer:
         rows: Iterable[RolloutRow],
         completions_per_prompt: int,
         prompt_groups_per_step: int,
-        max_head_off_policy_versions: int,
+        sampling_steps_ahead: int,
         max_concurrent_rollouts: int | None,
         advantage_fn: AdvantageFn,
         router_replay_completion_only: bool,
@@ -145,7 +145,7 @@ class RolloutProducer:
         _validate_producer_args(
             completions_per_prompt=completions_per_prompt,
             prompt_groups_per_step=prompt_groups_per_step,
-            max_head_off_policy_versions=max_head_off_policy_versions,
+            sampling_steps_ahead=sampling_steps_ahead,
             max_concurrent_rollouts=max_concurrent_rollouts,
             min_group_size=min_group_size,
             max_incomplete_group_retries=max_incomplete_group_retries,
@@ -156,7 +156,7 @@ class RolloutProducer:
         self._cpp = completions_per_prompt
         self._groups_per_batch = prompt_groups_per_step
         self._samples_per_batch = completions_per_prompt * prompt_groups_per_step
-        self._max_staleness = max_head_off_policy_versions
+        self._max_staleness = sampling_steps_ahead
         # Keep buffer selection independent of the dataloader shuffle stream.
         self._buffer_rng = (
             random.Random(f"rollout-buffer:{rollout_seed}")
@@ -799,7 +799,7 @@ def _validate_producer_args(
     *,
     completions_per_prompt: int,
     prompt_groups_per_step: int,
-    max_head_off_policy_versions: int,
+    sampling_steps_ahead: int,
     max_concurrent_rollouts: int | None,
     min_group_size: int,
     max_incomplete_group_retries: int,
@@ -808,8 +808,8 @@ def _validate_producer_args(
     _require_positive_int("completions_per_prompt", completions_per_prompt)
     _require_positive_int("prompt_groups_per_step", prompt_groups_per_step)
     _require_nonnegative_int(
-        "max_head_off_policy_versions",
-        max_head_off_policy_versions,
+        "sampling_steps_ahead",
+        sampling_steps_ahead,
     )
     _require_nonnegative_int("global_step", initial_version)
     if max_concurrent_rollouts is not None:

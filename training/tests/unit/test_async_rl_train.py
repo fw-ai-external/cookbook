@@ -106,7 +106,7 @@ def _coordinator(
         "rows": rows,
         "completions_per_prompt": 1,
         "prompt_groups_per_step": 2,
-        "max_head_off_policy_versions": 0,
+        "sampling_steps_ahead": 0,
         "advantage_fn": _passthrough_advantages,
     }
     options.update(overrides)
@@ -232,7 +232,7 @@ class TestValidation:
         [
             ({"completions_per_prompt": 0}, "completions_per_prompt"),
             ({"prompt_groups_per_step": 0}, "prompt_groups_per_step"),
-            ({"max_head_off_policy_versions": -1}, "max_head_off_policy_versions"),
+            ({"sampling_steps_ahead": -1}, "sampling_steps_ahead"),
             ({"max_incomplete_group_retries": -1}, "max_incomplete_group_retries"),
             ({"global_step": -1}, "global_step"),
             ({"max_concurrent_rollouts": 0}, "max_concurrent_rollouts"),
@@ -305,7 +305,7 @@ def test_completion_refills_during_physical_training() -> None:
         telemetry = _telemetry()
         coordinator = _coordinator(
             (make_row(index) for index in range(5)),
-            max_head_off_policy_versions=2,
+            sampling_steps_ahead=2,
             max_concurrent_rollouts=3,
         )
         train_started = threading.Event()
@@ -366,7 +366,7 @@ def test_completion_refill_attempt_is_visible_when_staleness_gate_is_full() -> N
         telemetry = _telemetry()
         coordinator = _coordinator(
             (make_row(index) for index in range(5)),
-            max_head_off_policy_versions=1,
+            sampling_steps_ahead=1,
         )
         train_started = threading.Event()
         train_release = threading.Event()
@@ -866,7 +866,7 @@ def test_unknown_rollout_error_is_fatal(random_rollout_buffer: bool) -> None:
         coordinator = _coordinator(
             [_row(0, run_factory=broken)],
             prompt_groups_per_step=1,
-            max_head_off_policy_versions=1,
+            sampling_steps_ahead=1,
             random_rollout_buffer=random_rollout_buffer,
         )
         async with coordinator:
@@ -898,7 +898,7 @@ def test_random_buffer_discards_expired_groups_and_releases_admission(finish_old
             (make_row(index) for index in range(5)),
             completions_per_prompt=2,
             prompt_groups_per_step=1,
-            max_head_off_policy_versions=1,
+            sampling_steps_ahead=1,
             max_concurrent_rollouts=4,
             random_rollout_buffer=True,
             rollout_seed=1,
@@ -965,7 +965,7 @@ def test_completion_order_trains_completed_groups_past_version_budget() -> None:
             (make_row(index) for index in range(5)),
             completions_per_prompt=2,
             prompt_groups_per_step=1,
-            max_head_off_policy_versions=1,
+            sampling_steps_ahead=1,
             max_concurrent_rollouts=None,
         )
 
@@ -1122,7 +1122,7 @@ def test_checkpoint_snapshot_includes_commits_behind_an_in_flight_row() -> None:
             )
             for item in loader
         )
-        coordinator = _coordinator(rows, prompt_groups_per_step=1, max_head_off_policy_versions=3)
+        coordinator = _coordinator(rows, prompt_groups_per_step=1, sampling_steps_ahead=3)
         async with coordinator:
             batch = await asyncio.wait_for(coordinator.next_batch(), timeout=2)
             assert batch is not None

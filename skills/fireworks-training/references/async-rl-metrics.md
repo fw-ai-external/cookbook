@@ -28,7 +28,7 @@ in every metric record. Read these first:
 
 - `completions_per_prompt` (`G`)
 - `prompt_groups_per_step` (`P`)
-- `max_head_offpolicy_versions` (`O`)
+- `sampling_steps_ahead` (`O`)
 - `random_rollout_buffer`
 - `max_concurrency_rollout_sample` (`C`, optional)
 

@@ -93,7 +93,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--learning-rate", type=float, default=1e-5)
     parser.add_argument("--lora-rank", type=int, default=64)
-    parser.add_argument("--max-head-offpolicy-versions", type=int, default=0)
+    parser.add_argument("--sampling-steps-ahead", type=int, default=0)
     parser.add_argument("--dcp-save-interval", type=int, default=0)
     parser.add_argument("--output-model-id", default=None)
     return parser.parse_args(argv)
@@ -126,7 +126,7 @@ def build_config(args: argparse.Namespace, *, run_dir: Path, row_count: int) -> 
         epochs=args.epochs,
         max_rows=row_count,
         lora_rank=args.lora_rank,
-        max_head_offpolicy_versions=args.max_head_offpolicy_versions,
+        sampling_steps_ahead=args.sampling_steps_ahead,
         dcp_save_interval=args.dcp_save_interval,
         weight_sync_timeout=args.weight_sync_timeout,
         cleanup_on_exit=not args.skip_cleanup,

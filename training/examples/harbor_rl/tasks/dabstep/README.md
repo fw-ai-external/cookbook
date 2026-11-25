@@ -113,8 +113,9 @@ uv run python -m training.examples.harbor_rl.train_pi \
 ```
 
 The recipe uses full-parameter server-side GRPO, binary Harbor reward, eight
-completions for each of eight prompt groups, a
-two-version off-policy window, one epoch, a 524,288-token sequence limit, and
+completions for each of eight prompt groups,
+`sampling_steps_ahead=2` (two extra optimizer batches of admission headroom),
+one epoch, a 524,288-token sequence limit, and
 a 65,536-token per-turn limit. It saves every 40 optimizer steps. Resource
 shapes are selected by the SDK; `--trainer-job-id` and `--deployment-id`
 reattach existing resources, and `--skip-cleanup` keeps them after the run.

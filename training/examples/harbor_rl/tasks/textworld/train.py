@@ -68,11 +68,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--learning-rate", type=float, default=1e-6)
     parser.add_argument("--grad-clip-norm", type=float, default=0.0)
-    parser.add_argument("--max-head-offpolicy-versions", type=int, default=2)
+    parser.add_argument("--sampling-steps-ahead", type=int, default=2)
     parser.add_argument(
         "--full-sync",
         action="store_true",
-        help="On-policy batches and SYNC hot-loads (max_head_offpolicy_versions=0)",
+        help="On-policy batches and SYNC hot-loads (sampling_steps_ahead=0)",
     )
     parser.add_argument("--eval-completions-per-prompt", type=int, default=3)
     parser.add_argument("--eval-concurrency", type=int, default=32)
@@ -125,7 +125,7 @@ def build_config(args: argparse.Namespace, *, run_dir: Path, row_count: int) -> 
         epochs=args.epochs,
         max_rows=row_count,
         shuffle=False,  # the seeded order is recorded in launch.json
-        max_head_offpolicy_versions=(0 if args.full_sync else args.max_head_offpolicy_versions),
+        sampling_steps_ahead=(0 if args.full_sync else args.sampling_steps_ahead),
         grad_clip_norm=args.grad_clip_norm,
         dcp_save_interval=args.checkpoint_interval,
         weight_sync_timeout=args.weight_sync_timeout,
