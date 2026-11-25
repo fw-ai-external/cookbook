@@ -4,10 +4,12 @@ import json
 import logging
 import os
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from unittest.mock import patch
 from training.utils.checkpoints import (
     DATALOADER_BASE_NAME,
     DATALOADER_HISTORY_KEEP,
@@ -179,7 +181,13 @@ def _row(short_name, *, ctype, promotable, create_time):
 def _read_checkpoint_states(log_dir):
     with open(os.path.join(log_dir, DATALOADER_BASE_NAME)) as f:
         data = json.load(f)
-    return data.get("checkpoints", data)
+    if data.get("schema_version") != 3:
+        return data.get("checkpoints", data)
+    return {
+        **data.get("deprecated_checkpoints", {}),
+        **{key.rsplit("/", 1)[-1].removeprefix("job-1:"): {"step": entry["step"], "data_consumed": entry["cursor_state"]["data_consumed"]}
+           for key, entry in data["checkpoints"].items()},
+    }
 
 
 def _make(
@@ -193,6 +201,7 @@ def _make(
     on_checkpoint_saved=None,
 ):
     fw = _mock_fw_client(rows=fw_rows)
+    fw.account_id = "test-account-id"
     client = _mock_client(fw=fw, save_state_renames_to=save_state_renames_to)
     ckpt = TrainingCheckpoints(
         client,
@@ -291,7 +300,7 @@ class TestResume:
         resumed, client, _ = _make(log_dir, fw_rows=fw._rows)
         info = resumed.resume()
 
-        assert info == ResumeInfo(step=42, data_consumed=777, source_job_id="job-1")
+        assert info == ResumeInfo(step=42, data_consumed=777, cursor_state=CursorState(777), source_job_id="job-1")
         client.load_state_with_optimizer.assert_called_once_with("path://self/step-0")
 
     def test_resume_falls_back_from_uncommitted_newer_dcp(self, log_dir):
@@ -304,7 +313,7 @@ class TestResume:
         resumed, resume_client, _ = _make(log_dir, fw_rows=fw._rows)
         info = resumed.resume()
 
-        assert info == ResumeInfo(step=1, data_consumed=10, source_job_id="job-1")
+        assert info == ResumeInfo(step=1, data_consumed=10, cursor_state=CursorState(10), source_job_id="job-1")
         resume_client.load_state_with_optimizer.assert_called_once_with(
             "path://self/step-1"
         )
@@ -337,6 +346,7 @@ class TestResume:
             ),
         ]
         ckpt, client, _ = _make(log_dir, fw_rows=rows, lora_rank=8)
+        Path(log_dir, DATALOADER_BASE_NAME).write_text(json.dumps({"step-5": 23}))
         info = ckpt.resume()
         assert info is not None
         assert info.step == 5
@@ -357,6 +367,7 @@ class TestResume:
             ),
         ]
         ckpt, client, _ = _make(log_dir, fw_rows=rows, lora_rank=8, serverless=True)
+        Path(log_dir, DATALOADER_BASE_NAME).write_text(json.dumps({"step-5": 23}))
         info = ckpt.resume()
         assert info is not None
         assert info.step == 5
@@ -423,9 +434,10 @@ class TestResume:
             lora_rank=8,
             serverless=True,
         )
+        Path(log_dir, DATALOADER_BASE_NAME).write_text(json.dumps({"step-5": 23}))
         info = ckpt.resume()
 
-        assert info == ResumeInfo(step=5, data_consumed=0, source_job_id=None)
+        assert info == ResumeInfo(step=5, data_consumed=23, source_job_id=None)
         client.resolve_checkpoint_path.assert_called_once_with(
             "step-5", source_job_id=None
         )
@@ -551,15 +563,13 @@ class TestResume:
         client.load_state_with_optimizer.assert_called_once_with("path://self/step-5")
 
     def test_init_from_checkpoint_serverless_allows_cross_run(self, log_dir):
-        # The trainer resolves this logical name inside the caller's account.
-        # Without committed dataloader state, trainer weights resume and the
-        # recipe cursor starts over.
-        ckpt, client, _ = _make(log_dir, serverless=True)  # session == "job-1"
+        ckpt, client, _ = _make(log_dir, serverless=True)
         ref = "test-account-id/run-0123456789abcdef0123456789abcdef/step-5"
-        info = ckpt.resume(init_from_checkpoint=ref)
-        assert info == ResumeInfo(step=0, data_consumed=0, source_job_id=None)
-        client.resolve_checkpoint_path.assert_called_once_with(ref, source_job_id=None)
-        client.load_state_with_optimizer.assert_called_once_with(f"path://self/{ref}")
+        with pytest.raises(UserConfigError, match="no committed client"):
+            ckpt.resume(init_from_checkpoint=ref)
+        client.load_state_with_optimizer.assert_not_called()
+        ckpt.resume(init_from_checkpoint=ref, restore_optimizer=False)
+        client.load_state.assert_called_once_with(f"path://self/{ref}")
 
     def test_init_from_checkpoint_serverless_cross_run_restores_recipe_cursor(self, log_dir):
         os.makedirs(log_dir, exist_ok=True)
@@ -651,20 +661,20 @@ class TestResume:
             log_dir, serverless=True, current_run_id=current_run,
             save_state_renames_to=f"{current_run}-step-5",
         )
-        assert current.resume(init_from_checkpoint=ref) == ResumeInfo(step=5, data_consumed=40)
+        assert current.resume(init_from_checkpoint=ref) == ResumeInfo(step=5, data_consumed=40, cursor_state=CursorState(40))
         # The trainer's checkpoint name can differ from the recipe step. A
-        # current-run save then replaces the old run's logical manifest key.
+        # current-run save must keep both references independently resumable.
         current.save("step-9", resumable=True, promotable=False, data_consumed=72)
-        assert _read_checkpoint_states(log_dir) == {"step-5": {"step": 9, "data_consumed": 72}}
+        assert current.resume(init_from_checkpoint=ref).data_consumed == 40
+        assert current.resume(init_from_checkpoint="step-5").data_consumed == 72
 
-        restarted, client, fw = _make(log_dir, serverless=True, current_run_id=current_run)
-        error = RuntimeError("503 Service Unavailable")
-        fw.list_checkpoints.side_effect = error
-        with pytest.raises(RuntimeError, match="503") as raised:
-            restarted.resume(init_from_checkpoint=ref, prefer_current_run=True, strict_resume=True)
-
-        assert raised.value is error
-        client.load_state_with_optimizer.assert_not_called()
+        restarted, client, fw = _make(
+            log_dir, serverless=True, current_run_id=current_run, fw_rows=current._fw_client._rows
+        )
+        assert restarted.resume(init_from_checkpoint=ref).data_consumed == 40
+        client.load_state_with_optimizer.assert_called_with(f"path://self/{ref}")
+        assert restarted.resume(init_from_checkpoint=ref, prefer_current_run=True).data_consumed == 72
+        client.load_state_with_optimizer.assert_called_with("path://self/step-5")
 
     def test_preferred_continuation_with_committed_state_fails_when_listing_fails(self, log_dir):
         run_id = "run-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -836,14 +846,14 @@ class TestSave:
         with pytest.raises(RuntimeError, match="sampler unavailable"):
             ckpt.save("step-42", resumable=True, promotable=True, data_consumed=84)
         assert seen == [
-            ("step-0", {"schema_version": 1, "checkpoints": {"step-0": {"step": 42, "data_consumed": 84}}})
+            ("step-0", {"schema_version": 3, "checkpoints": {"job-1:step-0": {"step": 42, "cursor_state": {"data_consumed": 84, "resolved_ranges": [], "source_signature": None}}}})
         ]
 
     def test_repeated_dcp_save_retries_recovery_publication_without_saving_weights_again(self, log_dir):
         published = []
 
         def committed(reference, cursor_path):
-            published.append((reference, json.loads(cursor_path.read_text())["checkpoints"]))
+            published.append((reference, _read_checkpoint_states(log_dir)))
             if len(published) == 1:
                 raise RuntimeError("customer storage unavailable")
 
@@ -900,7 +910,7 @@ class TestSave:
         client.save_weights_for_sampler.assert_called_once()
 
     def test_repeat_resumable_name_skips_dcp_save(self, log_dir):
-        ckpt, client, _ = _make(log_dir, serverless=True)
+        ckpt, client, _ = _make(log_dir, serverless=True, current_run_id="run-test")
         ckpt.save("step-60", resumable=True, promotable=False, data_consumed=100)
         ckpt.save("step-60", resumable=True, promotable=True, data_consumed=120)
 
@@ -1578,6 +1588,7 @@ class TestDataloaderJson:
         assert resumed.resume() == ResumeInfo(
             step=0,
             data_consumed=0,
+            cursor_state=CursorState(0),
             source_job_id="job-1",
         )
         client.load_state_with_optimizer.assert_called_once_with("path://self/step-0")
@@ -1613,13 +1624,11 @@ def test_async_cursor_retries_commit_on_exact_renamed_dcp(tmp_path) -> None:
     ckpt, client, fw = _make(str(tmp_path), save_state_renames_to="step-0")
     state = CursorState(0, ((2, 4),), "source")
     later = CursorState(1, ((2, 4),), "source")
-    listing = fw.list_checkpoints.side_effect
-    fw.list_checkpoints.side_effect = RuntimeError("503 Service Unavailable")
-    with pytest.raises(CheckpointCommitError, match="confirm the saved DCP") as raised:
-        ckpt.save("step-5", resumable=True, promotable=False, cursor_state=state)
-    assert "503" in str(raised.value.__cause__.__cause__)
+    with patch.object(ckpt, "_write_dataloader", side_effect=OSError("manifest unavailable")):
+        with pytest.raises(CheckpointCommitError) as raised:
+            ckpt.save("step-5", resumable=True, promotable=False, cursor_state=state)
+        assert isinstance(raised.value.__cause__, OSError)
     assert _read_checkpoint_states(str(tmp_path)) == {}
-    fw.list_checkpoints.side_effect = listing
     fw._rows.append(
         _row("unrelated", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2099-01-01T00:00:29Z")
     )
@@ -1627,7 +1636,7 @@ def test_async_cursor_retries_commit_on_exact_renamed_dcp(tmp_path) -> None:
     client.save_state.assert_called_once_with("step-5")
     assert set(_read_checkpoint_states(str(tmp_path))) == {"step-0"}
     manifest = json.loads((tmp_path / DATALOADER_BASE_NAME).read_text())
-    assert manifest["schema_version"] == 2
+    assert manifest["schema_version"] == 3
     assert ckpt.resume().cursor_state == state
     assert ckpt.resume(init_from_checkpoint="job-1:step-0").cursor_state == state
 
@@ -1637,9 +1646,9 @@ def test_async_cursor_corruption_is_never_treated_as_legacy(tmp_path) -> None:
     ckpt.save("step-1", resumable=True, promotable=False, cursor_state=CursorState(0, ((2, 4),)))
     path = tmp_path / DATALOADER_BASE_NAME
     manifest = json.loads(path.read_text())
-    manifest["checkpoints"]["step-1"]["cursor_state"]["resolved_ranges"] = [[-1, 3]]
+    manifest["checkpoints"]["job-1:step-1"]["cursor_state"]["resolved_ranges"] = [[-1, 3]]
     path.write_text(json.dumps(manifest))
-    with pytest.raises(UserConfigError, match="no committed client recovery"):
+    with pytest.raises(UserConfigError, match="Invalid committed cursor"):
         ckpt.resume(init_from_checkpoint="job-1:step-1")
 
 
@@ -1659,13 +1668,10 @@ def test_legacy_cursor_reads_and_next_save_migrates(tmp_path, caplog, payload) -
     assert "Deprecated cursor format" in caplog.text
 
     ckpt.save("step-5", resumable=True, promotable=False, data_consumed=16)
-    assert json.loads(path.read_text()) == {
-        "schema_version": 1,
-        "checkpoints": {
-            "step-4": {"step": 4, "data_consumed": 12},
-            "step-5": {"step": 5, "data_consumed": 16},
-        },
-    }
+    migrated = json.loads(path.read_text())
+    assert migrated["schema_version"] == 3
+    assert migrated["deprecated_checkpoints"]["job-1:step-4"] == {"step": 4, "data_consumed": 12}
+    assert migrated["checkpoints"]["job-1:step-5"]["cursor_state"]["data_consumed"] == 16
 
 
 def test_sparse_manifest_scalar_entry_is_not_a_committed_cursor(tmp_path) -> None:
@@ -1680,12 +1686,13 @@ def test_sparse_manifest_scalar_entry_is_not_a_committed_cursor(tmp_path) -> Non
 def test_failed_first_cursor_commit_keeps_acknowledged_distinct_legacy_dcp(tmp_path) -> None:
     rows = [_row("step-4", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2099-01-01T00:00:00Z")]
     ckpt, _, fw = _make(str(tmp_path), fw_rows=rows)
+    (tmp_path / DATALOADER_BASE_NAME).write_text(json.dumps({"step-4": 0}))
     baseline = ckpt.resume()
     assert (baseline.step, baseline.data_consumed) == (4, 0)
 
-    fw.list_checkpoints.side_effect = AttributeError("temporary confirmation failure")
-    with pytest.raises(CheckpointCommitError, match="confirm the saved DCP"):
-        ckpt.save("step-5", resumable=True, promotable=False, cursor_state=CursorState(16, ()))
+    with patch.object(ckpt, "_write_dataloader", side_effect=OSError("manifest unavailable")):
+        with pytest.raises(CheckpointCommitError):
+            ckpt.save("step-5", resumable=True, promotable=False, cursor_state=CursorState(16, ()))
 
     restarted, _, _ = _make(str(tmp_path), fw_rows=rows)
     assert restarted.resume() == baseline
@@ -1698,21 +1705,12 @@ def _async_save_fixture(tmp_path):
     return ckpt, client, fw, CursorState(3, ((5, 7),), "source")
 
 
-def test_async_cursor_save_retries_transient_listing_after_stabilization(tmp_path) -> None:
+def test_acknowledged_save_commits_without_a_second_remote_lookup(tmp_path) -> None:
     ckpt, _, fw, state = _async_save_fixture(tmp_path)
-    listing = fw.list_checkpoints.side_effect
-    calls = {"n": 0}
-
-    def flaky(job_id, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 2:  # the confirmation after stabilization
-            raise RuntimeError("503 Service Unavailable")
-        return listing(job_id, **kwargs)
-
-    fw.list_checkpoints.side_effect = flaky
+    fw.list_checkpoints.side_effect = RuntimeError("listing unavailable")
     ckpt.save("step-5", resumable=True, promotable=False, cursor_state=state)
-    assert calls["n"] == 3
-    assert ckpt.resume().cursor_state == state
+    assert ckpt.resume(init_from_checkpoint="job-1:step-5").cursor_state == state
+    fw.list_checkpoints.assert_not_called()
 
 
 def test_async_cursor_save_identifies_dcp_by_name_not_client_clock(tmp_path) -> None:
@@ -1738,11 +1736,9 @@ def test_async_cursor_save_never_pairs_a_replaced_dcp_with_earlier_state(tmp_pat
     # A rewound run on the same trainer overwrites step-5, then its commit fails.
     rewound, client, fw = _make(str(tmp_path), fw_rows=fw._rows)
     replacement = CursorState(1, ((2, 3),), "source")
-    listing = fw.list_checkpoints.side_effect
-    fw.list_checkpoints.side_effect = RuntimeError("503 Service Unavailable")
-    with pytest.raises(CheckpointCommitError):
-        rewound.save("step-5", resumable=True, promotable=False, cursor_state=replacement)
-    fw.list_checkpoints.side_effect = listing
+    with patch.object(rewound, "_write_dataloader", side_effect=OSError("manifest unavailable")):
+        with pytest.raises(CheckpointCommitError):
+            rewound.save("step-5", resumable=True, promotable=False, cursor_state=replacement)
     assert set(_read_checkpoint_states(str(tmp_path))) == {"step-6"}
 
     restarted, _, _ = _make(str(tmp_path), fw_rows=fw._rows)
@@ -1848,6 +1844,15 @@ def test_acknowledged_dcp_wraps_non_os_manifest_failure(tmp_path, monkeypatch) -
     assert error.value.__cause__ is remote_error
     assert client.save_state.call_args.args == ("step-2",)
     client.save_weights_for_sampler.assert_not_called()
+    writes = client.save_state.call_count
+    with pytest.raises(CheckpointCommitError, match="previous acknowledged save"):
+        ckpt.save("step-3", resumable=True, promotable=False, data_consumed=10)
+    ckpt.save("step-2", resumable=True, promotable=False, data_consumed=99)
+    assert client.save_state.call_count == writes
+    assert _read_checkpoint_states(str(tmp_path)) == {
+        "step-1": {"step": 1, "data_consumed": 3},
+        "step-2": {"step": 2, "data_consumed": 4},
+    }
 
 
 def test_exact_dcp_confirmation_preserves_hex_suffix(tmp_path) -> None:
@@ -1856,9 +1861,8 @@ def test_exact_dcp_confirmation_preserves_hex_suffix(tmp_path) -> None:
         _row("checkpoint-cafebabe", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2099-01-01T00:00:00Z")
     )
     client.save_state.side_effect = lambda name: SimpleNamespace(path="checkpoint-deadbeef")
-    ckpt._save_appear_timeout_s = 0
-    with pytest.raises(CheckpointCommitError, match="checkpoint-deadbeef"):
-        ckpt.save("step-7", resumable=True, promotable=False, cursor_state=state)
+    ckpt.save("step-7", resumable=True, promotable=False, cursor_state=state)
+    assert set(_read_checkpoint_states(str(tmp_path))) == {"checkpoint-deadbeef"}
     fw._rows.append(
         _row("checkpoint-deadbeef", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2000-01-01T00:00:00Z")
     )
@@ -1869,10 +1873,10 @@ def test_exact_dcp_confirmation_preserves_hex_suffix(tmp_path) -> None:
 
 def test_commit_failure_leaves_promotable_export_to_the_caller(tmp_path) -> None:
     ckpt, client, fw, state = _async_save_fixture(tmp_path)
-    fw.list_checkpoints.side_effect = AttributeError("list_checkpoints")
-    with pytest.raises(CheckpointCommitError, match="'step-5' was saved") as raised:
-        ckpt.save("step-5", resumable=True, promotable=True, cursor_state=state)
-    assert isinstance(raised.value.__cause__, RuntimeError)
+    with patch.object(ckpt, "_write_dataloader", side_effect=OSError("manifest unavailable")):
+        with pytest.raises(CheckpointCommitError, match="'step-5' was saved") as raised:
+            ckpt.save("step-5", resumable=True, promotable=True, cursor_state=state)
+    assert isinstance(raised.value.__cause__, OSError)
     client.save_weights_for_sampler.assert_not_called()
 
 
@@ -1893,7 +1897,12 @@ def test_cursorless_checkpoint_recovers_by_step_only_for_explicit_same_trainer_r
     if manifest is not None:
         (tmp_path / DATALOADER_BASE_NAME).write_text(json.dumps(manifest))
     rows = [_row("step-4", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2099-01-01T00:00:00Z")]
-    ckpt, _, _ = _make(str(tmp_path), fw_rows=rows)
+    ckpt, client, _ = _make(str(tmp_path), fw_rows=rows)
+    if manifest is None:
+        with pytest.raises(UserConfigError, match="no committed client recovery"):
+            ckpt.resume(init_from_checkpoint=init_from_checkpoint)
+        client.load_state_with_optimizer.assert_not_called()
+        return
     with caplog.at_level(logging.WARNING):
         assert ckpt.resume(init_from_checkpoint=init_from_checkpoint) == expected
     hint = "init_from_checkpoint='job-1:step-4'" in caplog.text
@@ -1917,3 +1926,34 @@ def test_cursor_validation_runs_before_any_state_is_loaded(tmp_path, explicit_re
     assert seen == [saved]
     client.resolve_checkpoint_path.assert_not_called()
     client.load_state_with_optimizer.assert_not_called()
+
+def test_zero_is_a_committed_cursor_even_with_nonzero_recipe_step(tmp_path):
+    ckpt, client, _ = _make(str(tmp_path))
+    ckpt.save("step-4", resumable=True, promotable=False, data_consumed=0)
+    assert ckpt.resume(init_from_checkpoint="job-1:step-4") == ResumeInfo(
+        step=4, data_consumed=0, cursor_state=CursorState(0), source_job_id="job-1"
+    )
+    path = tmp_path / DATALOADER_BASE_NAME
+    payload = json.loads(path.read_text())
+    del payload["checkpoints"]["job-1:step-4"]["cursor_state"]
+    path.write_text(json.dumps(payload))
+    client.reset_mock()
+    with pytest.raises(UserConfigError, match="Invalid committed cursor"):
+        ckpt.resume(init_from_checkpoint="job-1:step-4")
+    client.load_state_with_optimizer.assert_not_called()
+
+def test_scoped_manifest_does_not_resolve_an_archived_basename(tmp_path):
+    run = "run-" + "a" * 32
+    ref = f"test-account-id/{run}/phase/step-2"
+    (tmp_path / DATALOADER_BASE_NAME).write_text(json.dumps({"step-5": 7}))
+    ckpt, client, _ = _make(str(tmp_path), serverless=True, current_run_id=run)
+    client.save_state.side_effect = lambda name: SimpleNamespace(path=ref)
+    ckpt.save("step-2", resumable=True, promotable=False, data_consumed=4)
+    manifest = json.loads((tmp_path / DATALOADER_BASE_NAME).read_text())
+    assert set(manifest["checkpoints"]) == {ref}
+    assert set(manifest["deprecated_checkpoints"]) == {"step-5"}
+    fresh, client, _ = _make(str(tmp_path), serverless=True, current_run_id="run-" + "b" * 32)
+    with pytest.raises(UserConfigError, match="no committed client"):
+        fresh.resume(init_from_checkpoint=f"test-account-id/{run}/step-5")
+    client.load_state_with_optimizer.assert_not_called()
+    assert fresh.resume(init_from_checkpoint=ref).cursor_state == CursorState(4)

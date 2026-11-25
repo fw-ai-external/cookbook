@@ -424,6 +424,7 @@ class HarborRollout:
                 sidecar_launch_spec=launch_spec,
                 trial_config=self._trial_config,
                 trials_dir=trial_root,
+                retain_compact_artifact=self._trials_dir is not None,
                 context_limit=self._context_limit,
                 output_limit=self._output_limit,
                 agent_import_path=harness.agent_import_path,

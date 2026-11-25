@@ -14,6 +14,11 @@ from training.utils.rl.rollout import RolloutRun, RolloutSample
 from training.utils.rl.rollout.setup import RolloutFn, RolloutSetup
 
 
+@pytest.fixture(autouse=True)
+def isolated_run_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
 class _Future:
     def __init__(self, value):
         self._value = value
@@ -535,8 +540,8 @@ def test_random_buffer_trains_seeded_batches(
     assert service.training_client.saved == [f"async-rl-step-{index}" for index in range(steps + 1)]
     assert result["accepted_groups"] == result["resolved_rows"] == row_count
     assert len(result["periodic_training_checkpoints"]) == steps
-    assert f"checkpoint state-0 with step_offset=1 and resolved_rows_offset={first_cursor}" in caplog.text
-    assert f"checkpoint state-{steps - 1} with step_offset={steps} and resolved_rows_offset={row_count}" in caplog.text
+    assert f"checkpoint state-0 at recipe step 1 with row prefix {first_cursor}" in caplog.text
+    assert f"checkpoint state-{steps - 1} at recipe step {steps} with row prefix {row_count}" in caplog.text
 
 
 def test_final_checkpoint_reports_cursor_after_last_periodic_save(
@@ -591,8 +596,8 @@ def test_final_checkpoint_reports_cursor_after_last_periodic_save(
     assert result["resolved_rows"] == 3
     assert result["final_training_checkpoint"] == "state-0"
     assert service.training_client.saved_states == ["async-rl-state-step-2"]
-    assert "checkpoint state-0 with step_offset=2 and resolved_rows_offset=0" in caplog.text
-    assert "checkpoint state-0 with step_offset=2 and resolved_rows_offset=3" in caplog.text
+    assert "checkpoint state-0 at recipe step 2 with row prefix 0" in caplog.text
+    assert "checkpoint state-0 at recipe step 2 with row prefix 3" in caplog.text
     checkpoint_cursors = [
         metrics["checkpoint/resolved_rows"] for metrics in metrics_records if "checkpoint/resolved_rows" in metrics
     ]
@@ -1188,6 +1193,56 @@ def test_interrupted_checkpoint_save_still_logs_resume_offsets(
             await task
 
     asyncio.run(exercise())
-    assert "checkpoint state-0 with step_offset=1 and resolved_rows_offset=1" in caplog.text
+    assert "checkpoint state-0 at recipe step 1 with row prefix 1" in caplog.text
     assert service.training_client.saved_states == ["async-rl-state-step-1"]
     assert service.closed
+
+def test_resume_from_exact_reference_skips_committed_rows_after_a_gap(tmp_path, monkeypatch):
+    import json
+    from dataclasses import replace
+
+    service = _Service()
+    _patch_runtime(monkeypatch, service)
+    config = loop.Config(
+        completions_per_prompt=2, min_group_size=2, prompt_groups_per_step=1,
+        sampling_steps_ahead=2, dcp_save_interval=1, log_path=str(tmp_path),
+    )
+    rows = [{"id": "slow"}, {"id": "fast"}]
+    seen = []
+    path = tmp_path / "dataloader.json"
+
+    def factory(_setup):
+        async def rollout(row, *, cursor_index, sample_index, **kwargs):
+            if cursor_index == 0:
+                async with asyncio.timeout(5):
+                    while not path.exists():
+                        await asyncio.sleep(0.01)
+            seen.append(cursor_index)
+            return await _progress_rollout_factory(_setup)(row, sample_index=sample_index)
+        return rollout
+
+    first = loop.main(config, rollout_fn_factory=factory, rows=rows)
+    ref = first["periodic_training_checkpoints"][0]
+    state = json.loads(path.read_text())["checkpoints"][ref]["cursor_state"]
+    assert (state["data_consumed"], state["resolved_ranges"]) == (0, [[1, 2]])
+    seen.clear()
+    second = loop.main(replace(config, init_from_checkpoint=ref), rollout_fn_factory=factory, rows=rows)
+    assert second["steps"] == 2
+    assert seen == [0, 0]
+    assert service.training_client.loaded_states == [ref]
+
+
+@pytest.mark.parametrize("changed_dataset", [False, True])
+def test_invalid_resume_does_not_allocate_a_serverless_run(tmp_path, monkeypatch, changed_dataset):
+    from training.utils.checkpoint_manifest import CheckpointClientState, commit_cursor
+    from training.utils.dataloader import CursorState
+    service = _Service()
+    _patch_runtime(monkeypatch, service)
+    config = loop.Config(init_from_checkpoint="account/run/missing", log_path=str(tmp_path))
+    monkeypatch.setattr(loop, "_make_service", lambda *a, **kw: pytest.fail("allocated a session"))
+    if changed_dataset:
+        commit_cursor(str(tmp_path / "dataloader.json"), config.init_from_checkpoint,
+                      CheckpointClientState(1, CursorState(0, source_signature="different")))
+    with pytest.raises(ValueError, match="dataset order changed|No committed cursor"):
+        loop.main(config, rollout_fn_factory=_progress_rollout_factory, rows=[{"id": "one"}])
+    assert service.lora_creation_calls == []

@@ -96,6 +96,11 @@ class CursorState:
         ):
             raise ValueError("appendable source length must cover all resolved rows and have a signature")
 
+    def require_contiguous(self) -> None:
+        if self.resolved_ranges:
+            from training.utils.errors import UserConfigError
+            raise UserConfigError("Resume a checkpoint with sparse row progress using async_rl_loop.")
+
     def to_json(self) -> dict[str, Any]:
         result = {
             "data_consumed": self.data_consumed,

@@ -93,6 +93,7 @@ def config_from_args(args: argparse.Namespace) -> Config:
         min_group_size=2,
         sample_timeout=args.sample_timeout,
         snapshot_prefix=args.snapshot_prefix,
+        log_path=str(args.run_dir),
         metrics_file=str(Path(args.run_dir) / "metrics.jsonl"),
         dcp_save_interval=args.dcp_save_interval,
         wandb=WandBConfig(

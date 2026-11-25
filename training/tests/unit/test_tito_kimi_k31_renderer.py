@@ -14,6 +14,7 @@ Source files come from the pinned Hugging Face revision. Set
 from __future__ import annotations
 
 import ast
+import asyncio
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from fireworks.training.sdk import TITOChatRequest, TITOError, TITOParseError
@@ -656,3 +658,189 @@ def test_media_and_dynamic_template_fields_are_rejected(renderers) -> None:
     )
     with pytest.raises(TITOError):
         renderer.render_conversation_tokens(request)
+
+
+# ---------------------------------------------------------------------------
+# Malformed typed tool argument: renderer reason and SDK training eligibility
+# ---------------------------------------------------------------------------
+
+_INVALID_ARGUMENT = f'{_OPEN}argument key="n" type="number"{_SEP}abc{_CLOSE}argument{_SEP}'
+_CLOSED_INVALID_ARGUMENT = (
+    f'{_RESPONSE}{_OPEN}tools{_SEP}{_OPEN}call tool="act" index="1"{_SEP}{_INVALID_ARGUMENT}'
+    f"{_CLOSE}call{_SEP}{_CLOSE}tools{_SEP}{_CLOSE}message{_SEP}"
+)
+
+
+def _mixed_invalid_calls(first: str, second: str) -> str:
+    return (
+        f'{_RESPONSE}{_OPEN}tools{_SEP}{_OPEN}call tool="act" index="1"{_SEP}{first}{_CLOSE}call{_SEP}'
+        f'{_OPEN}call tool="act" index="2"{_SEP}{second}{_CLOSE}call{_SEP}{_CLOSE}tools{_SEP}{_CLOSE}message{_SEP}'
+    )
+
+
+_INVALID_JSON = f"{_OPEN}json{_SEP}{{broken{_CLOSE}json{_SEP}"
+_MIXED_TYPED_FIRST = _mixed_invalid_calls(_INVALID_ARGUMENT, _INVALID_JSON)
+_MIXED_JSON_FIRST = _mixed_invalid_calls(_INVALID_JSON, _INVALID_ARGUMENT)
+
+
+@pytest.mark.parametrize(
+    ("completion", "reason", "closed"),
+    [
+        (_CLOSED_INVALID_ARGUMENT, "tool_invalid_argument", True),
+        (_MIXED_TYPED_FIRST, "tool_invalid_argument", True),
+        (_MIXED_JSON_FIRST, "tool_arguments_invalid_json", True),
+        (
+            f'{_RESPONSE}{_OPEN}tools{_SEP}{_OPEN}call tool="act" index="1"{_SEP}'
+            f'{_OPEN}json{_SEP}{{broken{_CLOSE}json{_SEP}{_CLOSE}tools{_SEP}{_CLOSE}message{_SEP}',
+            "tool_unparsed_boundary", False,
+        ),
+        # Structural failures remain ineligible on old and new SDKs.
+        (
+            f'{_RESPONSE}{_OPEN}tools{_SEP}{_OPEN}call tool="act" index="1"{_SEP}{_INVALID_ARGUMENT}'
+            f"{_CLOSE}call{_SEP}{_OPEN}note{_SEP}{_CLOSE}note{_SEP}{_CLOSE}tools{_SEP}{_CLOSE}message{_SEP}",
+            "tool_unparsed_content", False,
+        ),
+        (
+            f'{_RESPONSE}{_OPEN}tools{_SEP}{_OPEN}call tool="act" index="1"{_SEP}{_INVALID_ARGUMENT}'
+            f"{_CLOSE}tools{_SEP}{_CLOSE}message{_SEP}",
+            "tool_unparsed_boundary", False,
+        ),
+        (
+            f'{_RESPONSE}{_OPEN}tools{_SEP}{_OPEN}call tool="act" index="1"{_SEP}{_INVALID_ARGUMENT}'
+            f'{_CLOSE}call{_SEP}{_OPEN}call tool="act" index="2"{_SEP}{_CLOSE}tools{_SEP}{_CLOSE}message{_SEP}',
+            "tool_unparsed_boundary", False,
+        ),
+        (
+            f'{_RESPONSE}{_OPEN}tools{_SEP}{_OPEN}call tool="act" index="1"{_SEP}{_INVALID_ARGUMENT}'
+            f"{_CLOSE}call{_SEP}{_CLOSE}tools{_SEP}stray{_CLOSE}message{_SEP}",
+            "tool_unparsed_content", False,
+        ),
+        (
+            f'{_RESPONSE}{_OPEN}tools{_SEP}{_OPEN}call tool="act" index="1"{_SEP}{_INVALID_ARGUMENT}'
+            f"{_CLOSE}call{_SEP}{_CLOSE}message{_SEP}",
+            "tool_unparsed_boundary", False,
+        ),
+    ],
+)
+def test_invalid_argument_reason_requires_a_closed_tools_block(completion, reason, closed, renderers) -> None:
+    renderer = renderers[None]
+    with pytest.raises(TITOParseError) as caught:
+        renderer.parse_assistant(
+            _request([{"role": "user", "content": "go"}], _TOOLS), _xtml(renderer, completion), "", "stop"
+        )
+    assert caught.value.reason_code == reason
+    assert getattr(caught.value, "closed_tool_action", False) is closed
+
+
+class _KimiSampler:
+    """Return one fixed Kimi completion with the requested sampling evidence."""
+
+    additional_headers: dict[str, str] = {}
+
+    def __init__(self, completion: list[int], finish_reason: str, logprobs: Any) -> None:
+        self.completion = completion
+        self.finish_reason = finish_reason
+        self.logprobs = logprobs
+
+    async def sample_with_prompt_tokens_result(self, prompt_ids: list[int], **kwargs: Any) -> Any:
+        # lazy: sampler result types are only needed by the end-to-end case.
+        from fireworks.training.sdk.sampling import SampledCompletion, SampledRequestResult
+
+        count = len(self.completion)
+        logprobs = {
+            "finite": [-0.25] * count,
+            "nan": [-0.25] * (count - 1) + [float("nan")],
+            "short": [-0.25] * (count - 1),
+            "unavailable": None,
+        }[self.logprobs]
+        return SampledRequestResult(
+            completions=[
+                SampledCompletion(
+                    text="",
+                    full_tokens=[*prompt_ids, *self.completion],
+                    prompt_len=len(prompt_ids),
+                    completion_len=count,
+                    inference_logprobs=logprobs,
+                    sampling_logprobs=logprobs,
+                    finish_reason=self.finish_reason,
+                )
+            ],
+            server_metrics=None,
+            logical_request_id=kwargs["logical_request_id"],
+            attempts=1,
+            wall_seconds=0.01,
+        )
+
+
+@pytest.mark.parametrize(
+    ("completion", "finish_reason", "logprobs", "retained"),
+    [
+        (_CLOSED_INVALID_ARGUMENT, "stop", "finite", True),
+        (_MIXED_TYPED_FIRST, "stop", "finite", True),
+        (_MIXED_JSON_FIRST, "stop", "finite", True),
+        # Even after an eligible JSON error, an incomplete second call invalidates the block.
+        (_MIXED_JSON_FIRST.replace(f"{_CLOSE}call{_SEP}{_CLOSE}tools", f"{_CLOSE}tools"), "stop", "finite", False),
+        (_CLOSED_INVALID_ARGUMENT, "tool_calls", "finite", True),
+        (_CLOSED_INVALID_ARGUMENT, "length", "finite", False),
+        (_CLOSED_INVALID_ARGUMENT, "stop", "unavailable", False),
+        (_CLOSED_INVALID_ARGUMENT, "stop", "nan", False),
+        (_CLOSED_INVALID_ARGUMENT, "stop", "short", False),
+        (
+            _CLOSED_INVALID_ARGUMENT.replace(f"{_CLOSE}call{_SEP}", f"{_OPEN}note{_SEP}{_CLOSE}note{_SEP}{_CLOSE}call{_SEP}"),
+            "stop",
+            "finite",
+            False,
+        ),
+    ],
+)
+def test_kimi_invalid_argument_trains_at_zero_only_with_exact_closed_evidence(
+    renderers, completion, finish_reason, logprobs, retained
+) -> None:
+    # lazy: the SDK sidecar and cookbook materializer are only needed here.
+    from fireworks.training.sdk import TITOSidecar
+    from training.utils.rl.async_rl.errors import DiscardTrajectoryError
+    from training.utils.rl.rollout.tito import materialize_tito_trajectory
+
+    renderer = renderers[None]
+    completion_ids = _xtml(renderer, completion)
+    sampler = _KimiSampler(completion_ids, finish_reason, logprobs)
+
+    async def run() -> Any:
+        sidecar = TITOSidecar.from_deployment_sampler(
+            sampler, renderer=renderer, max_context_tokens=8192, max_output_tokens=512
+        )
+        await sidecar.start()
+        try:
+            endpoint = await sidecar.create_trajectory_async()
+            async with httpx.AsyncClient(trust_env=False) as client:
+                response = await client.post(
+                    endpoint.openai_base_url + "/chat/completions",
+                    headers={"authorization": "Bearer " + endpoint.api_key},
+                    json={"messages": [{"role": "user", "content": "go"}], "tools": _TOOLS},
+                )
+            # The agent never receives an executable call for the rejected action.
+            assert response.status_code != 200
+            return await sidecar.finish_trajectory(endpoint.trajectory_id)
+        finally:
+            await sidecar.close()
+
+    artifact = asyncio.run(run())
+    artifact = type(artifact).unpack(artifact.pack())
+    malformed = artifact.malformed_tool_call
+    if not retained:
+        assert malformed is None
+        with pytest.raises(DiscardTrajectoryError):
+            materialize_tito_trajectory(artifact, reward=1.0)
+        return
+    assert malformed is not None
+    expected_reason = "tool_arguments_invalid_json" if completion == _MIXED_JSON_FIRST else "tool_invalid_argument"
+    assert malformed.reason_code == expected_reason
+    (turn,) = [turn for segment in artifact.segments for turn in segment.turns]
+    assert turn.turn_id == malformed.turn_id
+    assert list(turn.exact_completion_ids) == completion_ids
+    run_result = materialize_tito_trajectory(artifact, reward=1.0)
+    (sample,) = run_result.segments
+    assert sample.reward == 0.0
+    assert sample.tokens[-len(completion_ids) :] == completion_ids
+    assert sample.loss_mask[-len(completion_ids) :] == [1] * len(completion_ids)
+    assert sample.logprobs[-len(completion_ids) :] == [-0.25] * len(completion_ids)

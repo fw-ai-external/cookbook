@@ -59,7 +59,7 @@ from training.utils import (
 )
 from training.utils.checkpoints import TrainingCheckpoints
 from training.utils.client import DEFAULT_TIMEOUT_S
-from training.utils.dataloader import CursorDataLoader
+from training.utils.dataloader import CursorDataLoader, CursorState
 from training.utils.distillation import (
     OPDPromptGroup,
     build_opd_datums,
@@ -274,7 +274,7 @@ def main(
             log_path=cfg.log_path,
             lora_rank=cfg.lora_rank,
         )
-        resume_info = checkpoint.resume(init_from_checkpoint=cfg.init_from_checkpoint)
+        resume_info = checkpoint.resume(init_from_checkpoint=cfg.init_from_checkpoint, validate_cursor=CursorState.require_contiguous)
         step_offset = resume_info.step if resume_info else 0
         prior_rows_consumed = resume_info.data_consumed if resume_info else 0
         log_metrics({"train/step": step_offset}, step=step_offset)

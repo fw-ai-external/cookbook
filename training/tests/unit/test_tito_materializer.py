@@ -3,10 +3,13 @@ from __future__ import annotations
 from training.tests._replay_refs import replay_refs, replay_rows
 import time
 from dataclasses import fields, replace
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fireworks.training.sdk.tito import _failure_trace
 from fireworks.training.sdk import (
     TITOChatRequest,
     TITOCallRecord,
@@ -258,6 +261,56 @@ def test_malformed_tool_reward_materializes_exact_terminal_action(malformed_tool
 
 
 @pytest.mark.parametrize(
+    ("reason", "closed", "exception_type", "rewards", "missing_verifier_result", "outcome"),
+    [
+        ("tool_invalid_argument", True, None, {"reward": 0.75}, False, "zero"),
+        ("tool_invalid_argument", True, "NonZeroAgentExitCodeError", None, False, "zero"),
+        # A verifier interruption still retries a fresh trial instead of training.
+        ("tool_invalid_argument", True, "VerifierTimeoutError", None, False, "VerifierTimeoutError"),
+        ("tool_invalid_argument", True, "NonZeroAgentExitCodeError", None, True, "harbor_verifier_missing_result"),
+        ("tool_invalid_argument", False, None, {"reward": 0.75}, False, "discard"),
+        ("tool_unparsed_content", False, None, {"reward": 0.75}, False, "discard"),
+    ],
+)
+def test_harbor_admits_only_eligible_malformed_tool_reasons(
+    malformed_tool_artifact, monkeypatch, tmp_path, reason, closed, exception_type, rewards, missing_verifier_result, outcome,
+):
+    from training.examples.harbor_rl.tito import trial
+
+    failure = {**malformed_tool_artifact.metadata["tito_failure"], "parser_reason_code": reason, "closed_tool_action": closed}
+    artifact = replace(
+        malformed_tool_artifact, metadata={**malformed_tool_artifact.metadata, "tito_failure": failure}
+    )
+    monkeypatch.setattr(trial, "_load_sidecar_artifact", lambda _: (artifact, {}))
+    finish = partial(
+        trial._finish_harbor_trial,
+        trial.HarborTrialOutcome("task", "trial", tmp_path, None, {}, exception_type, None),
+        raw_rewards=rewards,
+        reward_key="reward",
+        terminal_failure_reward=None,
+        verifier_started_without_result=missing_verifier_result,
+        retry_names=trial.DEFAULT_HARBOR_RETRYABLE_EXCEPTIONS,
+        retryable_e2b_timeout=False,
+        retryable_sidecar_readiness=False,
+        materializer=lambda item: materialize_tito_trajectory(item.trajectory_artifact, reward=item.reward),
+    )
+    if outcome == "zero":
+        assert artifact.malformed_tool_call.reason_code == reason
+        finished = finish()
+        assert finished.reward_source == "malformed_tool_call"
+        assert finished.rewards == {"reward": 0.0}
+        assert finished.rollout.segments[0].loss_mask[-2:] == [1, 1]
+    elif outcome == "discard":
+        assert artifact.malformed_tool_call is None
+        with pytest.raises(DiscardTrajectoryError):
+            finish()
+    else:
+        with pytest.raises(RecoverableRolloutError) as error:
+            finish()
+        assert error.value.reason == outcome
+
+
+@pytest.mark.parametrize(
     ("exception_type", "rewards", "missing_verifier_result", "retry_reason"),
     [
         (None, {"reward": 0.75}, False, None),
@@ -268,8 +321,14 @@ def test_malformed_tool_reward_materializes_exact_terminal_action(malformed_tool
     ],
 )
 def test_harbor_scores_malformed_tool_action(
-    malformed_tool_artifact, monkeypatch, tmp_path, exception_type, rewards, missing_verifier_result, retry_reason,
-):
+    malformed_tool_artifact: TITOTrajectoryArtifact,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    exception_type: str | None,
+    rewards: dict[str, float] | None,
+    missing_verifier_result: bool,
+    retry_reason: str | None,
+) -> None:
     from training.examples.harbor_rl.tito import trial
 
     monkeypatch.setattr(trial, "_load_sidecar_artifact", lambda _: (malformed_tool_artifact, {}))
@@ -293,9 +352,37 @@ def test_harbor_scores_malformed_tool_action(
         materializer=lambda item: materialize_tito_trajectory(item.trajectory_artifact, reward=item.reward),
     )
     if retry_reason is not None:
+        collected = tmp_path / "artifacts" / "tito" / "failures" / "sidecar.jsonl"
+        collected.parent.mkdir(parents=True)
+        original = b'{"content":"token: <redacted>"}\n' * 1024
+        collected.write_bytes(original)
+        failure_metadata = {
+            **malformed_tool_artifact.metadata["tito_failure"],
+            "trace_path": collected.name,
+        }
+        malformed_tool_artifact = replace(
+            malformed_tool_artifact,
+            metadata={**malformed_tool_artifact.metadata, "tito_failure": failure_metadata},
+        )
+
+        config = _failure_trace.TITOFailureTraceConfig(root_dir=tmp_path / "retained")
+        monkeypatch.setattr(_failure_trace, "_default_recorder", _failure_trace._FailureTraceRecorder(config))
+        if missing_verifier_result:
+            # Either record fits in an empty directory. Together they cross the floor.
+            def disk_usage(root: Path) -> SimpleNamespace:
+                used = sum(file.stat().st_size for file in root.rglob("*.jsonl"))
+                return SimpleNamespace(free=config.min_free_bytes + len(original) - used)
+
+            monkeypatch.setattr(_failure_trace.shutil, "disk_usage", disk_usage)
+
         with pytest.raises(RecoverableRolloutError) as failure:
             trial._finish_harbor_trial(outcome, **kwargs)
         assert failure.value.reason == retry_reason
+        paths = [Path(path) for path in failure.value.trace_paths]
+        assert paths[0].read_bytes() == original
+        assert len(paths) == (1 if missing_verifier_result else 2)
+        if not missing_verifier_result:
+            assert b"harbor_malformed_tool_with_retry" in paths[1].read_bytes()
     elif exception_type == "AgentTimeoutError":
         with pytest.raises(DiscardTrajectoryError, match="tito_sdk_parse_error"):
             trial._finish_harbor_trial(outcome, **kwargs)

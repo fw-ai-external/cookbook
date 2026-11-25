@@ -49,6 +49,7 @@ from fireworks.training.sdk import (
     TITOError,
     TITOIncrementalPrompt,
     TITOParsedAssistant,
+    TITOParseError,
 )
 
 from training.renderer.tito._errors import renderer_parse_error
@@ -437,8 +438,15 @@ class KimiK31TITORenderer:
             ) from exc
         return text
 
-    def _parse_calls(self, tokens: Sequence[int], request: TITOChatRequest) -> list[dict[str, Any]]:
+    def _parse_calls(
+        self, tokens: Sequence[int], rejected_calls: list[TITOParseError]
+    ) -> list[dict[str, Any]]:
+        """Finish structural validation while preserving the first action error."""
         calls: list[dict[str, Any]] = []
+        def remember(error: TITOParseError) -> None:
+            if not rejected_calls:
+                rejected_calls.append(error)
+
         index = 0
         while index < len(tokens):
             tag, attrs, index = self._read_open(tokens, index)
@@ -449,10 +457,10 @@ class KimiK31TITORenderer:
                 )
             name = attrs.get("tool")
             if not name:
-                raise renderer_parse_error(
+                remember(renderer_parse_error(
                     "Kimi K3.1 tool call is missing a tool name",
                     reason_code="tool_missing_name",
-                )
+                ))
             fields: list[str] = []
             while True:
                 if index < len(tokens) and tokens[index] == self._close_id:
@@ -468,17 +476,26 @@ class KimiK31TITORenderer:
                             "Kimi K3.1 tool argument is missing its key",
                             reason_code="tool_unparsed_content",
                         )
-                    literal = self._argument_literal(body, inner_attrs.get("type"))
+                    try:
+                        literal = self._argument_literal(body, inner_attrs.get("type"))
+                    except TITOParseError as exc:
+                        if exc.reason_code != "tool_invalid_argument":
+                            raise
+                        remember(exc)
+                        literal = "null"
                     fields.append(f"{json.dumps(key, ensure_ascii=False)}:{literal}")
                 elif inner == "json":
                     # The encoder writes a raw ``json`` block only for arguments
                     # that are not a JSON object, which no harness can execute as
                     # a function call, and it re-renders an object as ``argument``
                     # blocks, so no ``json`` block survives the round trip.
-                    raise renderer_parse_error(
+                    error = renderer_parse_error(
                         "Kimi K3.1 tool call carries raw JSON arguments",
                         reason_code=_json_block_reason(body),
                     )
+                    if error.reason_code not in {"tool_arguments_invalid_json", "tool_arguments_not_object"}:
+                        raise error
+                    remember(error)
                 else:
                     raise renderer_parse_error(
                         f"Kimi K3.1 tool call holds an unexpected {inner!r} tag",
@@ -557,12 +574,17 @@ class KimiK31TITORenderer:
                     "unparsed Kimi K3.1 tool-call boundary",
                     reason_code="tool_unparsed_boundary",
                 )
-            calls = self._parse_calls(tail[len(self._open_tools) : tools_end], request)
+            rejected_calls: list[TITOParseError] = []
+            calls = self._parse_calls(tail[len(self._open_tools) : tools_end], rejected_calls)
             if tail[tools_end + len(self._close_tools) :]:
                 raise renderer_parse_error(
                     "Kimi K3.1 completion has content after the tools block",
                     reason_code="tool_unparsed_content",
                 )
+            if rejected_calls:
+                error = rejected_calls[0]
+                error.closed_tool_action = True
+                raise error
             allowed = self._allowed_tool_names(request)
             if any(call["function"]["name"] not in allowed for call in calls):
                 raise renderer_parse_error(

@@ -43,6 +43,8 @@ from training.examples.harbor_rl.tito._artifact_transfer import (
     collect_trajectory,
     decode_artifact,
     read_manifest,
+    retain_receipt,
+    withdraw_receipt,
 )
 from training.examples.harbor_rl.tito.sidecar import (
     SIDECAR_ARTIFACT_MANIFEST_PATH,
@@ -734,8 +736,15 @@ async def run_harbor_trial(
     materializer: Callable[[HarborTrialOutcome], RolloutRun | None] | None = None,
     require_trajectory_artifact: bool = True,
     e2b_template_manifest: str | Path | None = None,
+    retain_compact_artifact: bool | None = None,
 ) -> HarborTrialOutcome:
-    """Run one TITO-backed agent through Harbor's native Trial lifecycle."""
+    """Run one TITO-backed agent through Harbor's native Trial lifecycle.
+
+    ``retain_compact_artifact`` publishes a streamed receipt into the trial
+    directory, as Harbor collection would. ``None`` retains it only when the
+    caller configured ``trials_dir``; pass ``False`` for a caller-owned
+    temporary directory.
+    """
 
     if artifact_processor is not None and materializer is None:
         raise ValueError("process artifact handling requires a rollout materializer")
@@ -754,9 +763,10 @@ async def run_harbor_trial(
     trial_root = (
         Path(temp_dir.name)
         if temp_dir is not None
-        else Path(configured_trials_dir).expanduser()
+        else Path(configured_trials_dir).expanduser().absolute()
     )
     cleanup = temp_dir if temp_dir is not None else nullcontext()
+    retain_compact_artifact = temp_dir is None and retain_compact_artifact is not False
     async with AsyncExitStack() as receipt_scope:
         receipt_scope.enter_context(cleanup)
         environment_template = template.get("environment") or {}
@@ -892,6 +902,8 @@ async def run_harbor_trial(
             cancellation = exc
             raise
         finally:
+            if stream_compact:
+                _withdraw_retained_receipt(trial_path)
             try:
                 _redact_trial_artifacts(trial_path, inference_key)
                 _redact_sidecar_spec(trial_path / "result.json")
@@ -970,7 +982,15 @@ async def run_harbor_trial(
             ),
             phase_timings=phase_timings,
         )
+        if retain_compact_artifact and received is not None and inference_key:
+            # The publication happens after Harbor's credential scrub. A
+            # terminal reason must still match the artifact, so suppress the
+            # diagnostic copy if the verified manifest contains the key.
+            retain_compact_artifact = not any(
+                isinstance(value, str) and inference_key in value for value in received[1].values()
+            )
         process = artifact_processor.run if artifact_processor else run_artifact_task
+        cancelled = False
         try:
             return await process(
                 _finish_harbor_trial,
@@ -989,8 +1009,10 @@ async def run_harbor_trial(
                 received_artifact=received,
                 collection_error=collection_error,
                 stream_compact=stream_compact,
+                retain_compact_artifact=retain_compact_artifact,
             )
         except asyncio.CancelledError:
+            cancelled = True
             raise
         except Exception:
             # The trial ran but produced no trajectory. Its phase brackets are
@@ -998,6 +1020,24 @@ async def run_harbor_trial(
             # separate process whose counters die with it.
             trial_events.record_failed_trial_phases(outcome.phase_timings)
             raise
+        finally:
+            if retain_compact_artifact and not cancelled and received is not None:
+                receipt, manifest = received
+                try:
+                    if receipt.with_suffix(".decoded").is_file():
+                        await run_artifact_task(retain_receipt, receipt, manifest, trial_path)
+                except asyncio.CancelledError:
+                    _withdraw_retained_receipt(trial_path)
+                    raise
+                except OSError as exc:
+                    logger.warning("Could not retain TITO receipt for %s: %s", config.trial_name, exc.errno)
+
+
+def _withdraw_retained_receipt(trial_path: Path) -> None:
+    try:
+        withdraw_receipt(trial_path)
+    except OSError as exc:
+        logger.warning("Could not clear the previous TITO receipt for %s: %s", trial_path.name, exc.errno)
 
 
 def _trial_retry_error(
@@ -1049,6 +1089,7 @@ def _finish_harbor_trial(
     received_artifact: tuple[Path, dict[str, Any]] | None = None,
     collection_error: RecoverableRolloutError | None = None,
     stream_compact: bool = False,
+    retain_compact_artifact: bool = False,
 ) -> HarborTrialOutcome:
     """Validate, select rewards and materialize while the artifact stays local."""
     exception_type = outcome.exception_type
@@ -1089,6 +1130,11 @@ def _finish_harbor_trial(
                     **outcome.phase_timings,
                     "artifact_codec_seconds": time.monotonic() - started,
                 })
+                if retain_compact_artifact:
+                    try:
+                        artifact_path.with_suffix(".decoded").touch()
+                    except OSError as exc:
+                        logger.warning("Could not mark decoded TITO receipt for %s: %s", outcome.trial_name, exc.errno)
             else:
                 trajectory_artifact, artifact_manifest = _load_sidecar_artifact(outcome.trial_path)
         except RecoverableRolloutError as exc:
@@ -1131,6 +1177,26 @@ def _finish_harbor_trial(
             raise
     malformed = getattr(trajectory_artifact, "malformed_tool_call", None)
     if malformed is not None and retry_error is not None:
+        try:
+            # lazy: TITO diagnostics load only when a retry needs evidence.
+            from fireworks.training.sdk import dump_tito_failure_trace
+
+            failure = trajectory_artifact.metadata["tito_failure"]
+            path = Path(failure.get("trace_path") or "missing").name
+            collected = outcome.trial_path / "artifacts" / "tito" / "failures"
+            source = next(collected.rglob(path), None)
+            code = "harbor_malformed_tool_with_retry"
+            saved = []
+            if source is not None:
+                # Keep the collected JSONL separate from the newly redacted record.
+                saved.append(dump_tito_failure_trace(
+                    None, retry_error, code=code, source_trace=source, source_trace_root=outcome.trial_path
+                ))
+            # A retry can delete the workspace. Preserve its original evidence first.
+            saved.append(dump_tito_failure_trace(trajectory_artifact, retry_error, code=code))
+            retry_error.trace_paths = tuple(path for path in saved if path is not None)
+        except Exception as exc:
+            logger.warning("Could not retain Harbor retry evidence for %s: %s", outcome.trial_name, type(exc).__name__)
         raise retry_error
     malformed_tool_call = malformed is not None and exception_type in {None, "NonZeroAgentExitCodeError"}
     if malformed_tool_call:

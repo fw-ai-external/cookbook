@@ -14,6 +14,7 @@ import pytest
 import torch
 from fireworks.training import sdk as tinker
 from training.recipes import orpo_loop
+from training.utils.dataloader import CursorState
 from training.utils.errors import DatasetError
 
 
@@ -168,6 +169,7 @@ def test_orpo_resume_filters_invalid_and_long_pairs(orpo_run: SimpleNamespace) -
 
     assert orpo_loop.main(run.cfg) == {"steps": 6, "job_id": "test-trainer"}
     run.checkpoints.resume.assert_called_once_with(
+        validate_cursor=CursorState.require_contiguous,
         init_from_checkpoint=run.cfg.init_from_checkpoint,
         warm_start_from_adapter=None,
     )

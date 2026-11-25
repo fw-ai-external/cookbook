@@ -135,14 +135,18 @@ def test_native_adapter_preserves_model_error_over_agent_http(
         thread.stop()
 
 
+@pytest.mark.parametrize("reason", ["tool_unknown_name", "tool_invalid_argument"])
 @pytest.mark.parametrize(
     ("agent_status", "propagated"), [(200, False), (422, True), (429, False), (500, False), (500, True)],
 )
 def test_native_rollout_scores_terminal_malformed_tool_call(
-    monkeypatch: pytest.MonkeyPatch, agent_status: int, propagated: bool,
+    monkeypatch: pytest.MonkeyPatch, agent_status: int, propagated: bool, reason: str,
 ) -> None:
     def reject(*_args: Any) -> TITOParsedAssistant:
-        raise TITOParseError("bad function name", reason_code="tool_unknown_name")
+        error = TITOParseError("bad tool call", reason_code=reason)
+        if reason == "tool_invalid_argument":
+            error.closed_tool_action = True
+        raise error
 
     monkeypatch.setattr(StubRenderer, "parse_assistant", reject)
     sampler = StubSampler()

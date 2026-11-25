@@ -7,7 +7,9 @@ import errno
 import hashlib
 import json
 import logging
+import os
 import re
+import shutil
 import time
 import zlib
 from collections.abc import Iterable, Mapping
@@ -15,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from fireworks.training.sdk import TITOTrajectoryArtifact
@@ -231,6 +234,99 @@ async def _spool_artifact(
         raise _ShortTransfer("TITO sidecar artifact stream ended early")
     if digest.hexdigest() != manifest["sha256"]:
         raise ValueError("TITO sidecar artifact checksum mismatch")
+
+
+RETAINED_ARTIFACT_DIRECTORY = Path("artifacts/tito/compact")
+_RETAINED_NAMES = tuple(
+    Path(path).name
+    for path in (SIDECAR_ARTIFACT_PATH, SIDECAR_ARTIFACT_MANIFEST_PATH, SIDECAR_COMPLETE_PATH)
+)
+
+
+def _retained_directory(trial_path: Path, *, create: bool) -> Path | None:
+    """Return the compact directory without following a link out of the trial."""
+    if trial_path.is_symlink():
+        raise NotADirectoryError("retained TITO trial path is a symlink")
+    destination = trial_path
+    for part in RETAINED_ARTIFACT_DIRECTORY.parts:
+        destination = destination / part
+        if create:
+            try:
+                destination.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+        elif not os.path.lexists(destination):
+            return None
+        if destination.is_symlink() or not destination.is_dir():
+            raise NotADirectoryError(
+                "retained TITO artifact path is not a real directory"
+            )
+    return destination
+
+
+def withdraw_receipt(trial_path: Path) -> None:
+    """Remove a compact set that this attempt did not verify."""
+    destination = _retained_directory(trial_path, create=False)
+    if destination is not None:
+        # The marker goes first so no reader sees a complete set while the
+        # other names are removed.
+        error = None
+        for name in reversed(_RETAINED_NAMES):
+            try:
+                (destination / name).unlink(missing_ok=True)
+            except OSError as exc:
+                error = exc
+        if error is not None:
+            raise error
+
+
+def retain_receipt(
+    receipt: Path, manifest: Mapping[str, Any], trial_path: Path
+) -> Path:
+    """Publish a verified receipt where Harbor collection would have put it.
+
+    The caller runs this after sandbox teardown, so the source is the local
+    checksum-verified spool and nothing is fetched or decoded again. Each file
+    is staged beside its destination and renamed into place. The completion
+    marker is removed first and published last, so a reader never sees a
+    marker beside a missing, partial or earlier attempt's artifact.
+    """
+    destination = _retained_directory(trial_path, create=True)
+    assert destination is not None
+    published = tuple(destination / name for name in _RETAINED_NAMES)
+    artifact_path, manifest_path, complete_path = published
+    staged: list[Path] = []
+
+    def stage(target: Path) -> Path:
+        path = target.with_name(f".{target.name}.{uuid4().hex}.partial")
+        path.touch(mode=0o600, exist_ok=False)
+        staged.append(path)
+        return path
+
+    try:
+        complete_path.unlink(missing_ok=True)
+        artifact_stage = stage(artifact_path)
+        shutil.copyfile(receipt, artifact_stage)
+        if artifact_stage.stat().st_size != manifest["bytes"]:
+            raise OSError("retained TITO artifact size does not match its manifest")
+        artifact_stage.replace(artifact_path)
+        manifest_stage = stage(manifest_path)
+        fields = ("schema_version", "trajectory_id", "status", "terminal_reason", "sha256", "bytes", "bundle_digest")
+        manifest_stage.write_text(
+            json.dumps({field: manifest[field] for field in fields if field in manifest}, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        manifest_stage.replace(manifest_path)
+        complete_stage = stage(complete_path)
+        complete_stage.write_bytes(b"complete\n")
+        complete_stage.replace(complete_path)
+    except BaseException:
+        for path in (*staged, *reversed(published)):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    return destination
 
 
 async def collect_trajectory(

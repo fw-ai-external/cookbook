@@ -460,37 +460,11 @@ do not diverge.
 ## Durability and resume
 
 Rejected rows resolve when rejected. Accepted rows resolve only after the
-optimizer step, hotload, and publication succeed. Dedicated checkpoint recovery records sparse resolved
-rows. For experimental Serverless, retain the completed checkpoint and its
-matching log entry. The entry provides the step and contiguous dataset cursor
-needed to resume.
+optimizer step, hotload, and publication succeed. Both async recipes save the contiguous row cursor and all committed ranges beyond it. For example, after rows 0, 2 and 3 commit, a restart dispatches row 1 and skips rows 2 and 3. In-flight rollouts restart at their prompts. The buffer RNG restarts from the configured seed.
 
-Rows can resolve out of order in both selection modes, so the contiguous prefix of
-resolved rows can lag published batches. The two recipes save different
-resume cursors:
+Use `dcp_save_interval` for periodic saves. Keep the same `log_path` for the continuation. Use a separate directory for each independent training run. Dedicated resume takes `<current_job_id>:<saved checkpoint>`. Serverless takes the exact `<account>/<run>/<checkpoint>` returned by the save. Both restore the recorded recipe step and validate the dataset cursor before loading the trainer.
 
-- The dedicated recipe saves the contiguous cursor and the sparse resolved
-  ranges beyond it. Resume skips those ranges, so rows already trained or
-  rejected do not run again.
-- The experimental Serverless recipe saves only the contiguous cursor.
-  Resume regenerates every row from that cursor, so a row resolved after
-  the first unresolved row can train again.
-
-Both recipes restart the buffer RNG from `seed`.
-
-`dcp_save_interval` controls periodic resumable checkpoints. Dedicated full
-resume uses `<current_job_id>:<checkpoint>` and restores the saved dataset
-cursor. Dedicated bare or cross-job references restore trainer weights and
-optimizer state and start a new dataset cursor. For the experimental serverless
-recipe, set `init_from_checkpoint`, `step_offset`, and `resolved_rows_offset`
-from its latest checkpoint log for that path. A nonzero `step_offset` without
-`resolved_rows_offset` raises; pass the logged value even when it is `0`. Any
-logged cursor is valid, including one smaller than
-`step_offset × prompt_groups_per_step`. Leave both unset for a fresh run. A
-save already in progress prints its resume offsets if it completes during
-graceful shutdown. The returned `accepted_groups` adds the groups accepted in this run
-to `step_offset × prompt_groups_per_step`, an estimate for prior steps.
-See [checkpoint recovery](sdk-checkpoints.md#cross-run-resume).
+Manual Serverless `step_offset` and `resolved_rows_offset` are deprecated. They are accepted together for historical checkpoints that only logged a contiguous prefix. Resuming one can repeat rows beyond that prefix. The next successful save records a full cursor. See [checkpoint recovery](sdk-checkpoints.md#cross-run-resume).
 
 ## Metrics and tuning
 

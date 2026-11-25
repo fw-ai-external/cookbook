@@ -17,7 +17,7 @@ from tiktoken.load import load_tiktoken_bpe
 from transformers import AutoTokenizer, dynamic_module_utils
 
 from training.renderer import _tokenizer_utils as renderer
-from training.utils import kimi_k2_tokenizer as installed, tokenizers as recipes
+from training.utils import _kimi_k2_tokenizer_snapshot, kimi_k2_tokenizer as installed, tokenizers as recipes
 from training.kimi_k2_identity import BASE, PROFILE_KEY, PROFILES, THINKING, COOKBOOK_THINKING_REVISION
 from training.utils.kimi_native_tokenizer import KIMI_K3_K31_PAT_STR
 from training.tests._tokenizer_identity_snapshot_generator import generate_k2_snapshot_text
@@ -30,7 +30,7 @@ def data(request: pytest.FixtureRequest) -> tuple[str, Path, Any]:
     revision = COOKBOOK_THINKING_REVISION if key == THINKING else profile.revision
     configured = os.environ.get("KIMI_THINKING_DATA_ROOT")
     if configured:
-        source = Path(configured) / ("thinking-cookbook" if key == THINKING else profile.repository.split("/")[-1])
+        source = Path(configured).resolve() / ("thinking-cookbook" if key == THINKING else profile.repository.split("/")[-1])
     else:
         source = Path(
             huggingface_hub.snapshot_download(
@@ -69,17 +69,35 @@ def load(boundary: str, source: str) -> Any:
     return recipes.load_tokenizer(source, trust_remote_code=True, local_files_only=True)
 
 
+@pytest.fixture
+def reader_probe(backend: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Keep source resolution, digest checks and SDK selection real; skip BPE construction."""
+
+    def construct(cls: type, root: Path, **kwargs: Any) -> SimpleNamespace:
+        assert kwargs["trust_remote_code"] is False
+        assert kwargs["local_files_only"] is True
+        return SimpleNamespace(reader=cls.__module__, profile=kwargs[PROFILE_KEY], directory=root.resolve())
+
+    readers = [_kimi_k2_tokenizer_snapshot.TikTokenTokenizer]
+    sdk_reader = getattr(installed._load_sdk_module(), "TikTokenTokenizer", None)
+    if sdk_reader is not None:
+        readers.append(sdk_reader)
+    for reader in readers:
+        monkeypatch.setattr(reader, "from_pretrained", classmethod(construct))
+    return "fireworks.training.sdk.kimi_k2_tokenizer" if backend == "sdk" else _kimi_k2_tokenizer_snapshot.__name__
+
+
 @pytest.mark.parametrize("boundary", ["renderer", "recipe"])
 @pytest.mark.parametrize("dirname", ["opaque", "kimi-k2-thinking", "opaque:run-1", "moonshotai/Kimi-K3"])
 def test_real_loaders_ignore_checkpoint_code_and_folder_spelling(
     data: tuple[str, Path, Any],
-    backend: str,
+    reader_probe: str,
     boundary: str,
     dirname: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    key, source, oracle = data
+    key, source, _oracle = data
     destination = tmp_path / dirname
     destination.mkdir(parents=True)
     for name in PROFILES[key].source_sha256:
@@ -96,27 +114,26 @@ def test_real_loaders_ignore_checkpoint_code_and_folder_spelling(
     renderer._get_hf_tokenizer.cache_clear()
     try:
         tokenizer = load(boundary, dirname)
-        expected_module = (
-            "fireworks.training.sdk.kimi_k2_tokenizer"
-            if backend == "sdk"
-            else ("training.utils._kimi_k2_tokenizer_snapshot")
+        assert (tokenizer.reader, tokenizer.profile, tokenizer.directory) == (
+            reader_probe,
+            key,
+            destination,
         )
-        assert type(tokenizer).__module__ == expected_module
-        for text in ["Hello 世界🙂\n", "[BOS]<think>x</think>[EOS]", "<|media_begin|>"]:
-            for allow in [False, True]:
-                ids = oracle.encode(text, allowed_special="all" if allow else set(), disallowed_special=())
-                assert tokenizer.encode(text, allow_special_tokens=allow) == ids
-                assert tokenizer.decode(ids) == text
-                assert tokenizer.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False) == text
-        assert tokenizer.decode(tokenizer.bos_token_id, clean_up_tokenization_spaces=False) == "[BOS]"
-        with pytest.raises(ValueError, match="keyword options"):
-            tokenizer.decode([tokenizer.bos_token_id], clean_up_tokenization_spaces=True)
         with_context = (
             renderer.get_tokenizer(dirname, base_model=dirname)
             if boundary == "renderer"
-            else recipes.load_tokenizer(dirname, base_model=dirname, trust_remote_code=True, local_files_only=True)
+            else recipes.load_tokenizer(
+                dirname,
+                base_model=dirname,
+                trust_remote_code=True,
+                local_files_only=True,
+            )
         )
-        assert with_context.encode("hello") == tokenizer.encode("hello")
+        assert (with_context.reader, with_context.profile, with_context.directory) == (
+            reader_probe,
+            key,
+            destination,
+        )
         assert not marker.exists()
     finally:
         renderer._get_hf_tokenizer.cache_clear()
@@ -128,12 +145,36 @@ def test_saved_bundles_work_without_checkpoint_python(
     backend: str,
     boundary: str,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _key, source, oracle = data
+    key, source, oracle = data
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    for name in PROFILES[key].source_sha256:
+        (inputs / name).symlink_to(source / name)
+    marker = tmp_path / "executed"
+    (inputs / "tokenization_kimi.py").write_text(f"open({str(marker)!r}, 'w').close()")
+    monkeypatch.setenv("HF_TRUST_REMOTE_CODE", "true")
     renderer._get_hf_tokenizer.cache_clear()
-    original = load(boundary, str(source))
-    original.save_pretrained(tmp_path)
-    restored = load(boundary, str(tmp_path))
+    original = load(boundary, str(inputs))
+    assert not marker.exists()
+    expected_module = (
+        "fireworks.training.sdk.kimi_k2_tokenizer" if backend == "sdk" else _kimi_k2_tokenizer_snapshot.__name__
+    )
+    assert type(original).__module__ == expected_module
+    for text in ["Hello 世界🙂\n", "[BOS]<think>x</think>[EOS]", "<|media_begin|>"]:
+        for allow in [False, True]:
+            ids = oracle.encode(text, allowed_special="all" if allow else set(), disallowed_special=())
+            assert original.encode(text, allow_special_tokens=allow) == ids
+            assert original.decode(ids) == text
+            assert original.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False) == text
+    assert original.decode(original.bos_token_id, clean_up_tokenization_spaces=False) == "[BOS]"
+    with pytest.raises(ValueError, match="keyword options"):
+        original.decode([original.bos_token_id], clean_up_tokenization_spaces=True)
+    saved = tmp_path / "saved"
+    original.save_pretrained(saved)
+    restored = load(boundary, str(saved))
+    assert restored.init_kwargs[PROFILE_KEY] == key
     assert restored.encode("hi 世界 [EOS]") == oracle.encode("hi 世界 [EOS]", allowed_special="all")
     assert restored.all_special_ids == original.all_special_ids
     messages = [{"role": "user", "content": "hello"}]
@@ -154,16 +195,16 @@ def test_saved_bundles_work_without_checkpoint_python(
         tools=tools,
         tokenize=True,
     )
-    assert not list(tmp_path.glob("*.py"))
+    assert not list(saved.glob("*.py"))
     with pytest.raises(ValueError):
-        AutoTokenizer.from_pretrained(tmp_path, trust_remote_code=False, local_files_only=True)
+        AutoTokenizer.from_pretrained(saved, trust_remote_code=False, local_files_only=True)
     renderer._get_hf_tokenizer.cache_clear()
 
 
 @pytest.mark.parametrize("boundary", ["renderer", "recipe"])
 def test_canonical_sources_keep_component_pins(
     data: tuple[str, Path, Any],
-    backend: str,
+    reader_probe: str,
     boundary: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -176,7 +217,12 @@ def test_canonical_sources_keep_component_pins(
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot)
     renderer._get_hf_tokenizer.cache_clear()
-    load(boundary, PROFILES[key].repository)
+    tokenizer = load(boundary, PROFILES[key].repository)
+    assert (tokenizer.reader, tokenizer.profile, tokenizer.directory) == (
+        reader_probe,
+        key,
+        source.resolve(),
+    )
     assert len(calls) == 1
     expected_revision = COOKBOOK_THINKING_REVISION if key == THINKING else PROFILES[key].revision
     assert calls[0]["revision"] == expected_revision
@@ -230,11 +276,11 @@ def test_thinking_base_preserves_foreign_tokenizer_revision(
 @pytest.mark.parametrize("boundary", ["renderer", "recipe"])
 def test_explicit_tokenizer_profile_precedes_local_base(
     data: tuple[str, Path, Any],
-    backend: str,
+    reader_probe: str,
     boundary: str,
     tmp_path: Path,
 ) -> None:
-    key, source, oracle = data
+    key, source, _oracle = data
     base = tmp_path / "local-base"
     base.mkdir()
     base_profile = THINKING if key == BASE else BASE
@@ -246,14 +292,11 @@ def test_explicit_tokenizer_profile_precedes_local_base(
             if boundary == "renderer"
             else recipes.load_tokenizer(str(source), base_model=str(base), local_files_only=True)
         )
-        expected_module = (
-            "fireworks.training.sdk.kimi_k2_tokenizer"
-            if backend == "sdk"
-            else "training.utils._kimi_k2_tokenizer_snapshot"
+        assert (actual.reader, actual.profile, actual.directory) == (
+            reader_probe,
+            key,
+            source.resolve(),
         )
-        assert type(actual).__module__ == expected_module
-        assert actual.init_kwargs[PROFILE_KEY] == key
-        assert actual.encode("Hello 世界 [EOS]") == oracle.encode("Hello 世界 [EOS]", allowed_special="all")
     finally:
         renderer._get_hf_tokenizer.cache_clear()
 

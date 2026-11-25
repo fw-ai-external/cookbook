@@ -48,7 +48,10 @@ from training.utils import (
     setup_wandb,
     wandb_finish,
 )
-from training.utils.dataloader import CursorDataLoader
+from training.utils import fileio
+from training.utils.checkpoint_legacy import LegacyCheckpoint, manual_serverless_cursor, validate_manual_offsets
+from training.utils.checkpoint_manifest import CheckpointClientState, DATALOADER_BASE_NAME, commit_cursor, read_manifest
+from training.utils.dataloader import CursorDataLoader, CursorState, dataset_signature
 from training.utils.logging import ASYNC_RL_WANDB_METRIC_STEPS
 from training.utils.metrics import sampler_metrics
 from training.utils.phase_tracing import phase_span
@@ -141,9 +144,10 @@ class Config:
     snapshot_prefix: str = "async-rl"
     metrics_file: str | None = None
     init_from_checkpoint: str | None = None
+    log_path: str = field(default=".", kw_only=True)
     step_offset: int = 0
     resolved_rows_offset: int | None = None
-    """Contiguous resolved-row cursor from the checkpoint log.
+    """Deprecated offset for historical checkpoints with no recovery manifest.
 
     Leave unset for a fresh run (the cursor starts at 0). A resume with
     ``step_offset > 0`` must pass the logged value, including an explicit ``0``.
@@ -254,18 +258,8 @@ def _validate_config(cfg: Config) -> None:
         raise ValueError("max_incomplete_group_retries must be >= 0")
     if cfg.sampling_steps_ahead < 0:
         raise ValueError("sampling_steps_ahead must be >= 0")
-    if cfg.step_offset < 0:
-        raise ValueError("step_offset must be >= 0")
-    if cfg.resolved_rows_offset is None:
-        if cfg.step_offset:
-            raise ValueError(
-                f"step_offset={cfg.step_offset} requires resolved_rows_offset from the same "
-                "checkpoint log; pass 0 explicitly if that log recorded 0"
-            )
-    elif cfg.resolved_rows_offset < 0:
-        raise ValueError("resolved_rows_offset must be >= 0")
-    if (cfg.step_offset or cfg.resolved_rows_offset) and not cfg.init_from_checkpoint:
-        raise ValueError("serverless resume offsets require init_from_checkpoint")
+    validate_manual_offsets(cfg.init_from_checkpoint, cfg.step_offset, cfg.resolved_rows_offset)
+
     if (
         cfg.max_concurrency_rollout_sample is not None
         and cfg.max_concurrency_rollout_sample < cfg.completions_per_prompt
@@ -520,10 +514,8 @@ async def main(
 ) -> dict[str, Any]:
     """Train with shared async scheduling and serverless weight publication.
 
-    Resume uses explicit step and contiguous row offsets: pass both
-    ``step_offset`` and ``resolved_rows_offset`` from the same checkpoint log.
-    This experimental recipe records only the contiguous row prefix, not the
-    dedicated async recipe's sparse resolved ranges or recovery manifest.
+    Resume from the exact saved checkpoint reference and the same log_path.
+    Manual offsets are deprecated and only apply to historical checkpoints.
 
     ``progress_fn(event, **fields)``, when given, is called on the event loop
     at each phase boundary so a caller can show what the run is doing (see
@@ -562,6 +554,32 @@ async def main(
     sampler: ServerlessSampler | None = None
     stack = AsyncExitStack()
     try:
+        if rows is None:
+            rows = await run_in_thread(load_jsonl_dataset, cfg.dataset, cfg.max_rows)
+        else:
+            rows = list(rows)
+        if not rows:
+            raise ValueError("serverless async RL dataset is empty")
+        manifest_path = fileio.join(cfg.log_path, DATALOADER_BASE_NAME)
+        saved_state = None
+        if cfg.init_from_checkpoint:
+            states, versioned = await run_in_thread(read_manifest, manifest_path)
+            saved_state = states.get(cfg.init_from_checkpoint)
+            if saved_state is None:
+                saved_state = manual_serverless_cursor(
+                    cfg.init_from_checkpoint, cfg.step_offset, cfg.resolved_rows_offset, versioned=versioned
+                )
+            elif cfg.step_offset or cfg.resolved_rows_offset is not None:
+                raise ValueError("A committed checkpoint already supplies its step and cursor")
+        step_offset = saved_state.step if saved_state else 0
+        row_loader = CursorDataLoader(
+            rows, epochs=cfg.epochs, shuffle=cfg.shuffle, seed=cfg.seed,
+            start_cursor=saved_state.data_consumed if isinstance(saved_state, LegacyCheckpoint) and saved_state.cursor_state is None else 0,
+            resume_state=saved_state.cursor_state if saved_state else None,
+            source_signature=await run_in_thread(dataset_signature, rows, shuffle=cfg.shuffle, seed=cfg.seed),
+        )
+        initial_cursor = row_loader.snapshot()
+        total_steps = step_offset + math.ceil(row_loader.remaining_items / cfg.prompt_groups_per_step)
         service = _make_service(api_key, base_url)
         stack.push_async_callback(close_in_thread, service.close)
         tokenizer = await run_in_thread(
@@ -583,7 +601,7 @@ async def main(
             service=service,
             training_client=training_client,
             tokenizer=tokenizer,
-            name=_snapshot_name(cfg.snapshot_prefix, f"step-{cfg.step_offset}"),
+            name=_snapshot_name(cfg.snapshot_prefix, f"step-{step_offset}"),
         )
         sampler = ServerlessSampler(initial_client)
         stack.push_async_callback(sampler.aclose)
@@ -604,26 +622,6 @@ async def main(
         rollout_fn = rollout_fn_factory(rollout_setup)
         stack.push_async_callback(close_rollout_fn, rollout_fn)
         context_names = rollout_context_names(rollout_fn)
-        if rows is None:
-            rows = await run_in_thread(load_jsonl_dataset, cfg.dataset, cfg.max_rows)
-        else:
-            rows = list(rows)
-        if not rows:
-            raise ValueError("serverless async RL dataset is empty")
-        start_cursor = _start_cursor(cfg)
-        row_loader = CursorDataLoader(
-            rows,
-            start_cursor=start_cursor,
-            epochs=cfg.epochs,
-            shuffle=cfg.shuffle,
-            seed=cfg.seed,
-        )
-        remaining_rows = max(
-            0,
-            row_loader.total_items - start_cursor,
-        )
-        total_steps = cfg.step_offset + math.ceil(remaining_rows / cfg.prompt_groups_per_step)
-
         def make_row_requests():
             rows_per_epoch = len(rows)
             for item in row_loader:
@@ -657,7 +655,7 @@ async def main(
                     row_id=index,
                     run_factory=run_one_rollout,
                     row_meta={"row_id": row.get("id")},
-                    on_resolved=lambda _reason, index=index: row_loader.mark_resolved(index),
+                    on_committed=lambda _reason, index=index: row_loader.mark_resolved(index),
                 )
 
         def train_group(groups: list[TrainingGroup], owner: asyncio.Task) -> SubmittedGroup:
@@ -720,7 +718,7 @@ async def main(
                 name=_snapshot_name(cfg.snapshot_prefix, f"step-{step}"),
             )
 
-        def save_training_state(step: int, *, resolved_rows: int) -> str:
+        def save_training_state(step: int, *, cursor: CursorState) -> str:
             started = time.monotonic()
             saved = training_client.save_state(_snapshot_name(cfg.snapshot_prefix, f"state-step-{step}")).result()
             path = getattr(saved, "path", None)
@@ -729,15 +727,17 @@ async def main(
             path = str(path)
             # run_blocking and run_in_thread join this worker when the caller stops.
             record_checkpoint_resume(
-                path, step=step, resolved_rows=resolved_rows, save_time=time.monotonic() - started
+                path, step=step, cursor=cursor, save_time=time.monotonic() - started
             )
             return path
 
         def record_checkpoint_resume(
-            path: str, *, step: int, resolved_rows: int, save_time: float | None = None
+            path: str, *, step: int, cursor: CursorState, save_time: float | None = None
         ) -> None:
+            commit_cursor(manifest_path, path, CheckpointClientState(step, cursor))
+            resolved_rows = cursor.data_consumed
             logger.info(
-                "Serverless DCP checkpoint %s with step_offset=%d and resolved_rows_offset=%d",
+                "Committed checkpoint %s at recipe step %d with row prefix %d",
                 path,
                 step,
                 resolved_rows,
@@ -796,15 +796,14 @@ async def main(
                 min_group_size=cfg.min_group_size,
                 max_incomplete_group_retries=(cfg.max_incomplete_group_retries),
                 dynamic_filter_fn=dynamic_filter_fn,
-                global_step=cfg.step_offset,
-                resolved_rows_offset=start_cursor,
+                global_step=step_offset,
                 resolved_rows_fn=lambda: row_loader.data_consumed,
             )
             latest_snapshot = initial_snapshot
             async with coordinator:
-                notify("training_started", step=cfg.step_offset + 1, total_steps=total_steps)
+                notify("training_started", step=step_offset + 1, total_steps=total_steps)
                 telemetry.start(coordinator.snapshot)
-                evaluations.start(cfg.step_offset, force=True)
+                evaluations.start(step_offset, force=True)
                 try:
                     while (batch := await coordinator.next_batch()) is not None:
                         notify(
@@ -895,7 +894,7 @@ async def main(
                         notify("step_finished", step=batch.batch_id, total_steps=total_steps)
                         evaluations.start(batch.batch_id)
                         interval = cfg.dcp_save_interval
-                        completed_steps = batch.batch_id - cfg.step_offset
+                        completed_steps = batch.batch_id - step_offset
                         if interval > 0 and completed_steps > 0 and completed_steps % interval == 0:
                             notify("checkpoint_saving", step=batch.batch_id)
                             with wall_timer(
@@ -907,7 +906,7 @@ async def main(
                                     "checkpoint",
                                     save_training_state,
                                     batch.batch_id,
-                                    resolved_rows=published.resolved_rows,
+                                    cursor=row_loader.snapshot(),
                                 )
                             periodic_checkpoints.append(checkpoint)
                     await evaluations.join()
@@ -928,21 +927,22 @@ async def main(
         steps, final_stats, final_snapshot, periodic_checkpoints = await run_training()
         resolved_rows = int(final_stats["resolved_rows"])
         final_checkpoint = None
-        if cfg.save_final_checkpoint and (steps > cfg.step_offset or resolved_rows > start_cursor):
+        final_cursor = row_loader.snapshot()
+        if cfg.save_final_checkpoint and (steps > step_offset or final_cursor != initial_cursor):
             if (
                 periodic_checkpoints
                 and cfg.dcp_save_interval > 0
-                and (steps - cfg.step_offset) % cfg.dcp_save_interval == 0
+                and (steps - step_offset) % cfg.dcp_save_interval == 0
             ):
                 final_checkpoint = periodic_checkpoints[-1]
-                record_checkpoint_resume(final_checkpoint, step=steps, resolved_rows=resolved_rows)
+                await run_in_thread(record_checkpoint_resume, final_checkpoint, step=steps, cursor=final_cursor)
             else:
                 notify("checkpoint_saving", step=steps)
-                final_checkpoint = await run_in_thread(save_training_state, steps, resolved_rows=resolved_rows)
+                final_checkpoint = await run_in_thread(save_training_state, steps, cursor=final_cursor)
         session, run = _session_and_run(service, training_client)
         return {
             "steps": steps,
-            "accepted_groups": cfg.step_offset * cfg.prompt_groups_per_step + int(final_stats["total_accepted"]),
+            "accepted_groups": step_offset * cfg.prompt_groups_per_step + int(final_stats["total_accepted"]),
             "resolved_rows": resolved_rows,
             "training_session": session,
             "training_run": run,

@@ -687,3 +687,15 @@ def test_fixed_evaluation_keeps_one_sample_count_per_call():
     assert second["eval/completed_trajectories"] == 6
     assert {step for _, step, _ in calls} == {0, 5}
     assert len(calls) == 12
+
+
+def test_serverless_dabstep_resume_uses_its_run_directory_and_selector(tmp_path):
+    from training.examples.harbor_rl.tasks.dabstep.train import parse_args
+
+    argv = ["--manifest", "manifest.json", "--harbor-dataset", "tasks", "--run-dir", str(tmp_path),
+            "--base-model", "base", "--tokenizer-model", "tokenizer", "--renderer-name", "renderer",
+            "--wandb-entity", "", "--resume-from", "account/run/checkpoint"]
+    with pytest.raises(SystemExit):
+        parse_args(argv)
+    args = parse_args([*argv, "--selector-state-in", "selector.json"])
+    assert args.row_offset is None and args.run_dir == tmp_path

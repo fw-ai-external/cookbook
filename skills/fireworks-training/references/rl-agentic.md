@@ -325,9 +325,22 @@ exact rejected policy turn. The status contains a `reason_code` and a
 
 The Cookbook TITO materializer assigns reward `0.0` to a verified malformed
 tool action and includes its sampled tokens in the training loss mask. This
-covers missing or unknown tool names, invalid argument JSON, and arguments
-that decode to a non-object at a normal stop. Ambiguous parser errors, length
-truncations, and sampler failures follow the existing failure policy.
+covers missing or unknown tool names, invalid argument JSON, arguments that
+decode to a non-object at a normal stop with complete finite sampling
+logprobs. An invalid JSON literal in a typed argument
+(`tool_invalid_argument`) also qualifies when the renderer confirms the
+tools block closed and the sampler reported a normal finish with one
+finite logprob for each completion token. This requires the updated SDK. With the older supported SDK
+minimum, typed rejections keep the existing parser-failure behavior. Ambiguous parser errors, structurally
+open tool blocks, length truncations, missing logprobs, and sampler failures
+follow the existing failure policy.
+
+When a Harbor caller sets `trials_dir`, a trial that streams its compact TITO
+artifact before sandbox teardown also publishes the verified artifact,
+manifest, and `COMPLETE` marker under `artifacts/tito/compact/` with
+owner-only file permissions. Trials in a
+temporary directory publish nothing. A local disk problem during this
+diagnostics-only publication is logged and does not change the rollout.
 
 ## Responsibility split
 

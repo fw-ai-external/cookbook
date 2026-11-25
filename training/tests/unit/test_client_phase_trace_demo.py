@@ -31,6 +31,7 @@ def test_demo_runs_bounded_real_recipe_and_writes_trace(monkeypatch, tmp_path):
     assert config.max_rows == config.prompt_groups_per_step == 2
     assert config.completions_per_prompt == 4
     assert config.dataset == str(demo.SAMPLE_DATASET)
+    assert config.log_path == str((tmp_path / "run").resolve())
     assert config.metrics_file == str((tmp_path / "run" / "metrics.jsonl").resolve())
     assert kwargs["eval_rows"] == 0
 
