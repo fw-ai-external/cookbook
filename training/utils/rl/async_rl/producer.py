@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Hashable, Iterable
 from dataclasses import dataclass
 from typing import Any, TypeAlias
@@ -47,6 +48,8 @@ class RolloutRow:
     run_factory: RunFactory
     row_meta: dict[str, Any] | None = None
     on_resolved: Callable[[str], None] | None = None
+    # Called immediately at commitment, even if an earlier row is pending.
+    on_committed: Callable[[str], None] | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -59,6 +62,8 @@ class RolloutRow:
             raise TypeError("row_meta must be a dict or None")
         if self.on_resolved is not None and not callable(self.on_resolved):
             raise TypeError("on_resolved must be callable or None")
+        if self.on_committed is not None and not callable(self.on_committed):
+            raise TypeError("on_committed must be callable or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +82,6 @@ _PRODUCER_FINISHED = _ProducerFinished()
 @dataclass(slots=True)
 class _CursorEntry:
     request: RolloutRow
-    durable_reason: str | None = None
     batch_id: int | None = None
     incomplete_retries: int = 0
 
@@ -159,7 +163,8 @@ class RolloutProducer:
         )
 
         self._in_flight: dict[asyncio.Task[RolloutRun | None], _Draw] = {}
-        self._cursor: dict[int, _CursorEntry] = {}
+        self._pending_rows: OrderedDict[int, _CursorEntry] = OrderedDict()
+        self._ordered_callbacks: dict[int, tuple[Callable[[str], None], str]] = {}
         self._batches: dict[int, OptimizerBatch] = {}
         self._fill_batch: OptimizerBatch | None = None
         self._prefetched: RolloutRow | None = None
@@ -228,12 +233,12 @@ class RolloutProducer:
                 f"batch {batch.batch_id} must be fully consumed before publication"
             )
         for sequence in batch._accepted_sequences:
-            entry = self._cursor.get(sequence)
+            entry = self._pending_rows.get(sequence)
             if entry is None or entry.batch_id != batch.batch_id:
                 raise RuntimeError(
                     f"accepted row {sequence} is not assigned to batch {batch.batch_id}"
                 )
-            entry.durable_reason = "accepted"
+            self._commit_row(sequence, reason="accepted")
         self._flush_cursor()
         self._published_version = batch.batch_id
         self._next_publish_batch_id += 1
@@ -397,7 +402,7 @@ class RolloutProducer:
             raise RuntimeError("rollout row submitted without whole-row capacity")
         sequence = self._next_sequence
         self._next_sequence += 1
-        self._cursor[sequence] = _CursorEntry(request=request)
+        self._pending_rows[sequence] = _CursorEntry(request=request)
         self._stats.rows_submitted += 1
         self._submit_attempt(sequence, request)
 
@@ -495,7 +500,7 @@ class RolloutProducer:
         return self._assembler.note_dropped(sequence)
 
     def _resolve_row(self, sequence: int, resolution: RowResolution) -> None:
-        entry = self._cursor.get(sequence)
+        entry = self._pending_rows.get(sequence)
         if entry is None:
             raise RuntimeError(f"row sequence {sequence} is missing")
         self._reserved_samples -= self._cpp
@@ -505,11 +510,11 @@ class RolloutProducer:
                 self._stats.incomplete_group_retries += 1
                 self._submit_attempt(sequence, entry.request)
                 return
-            self._reject_row(entry, reason="none")
+            self._reject_row(sequence, reason="none")
             return
         if self._dynamic_filter_fn is not None and not self._dynamic_filter_fn(resolution.pg):
             self._reject_row(
-                entry,
+                sequence,
                 reason="filter",
                 completed_rewards=tuple(resolution.pg.rewards),
             )
@@ -532,7 +537,7 @@ class RolloutProducer:
 
     def _reject_row(
         self,
-        entry: _CursorEntry,
+        sequence: int,
         *,
         reason: str,
         completed_rewards: tuple[float, ...] = (),
@@ -547,7 +552,7 @@ class RolloutProducer:
             self._pending_completed_rewards.extend(completed_rewards)
         elif completed_rewards:
             self._fill_batch._record_filtered_rewards(completed_rewards)
-        entry.durable_reason = reason
+        self._commit_row(sequence, reason=reason)
         self._stats.rows_rejected += 1
         self._flush_cursor()
 
@@ -585,15 +590,27 @@ class RolloutProducer:
         self._finished = True
         self._output.put_nowait(_PRODUCER_FINISHED)
 
+    def _commit_row(self, sequence: int, *, reason: str) -> None:
+        request = self._pending_rows[sequence].request
+        if request.on_committed is not None:
+            request.on_committed(reason)
+        del self._pending_rows[sequence]
+        if request.on_resolved is not None:
+            self._ordered_callbacks[sequence] = (request.on_resolved, reason)
+
     def _flush_cursor(self) -> None:
-        while True:
-            entry = self._cursor.get(self._cursor_flushed)
-            if entry is None or entry.durable_reason is None:
-                return
-            if entry.request.on_resolved is not None:
-                entry.request.on_resolved(entry.durable_reason)
-            del self._cursor[self._cursor_flushed]
-            self._cursor_flushed += 1
+        # All submitted rows before the oldest pending row are resolved.
+        # Legacy ordered callbacks retain only their function and reason.
+        first_pending = next(iter(self._pending_rows), self._next_sequence)
+        if self._ordered_callbacks:
+            for sequence in range(self._cursor_flushed, first_pending):
+                notification = self._ordered_callbacks.get(sequence)
+                if notification is not None:
+                    self._cursor_flushed = sequence
+                    callback, reason = notification
+                    callback(reason)
+                    del self._ordered_callbacks[sequence]
+        self._cursor_flushed = first_pending
 
     def _fail(self, error: BaseException) -> None:
         if self._failure is not None or self._closing:

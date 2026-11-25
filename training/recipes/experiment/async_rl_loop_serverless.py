@@ -502,6 +502,9 @@ async def main(
 ) -> dict[str, Any]:
     """Train with shared async scheduling and serverless weight publication.
 
+    Resume uses explicit step and contiguous row offsets. This experimental
+    recipe does not write the dedicated async recipe's recovery manifest.
+
     ``progress_fn(event, **fields)``, when given, is called on the event loop
     at each phase boundary so a caller can show what the run is doing (see
     :class:`training.utils.progress.TerminalProgress`). Events, in order:

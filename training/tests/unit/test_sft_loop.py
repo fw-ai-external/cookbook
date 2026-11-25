@@ -13,9 +13,10 @@ import pytest
 import training.recipes.sft_loop as module
 from fireworks.training import sdk
 from training.utils import supervised as supervised_utils
-from training.utils.checkpoints import TrainingCheckpoints
+from training.utils.checkpoints import ResumeInfo, TrainingCheckpoints
 from training.utils.errors import DatasetError, UserConfigError
 from training.utils.streaming import JSONL_ROW_INDEX_KEY
+from training.utils.termination import TerminatedBySignal
 
 
 class _StopAfterProvisioning(RuntimeError):
@@ -596,6 +597,9 @@ def _run_main_with_fake_trainer(
     saves=None,
     promotions: list[tuple[str, str, dict[str, Any]]] | None = None,
     finalization_error: str | None = None,
+    fail_first_backward: bool = False,
+    first_backward: Mock | None = None,
+    first_optimizer: Mock | None = None,
     checkpoints: TrainingCheckpoints | None = None,
     eval_rows=1,
     runtime=None,
@@ -617,12 +621,24 @@ def _run_main_with_fake_trainer(
     eval_path = tmp_path / "eval.jsonl"
     eval_path.write_text("\n".join(json.dumps(rows[0]) for _ in range(eval_rows)))
 
+    class FailedBackwardFuture:
+        def result(self, timeout=None):
+            events.append("wait_failed_backward")
+            raise TimeoutError("backward timed out")
+
     class FakeClient:
         def submit_forward_backward(self, batch, loss_fn):
             events.append("train")
+            if events.count("train") == 1:
+                if first_backward is not None:
+                    return first_backward
+                if fail_first_backward:
+                    return FailedBackwardFuture()
             return _ResolvedFuture(SimpleNamespace(metrics={"loss:sum": 1.0}))
 
         def submit_optim_step(self, adam_params, emit_grad_norm_metrics=None):
+            if first_optimizer is not None and events.count("train") == 1:
+                return first_optimizer
             return _ResolvedFuture(SimpleNamespace(metrics={}))
 
         def save_weights_for_sampler(self, name):
@@ -818,8 +834,8 @@ def test_owned_runtime_cancellation_stops_new_training_and_final_completion(
     "resume_info, new_steps, final_step",
     [
         (None, 2, 2),
-        (SimpleNamespace(step=1, data_consumed=2), 1, 2),
-        (SimpleNamespace(step=9, data_consumed=4), 0, 9),
+        (ResumeInfo(step=1, data_consumed=2), 1, 2),
+        (ResumeInfo(step=9, data_consumed=4), 0, 9),
     ],
     ids=["fresh", "mid-run-resume", "terminal-step-resume"],
 )
@@ -887,7 +903,7 @@ def test_terminal_step_resume_promotes_loaded_checkpoint_not_newer_export(
         log_path=str(tmp_path / "logs"),
         lora_rank=lora_rank,
     )
-    resume_info = SimpleNamespace(step=9, data_consumed=4)
+    resume_info = ResumeInfo(step=9, data_consumed=4)
     monkeypatch.setattr(checkpoints, "resume", lambda **kwargs: resume_info)
 
     events, _, result = _run_main_with_fake_trainer(
@@ -920,7 +936,7 @@ def test_terminal_step_finalization_failure_does_not_report_completion(
         _run_main_with_fake_trainer(
             tmp_path,
             monkeypatch,
-            resume_info=SimpleNamespace(step=9, data_consumed=4),
+            resume_info=ResumeInfo(step=9, data_consumed=4),
             serverless=True,
             save_final_checkpoint=True,
             output_model_id="trained-model",
@@ -942,7 +958,7 @@ def test_terminal_step_resume_without_finalization_keeps_existing_behavior(
     _, _, result = _run_main_with_fake_trainer(
         tmp_path,
         monkeypatch,
-        resume_info=SimpleNamespace(step=9, data_consumed=4),
+        resume_info=ResumeInfo(step=9, data_consumed=4),
         saves=saves,
         promotions=promotions,
         **{"serverless": True, "save_final_checkpoint": True, "output_model_id": "trained-model", **overrides},
@@ -977,7 +993,7 @@ def test_generation_eval_finishes_before_completion_and_session_close(tmp_path, 
         tmp_path,
         monkeypatch,
         generation_eval=True,
-        resume_info=SimpleNamespace(step=2, data_consumed=4) if resumed else None,
+        resume_info=ResumeInfo(step=2, data_consumed=4) if resumed else None,
     )
     assert events[-2:] == ["generate", "close"]
     assert events.count("close") == 1
@@ -1008,7 +1024,7 @@ def test_generation_eval_failure_is_logged_and_training_still_succeeds(tmp_path,
 
 @pytest.mark.parametrize(
     "resume_info",
-    [None, SimpleNamespace(step=0, data_consumed=0)],
+    [None, ResumeInfo(step=0, data_consumed=0)],
     ids=["fresh", "warm_start"],
 )
 def test_main_runs_baseline_eval_before_first_train_step(tmp_path, monkeypatch, resume_info):
@@ -1027,7 +1043,7 @@ def test_main_skips_baseline_eval_on_mid_run_resume(tmp_path, monkeypatch):
     events, eval_records, _ = _run_main_with_fake_trainer(
         tmp_path,
         monkeypatch,
-        resume_info=SimpleNamespace(step=1, data_consumed=2),
+        resume_info=ResumeInfo(step=1, data_consumed=2),
     )
 
     assert events == ["train", "eval(step=2, epoch=0)"]
@@ -1506,7 +1522,7 @@ def test_render_worker_returns_dataset_error_for_the_parent(monkeypatch):
     assert isinstance(error, DatasetError)
     assert str(error).startswith("row 175: Image aspect ratio 630.0")
     with pytest.raises(DatasetError, match="row 175"):
-        module._flatten_rendered_batch([error])
+        module._flatten_rendered_batch([error], module.Counter())
 
 
 # ---------------------------------------------------------------------------
@@ -1543,3 +1559,148 @@ def test_prepare_datasets_accepts_multi_shard_directory(tmp_path):
     assert len(training_ds) == 5
     assert training_ds.num_underlying_rows == 5
     assert eval_data == []
+
+def test_failed_pipeline_drain_does_not_commit_a_checkpoint(tmp_path, monkeypatch):
+    saves = []
+    events = []
+    with pytest.raises(TimeoutError, match="backward timed out"):
+        _run_main_with_fake_trainer(
+            tmp_path,
+            monkeypatch,
+            resume_info=None,
+            fail_first_backward=True,
+            saves=saves,
+            events=events,
+            dcp_save_interval=2,
+            eval_rows=0,
+        )
+    assert events.count("train") == 2
+    assert events.count("wait_failed_backward") == 1
+    assert saves == []
+
+
+@pytest.mark.parametrize("saved_step", [1, 2, 3])
+def test_explicit_resume_without_cursor_skips_completed_optimizer_batches(tmp_path, monkeypatch, saved_step):
+    events = []
+    kwargs = dict(
+        resume_info=ResumeInfo(step=saved_step, data_consumed=0, legacy_batches=saved_step),
+        save_final_checkpoint=False,
+        dcp_save_interval=0,
+        checkpoint_interval_minutes=0,
+        evaluation_dataset="",
+        events=events,
+    )
+    if saved_step > 2:
+        with pytest.raises(DatasetError, match="exceeds the available rendered batches"):
+            _run_main_with_fake_trainer(tmp_path, monkeypatch, **kwargs)
+        assert "train" not in events
+    else:
+        _, _, result = _run_main_with_fake_trainer(tmp_path, monkeypatch, **kwargs)
+        assert result["steps"] == 2
+        assert events.count("train") == 2 - saved_step
+
+
+@pytest.mark.parametrize(
+    "manifest, init_from_checkpoint, trained",
+    [
+        (None, None, 2),  # reattached trainer, fresh log_path: rows from 0
+        (None, "trainer-1:step-1", 1),  # explicit pre-manifest checkpoint: skip by step
+        ({"step-1": 2}, None, 1),  # deprecated scalar cursor format
+    ],
+    ids=["fresh-log-path", "explicit-pre-manifest", "old-format-cursor"],
+)
+def test_cursorless_resume_skips_batches_only_with_established_provenance(
+    tmp_path, monkeypatch, caplog, manifest, init_from_checkpoint, trained
+):
+    log_path = tmp_path / "logs"
+    if manifest is not None:
+        log_path.mkdir()
+        (log_path / "dataloader.json").write_text(json.dumps(manifest))
+    control_plane = Mock()
+    control_plane.list_checkpoints.return_value = [
+        {
+            "name": "accounts/a/rlorTrainerJobs/trainer-1/checkpoints/step-1",
+            "createTime": "2026-01-01T00:00:00Z",
+            "checkpointType": "CHECKPOINT_TYPE_TRAINING",
+        }
+    ]
+    checkpoints = TrainingCheckpoints(Mock(), control_plane, trainer_id="trainer-1", log_path=str(log_path))
+    events = []
+    with caplog.at_level(logging.WARNING):
+        _, _, result = _run_main_with_fake_trainer(
+            tmp_path,
+            monkeypatch,
+            resume_info=None,
+            checkpoints=checkpoints,
+            init_from_checkpoint=init_from_checkpoint,
+            save_final_checkpoint=False,
+            dcp_save_interval=0,
+            checkpoint_interval_minutes=0,
+            evaluation_dataset="",
+            events=events,
+        )
+    assert events.count("train") == trained
+    assert result["steps"] == 1 + trained  # the optimizer step is kept
+    assert ("init_from_checkpoint='trainer-1:step-1'" in caplog.text) == (manifest is None and not init_from_checkpoint)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [TerminatedBySignal("SIGTERM"), TimeoutError("optimizer timed out"), RuntimeError("optimizer failed")],
+    ids=["sigterm", "optimizer-timeout", "optimizer-rejection"],
+)
+def test_sft_waits_for_only_pending_requests_on_exit(tmp_path, monkeypatch, failure: BaseException) -> None:
+    saves = []
+    backward = Mock()
+    backward.result.return_value = SimpleNamespace(metrics={"loss:sum": 1.0})
+    optimizer = Mock()
+    optimizer.result.return_value = SimpleNamespace(metrics={})
+    if isinstance(failure, TerminatedBySignal):
+        backward.result.side_effect = failure
+    else:
+        optimizer.result.side_effect = [failure, optimizer.result.return_value]
+
+    with pytest.raises(type(failure)):
+        _run_main_with_fake_trainer(
+            tmp_path, monkeypatch, resume_info=None, pipeline_depth=1, dcp_save_interval=1,
+            saves=saves, first_backward=backward, first_optimizer=optimizer, eval_rows=0,
+        )
+
+    assert backward.result.call_count == 1
+    assert optimizer.result.call_count == (2 if isinstance(failure, TimeoutError) else 1)
+    assert saves == []
+
+
+def test_sft_shutdown_uses_one_timeout_for_all_pending_requests(tmp_path, monkeypatch) -> None:
+    saves = []
+    now = 0.0
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=module.time.time, monotonic=lambda: now))
+    backward = Mock()
+    backward.result.side_effect = TerminatedBySignal("SIGTERM")
+    optimizer = Mock()
+    active_waits = []
+    queued_waits = []
+
+    def stall(timeout: float) -> None:
+        nonlocal now
+        active_waits.append(timeout)
+        now += timeout
+        raise TimeoutError("optimizer still running")
+
+    original_result = _ResolvedFuture.result
+
+    def completed_result(self: _ResolvedFuture, timeout: float | None = None) -> Any:
+        queued_waits.append(timeout)
+        return original_result(self, timeout)
+
+    optimizer.result.side_effect = stall
+    monkeypatch.setattr(_ResolvedFuture, "result", completed_result)
+    with pytest.raises(TerminatedBySignal):
+        _run_main_with_fake_trainer(
+            tmp_path, monkeypatch, resume_info=None, pipeline_depth=2, dcp_save_interval=2,
+            saves=saves, first_backward=backward, first_optimizer=optimizer, eval_rows=0, step_timeout=5,
+        )
+
+    assert active_waits == [5]
+    assert queued_waits == [0, 0]
+    assert saves == []

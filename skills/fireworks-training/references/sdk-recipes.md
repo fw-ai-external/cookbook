@@ -140,6 +140,20 @@ Always required on `Config` (with `trainer=TrainerConfig(...)`):
   full-parameter DPO reference trainer inherits the option and tries
   independently; an existing `trainer.job_id` is reused as-is.
 
+SFT uses render workers and a bounded trainer submission pipeline controlled
+by `pipeline_depth` (default four). Backward and optimizer requests are queued
+together. On failure, use the last committed checkpoint. The client waits on
+the remaining queue for up to one `step_timeout` during cleanup. It skips a
+backward wait that was already interrupted and keeps waiting for that batch's
+optimizer within the same budget. Submitted trainer requests can keep running
+after the client stops waiting. DPO streams one policy optimizer batch at a time and scores each first-epoch batch on the frozen reference. A separate
+reference trainer or serverless sampler scores at most one batch ahead. A
+reference sharing the policy trainer scores the current batch only. Later
+epochs stream the scored pairs from a local disk cache.
+
+SFT and DPO report epoch, batch size, and mean and maximum text input length
+for completed steps. Rendered rows left out of training are counted by reason.
+
 DPO uses all valid preference pairs by default. Set `max_pairs` explicitly only
 when intentionally limiting a run; the serverless demo uses `--max-pairs 32`.
 
@@ -210,6 +224,9 @@ frozen reference in `reference_checkpoint.json` under `log_path` (override with
 metrics ledger remain available.
 
 ## Resume
+
+Keep DPO's dataset order, batch size, length grouping, render filters, and
+valid-pair limit fixed so the saved row cursor resolves to the same pairs.
 
 Auto-resume is scoped to one trainer. Pin both runs to the same trainer via `cfg.trainer.job_id` (all recipes; the reference trainer is SDK-managed, so there is no separate reference job id to pin), keep the same `log_path`, and rerun. `TrainingCheckpoints.resume()` lists the trainer's checkpoints on the control plane, picks the newest resumable row, and restores the rollout cursor from `dataloader.json`. See [`sdk-checkpoints.md`](sdk-checkpoints.md) for the full priority order and constraints.
 

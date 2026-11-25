@@ -6,6 +6,7 @@ from training.tests._replay_refs import replay_refs
 import asyncio
 import threading
 import time
+import weakref
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from training.utils import phase_tracing
+from training.utils.dataloader import CursorDataLoader, CursorState
 from training.utils.phase_tracing import configure_phase_tracing, phase_span
 from training.utils.rl.async_rl.errors import (
     CircuitBreakerConfig,
@@ -954,3 +956,54 @@ def test_recoverable_error_preserves_reason_and_trace_pointers_through_worker() 
     restored = pickle.loads(pickle.dumps(error))
     assert restored.reason == "artifact_missing"
     assert restored.trace_paths == ("/local/failure.jsonl",)
+
+
+
+def test_checkpoint_snapshot_includes_commits_behind_an_in_flight_row() -> None:
+    async def scenario() -> None:
+        loader = CursorDataLoader(list(range(4)))
+        release = asyncio.Event()
+        ordered = []
+        captured = []
+
+        class Payload:
+            pass
+
+        async def run(row: int) -> RolloutRun | None:
+            if row in (0, 3):
+                await release.wait()
+            if row == 2:
+                return None
+            return _rollout_run()
+
+        def make_run(row: int):
+            if row != 1:
+                return lambda _: run(row)
+            payload = Payload()
+            captured.append(weakref.ref(payload))
+            return lambda _, retained=payload: run(row)
+
+        rows = (
+            RolloutRow(
+                row_id=item.index,
+                run_factory=make_run(item.value),
+                on_resolved=lambda _, row=item.index: ordered.append(row),
+                on_committed=lambda _, row=item.index: loader.mark_resolved(row),
+            )
+            for item in loader
+        )
+        coordinator = _coordinator(rows, prompt_groups_per_step=1, max_head_off_policy_versions=3)
+        async with coordinator:
+            batch = await asyncio.wait_for(coordinator.next_batch(), timeout=2)
+            assert batch is not None
+            assert await _consume(batch) == [1]
+            await _wait_until(lambda: loader.snapshot() == CursorState(0, ((2, 3),)))
+            assert captured[0]() is not None
+            coordinator.publish(batch)
+            assert captured[0]() is None
+            checkpoint = loader.snapshot()
+            assert checkpoint == CursorState(0, ((1, 3),))
+            assert ordered == []
+            assert [item.index for item in CursorDataLoader(list(range(4)), resume_state=checkpoint)] == [0, 3]
+
+    _run(scenario())

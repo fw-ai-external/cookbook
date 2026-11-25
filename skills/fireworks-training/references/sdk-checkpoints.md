@@ -132,12 +132,73 @@ Written to `{log_path}/dataloader.json` as a versioned recovery manifest:
 {"schema_version": 1, "checkpoints": {"step-10": {"step": 10, "data_consumed": 40}}}
 ```
 
-Legacy `{checkpoint_name: data_consumed}` files remain readable. A save commits
-its cursor entry after the DCP becomes visible. With a versioned manifest, only
-checkpoints with committed entries are complete recovery points: auto-resume
-ignores unfinished saves, and explicit optimizer-preserving restore rejects a
-missing entry rather than resetting the cursor. Managed serverless resume also
-selects the newest complete checkpoint/cursor pair before rotating sessions.
+SFT, DPO, and synchronous RL write this version 1 format, which the previous
+Cookbook release also reads, so those runs can roll back to it. The async RL
+recipe writes version 2 for every checkpoint, because each entry stores a
+loader snapshot: the contiguous cursor, rows resolved beyond it, and a
+dataset-order fingerprint. A manifest becomes version 2 as soon as one entry
+has a snapshot. Earlier Cookbook releases reject version 2 with a configuration
+error instead of misreading it. To run an async RL job on an older release,
+use a new `log_path`; its data cursor then restarts at row 0. Resume
+checkpoints with rows resolved beyond the contiguous prefix with async RL;
+synchronous RL rejects them before restoring model or optimizer state.
+
+Dedicated async RL uses simple row-level recovery. On a full resume, it skips
+rows recorded as resolved in that checkpoint. It reruns each remaining row
+from its original prompt, including rollouts that were still running or had
+finished generation and were waiting for training.
+
+Keep the dataset and its ordering settings (`max_rows`, `epochs`, `shuffle`,
+`seed`) fixed when resuming. Checkpoints from a single unshuffled epoch also
+allow a longer source when its full saved prefix matches; this requires a
+checkpoint that stored the original row count. Async RL rejects a mismatch as a
+configuration error before restoring model or optimizer state and before the
+first weight sync. In-memory Python rows
+containing objects that cannot be serialized need stable, unique row IDs for
+the fingerprint to detect reordering. Without IDs, those rows are identified by
+their positions.
+
+The unversioned `{checkpoint_name: data_consumed}` format and scalar entries
+in transitional v1 files are deprecated. Resume and complete a resumable save
+with this Cookbook version to rewrite the cursor in a versioned manifest.
+The legacy reader will be retired after a Cookbook release with the migration
+warning.
+
+The cursor entry uses the exact DCP name returned by the trainer. Dedicated
+trainers choose their physical checkpoint name from the optimizer step.
+Before writing, the Cookbook temporarily invalidates entries that could
+refer to an overwritten DCP. Once the trainer confirms the saved path, it
+restores the unaffected entries. If the write outcome is unknown, only
+previous entries known to precede the write are eligible to resume. SFT,
+DPO, and async RL keep the last saved or loaded checkpoint eligible once
+the trainer reports a subsequent optimizer update. A same-step save or an
+unconfirmed update can still invalidate that checkpoint. Existing DCPs and
+dataloader manifests use the same resume paths and formats.
+
+Async RL waits for the control plane to list that exact name and retries
+transient listing errors without using the client clock. If the DCP was
+saved but its entry could not be committed, retrying with the same name in
+the same process commits the original DCP and cursor. If this happens at
+the final async RL checkpoint after training, the recipe still exports the
+sampler and optionally promotes it, then raises `CheckpointCommitError`.
+Auto-resume requires a previously committed recovery point.
+
+With a versioned manifest, only checkpoints with committed entries are
+complete recovery points: auto-resume ignores unfinished saves, and explicit
+optimizer-preserving restore rejects a missing entry rather than resetting the
+cursor. Managed serverless resume also selects the newest complete
+checkpoint/cursor pair before rotating sessions.
+
+An SFT or DPO checkpoint without a row cursor (saved before `dataloader.json`
+existed, or found on a reattached trainer whose `log_path` is new) restores the
+weights, optimizer, and step number, and restarts data at row 0 with a warning.
+Nothing shows that such a checkpoint used the current dataset and batching. If
+it came from an earlier run of the same trainer with the same dataset and
+batching, pass `init_from_checkpoint="<trainer_job_id>:<checkpoint>"`; the
+recipe then skips the batches that step already trained. Keep the dataset
+order, batch size, SFT seed, length grouping, and render worker mode fixed
+across that restart. When a committed cursor exists, it alone sets the data
+position.
 
 Bounded to the newest 20 entries. There is no `checkpoints.jsonl` — never has been, in the new model. The control plane (`FireworksClient.list_checkpoints(job_id)`) is queried at resume / promote time for everything else.
 

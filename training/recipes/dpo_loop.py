@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DPO training loop with pipelined ref/training overlap and fused train steps.
+"""DPO training loop with streaming rendering and batched training steps.
 
 Optimisations:
 
@@ -7,23 +7,21 @@ Optimisations:
     inside DataLoader workers (PyTorch ``spawn``), so the orchestrator
     never holds the full tokenized dataset in RAM. Same machinery as
     ``sft_loop``; see fw-ai/cookbook#371.
-  - **Pipelined ref/training**: reference logprobs are computed
-    concurrently with policy training via a producer/consumer pipeline.
-    The reference trainer is deleted as soon as all ref forwards
-    complete -- even while training continues.
+  - **Per-batch reference scoring**: first-epoch batches are scored by the
+    frozen reference and then submitted to the policy. Reference requests
+    within the current batch can run concurrently.
   - **Append-only ref cache**: for multi-epoch runs, enriched pairs
     (datums + ref logprobs) are spilled to a tiny pickle log on disk so
     epochs 1+ stream them sequentially without re-running the reference
     forward. The log is sequential-only -- no random access, no offset
     table -- which is sufficient for "iterate front-to-back per epoch".
-  - **Client-side fused train steps**: all datums for one optimizer window
-    are sent in a single ``forward_backward_custom`` call so the backend
-    can batch the whole step more efficiently.
+  - **Batched training steps**: submit both sides of all preference pairs in
+    a step together, then apply the optimizer update.
 
 Architecture:
     - Policy RLOR job:    forward_backward_custom + optim_step (trainable)
-    - Reference RLOR job: frozen base model runtime for KL baseline
-    - Epoch 0: DataLoader → ref forward → train via unbounded asyncio.Queue
+    - Reference client: frozen model for preference logprobs
+    - Epoch 0: DataLoader → reference forward → policy train, one batch at a time
     - Epochs 1+: ref logprobs streamed from AppendOnlyPickleLog, no ref GPU
 
 Usage:
@@ -42,9 +40,11 @@ import random
 import signal
 import tempfile
 import time
-from contextlib import ExitStack
+from collections import Counter
+from contextlib import ExitStack, aclosing
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from itertools import chain, islice
+from typing import Any, AsyncIterator, Callable, Iterator, Literal, Sequence
 
 import torch
 from fireworks.training import sdk
@@ -102,14 +102,16 @@ from training.utils.dpo_reference import (
     write_reference_checkpoint,
 )
 from training.utils.errors import UserConfigError
+from training.utils.metrics import OPTIMIZER_DIAGNOSTIC_KEYS, optimizer_metrics
 from training.utils.resource_autosizing import select_render_worker_count
 from training.utils.rl.reference import SamplerReference
 from training.utils.serverless import setup_serverless_training
 from training.utils.streaming import (
+    RenderDrop,
     dataset_error_for_rendered_row,
     raise_rendered_dataset_errors,
 )
-from training.utils.termination import TerminatedBySignal
+from training.utils.termination import TerminatedBySignal, run_async_with_signals, run_in_thread
 from training.utils.timer import flush_timing, timer
 from training.utils.tokenizers import resolve_tokenizer_base_model
 
@@ -283,6 +285,9 @@ class Config:
     base_model_type: str = ""
     """Independent model-family context that can only restrict code loading."""
 
+    grad_norm_metrics: Literal["off", "basic", "detailed"] = "basic"
+    """Trainer-side gradient-norm metrics to request for each optimizer step."""
+
 
 def _validate_dpo_beta(beta: float) -> None:
     if not 0 < beta < 0.5:
@@ -326,16 +331,11 @@ def _init_pair_worker(
     )
 
 
-def _render_pair_worker(row: dict[str, Any]) -> dict[str, Any] | DatasetError | None:
-    """Render one JSONL row to a Datum-pair dict, or ``None`` to drop.
-
-    Combines schema normalisation (chosen / rejected / samples / OpenAI),
-    rendering, and over-length filtering. Returning ``None`` covers all
-    drop reasons; the DataLoader's collate filters Nones out of each batch.
-    """
+def _render_pair_worker(row: dict[str, Any]) -> dict[str, Any] | DatasetError | RenderDrop:
+    """Render one preference pair or report why its source row was left out."""
     pair = normalize_preference_row(row)
     if pair is None:
-        return None
+        return RenderDrop("unrecognized_schema")
     try:
         rendered = render_preference_pair(
             pair["chosen"],
@@ -346,10 +346,10 @@ def _render_pair_worker(row: dict[str, Any]) -> dict[str, Any] | DatasetError | 
     except DatasetError as exc:
         return dataset_error_for_rendered_row(row, exc)
     if rendered is None:
-        return None
+        return RenderDrop("no_trainable_pair")
     max_seq_len = _pair_worker_state["max_seq_len"]
     if len(rendered.chosen_tokens) > max_seq_len or len(rendered.rejected_tokens) > max_seq_len:
-        return None
+        return RenderDrop("too_long")
     return {
         "chosen_tokens_len": len(rendered.chosen_tokens),
         "rejected_tokens_len": len(rendered.rejected_tokens),
@@ -380,32 +380,45 @@ async def _ref_forward_batch(
     """
     sub_batches = [pairs[i : i + ref_batch_size] for i in range(0, len(pairs), ref_batch_size)]
 
+    failed = False
+
     async def _process_sub_batch(batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        nonlocal failed
         datums: list[sdk.Datum] = []
         for pair_data in batch:
             datums.append(pair_data["chosen_datum"])
             datums.append(pair_data["rejected_datum"])
 
         async with semaphore:
-            fwd = await asyncio.to_thread(lambda d=datums: reference.forward(d, "cross_entropy"))
+            if failed:
+                return []
+            try:
+                fwd = await run_in_thread(reference.forward, datums, "cross_entropy")
+                results: list[dict[str, Any]] = []
+                for j, pair_data in enumerate(batch):
+                    results.append(
+                        {
+                            "chosen_tokens_len": pair_data["chosen_tokens_len"],
+                            "rejected_tokens_len": pair_data["rejected_tokens_len"],
+                            "chosen_datum": pair_data["chosen_datum"],
+                            "rejected_datum": pair_data["rejected_datum"],
+                            "ref_chosen": array.array("f", fwd.loss_fn_outputs[2 * j]["logprobs"].data),
+                            "ref_rejected": array.array("f", fwd.loss_fn_outputs[2 * j + 1]["logprobs"].data),
+                            "response_start": pair_data["response_start"],
+                        }
+                    )
+                return results
+            except BaseException:
+                failed = True
+                raise
 
-        results: list[dict[str, Any]] = []
-        for j, pair_data in enumerate(batch):
-            results.append(
-                {
-                    "chosen_tokens_len": pair_data["chosen_tokens_len"],
-                    "rejected_tokens_len": pair_data["rejected_tokens_len"],
-                    "chosen_datum": pair_data["chosen_datum"],
-                    "rejected_datum": pair_data["rejected_datum"],
-                    "ref_chosen": array.array("f", fwd.loss_fn_outputs[2 * j]["logprobs"].data),
-                    "ref_rejected": array.array("f", fwd.loss_fn_outputs[2 * j + 1]["logprobs"].data),
-                    "response_start": pair_data["response_start"],
-                }
-            )
-        return results
-
-    batch_results = await asyncio.gather(*[_process_sub_batch(b) for b in sub_batches])
-    return [pair for batch in batch_results for pair in batch]
+    batch_results = await asyncio.gather(*(_process_sub_batch(batch) for batch in sub_batches), return_exceptions=True)
+    scored = []
+    for batch in batch_results:
+        if isinstance(batch, BaseException):
+            raise batch
+        scored.extend(batch)
+    return scored
 
 
 # ---------------------------------------------------------------------------
@@ -443,8 +456,6 @@ def _forward_backward_pairs(
     return policy.forward_backward_custom(datums, loss_fn)
 
 
-_DONE = object()
-
 
 def _normalize_dataset_loading_mode(mode: str) -> str:
     normalized = mode.strip().lower().replace("-", "_")
@@ -479,7 +490,7 @@ def _render_pairs_eagerly(
             logger.warning("Eval set capped at the first %d valid pairs; ignoring rows from %d on", max_pairs, i)
             break
         item = ds[i]
-        if item is None:
+        if item is None or isinstance(item, RenderDrop):
             continue
         raise_rendered_dataset_errors([item])
         pairs.append(item)
@@ -580,27 +591,18 @@ async def _train_loop(
     step_offset: int,
     *,
     cursor: RawRowCursor,
+    legacy_batches: int = 0,
     ckpt: TrainingCheckpoints | None = None,
     worker_init_fn: Callable[[int], None] | None = None,
     on_ref_done: Callable[[], None] | None = None,
+    overlap_reference: bool = False,
     training_shape_id: str | None = None,
     eval_pairs: Sequence[dict[str, Any]] = (),
 ) -> int:
-    """Pipelined DPO training -- streaming render + ref forward overlap policy.
+    """Render, score and train one batch at a time.
 
-    ``eval_pairs`` are held-out pairs that already carry reference logprobs;
-    see :func:`run_eval`.
-
-    Epoch 0 runs a producer/consumer pipeline with an unbounded queue:
-    a DataLoader streams rendered preference batches; the producer
-    computes reference logprobs at full speed (concurrent via semaphore)
-    and pushes enriched batches to the consumer that runs train steps.
-    Once the producer finishes, *on_ref_done* fires to delete the
-    reference trainer immediately -- even while training continues.
-
-    For multi-epoch runs, ``ref_cache_log`` (must be opened by the caller)
-    captures every enriched pair in producer order so epochs 1+ stream
-    them sequentially without holding the cache in RAM.
+    Held-out pairs already carry reference logprobs. For multi-epoch runs,
+    save the scored pairs in source order for later streaming from disk.
     """
     multi_epoch = cfg.epochs > 1
     if multi_epoch and ref_cache_log is None:
@@ -616,16 +618,16 @@ async def _train_loop(
     resume_consumed = cursor.value
     replay_steps_seen = 0
     rough_pairs_per_epoch = min(len(pair_dataset), cfg.max_pairs) if cfg.max_pairs is not None else len(pair_dataset)
+    schedule_offset = None
     total_steps = ((rough_pairs_per_epoch + batch_size - 1) // batch_size) * cfg.epochs
     lr_scheduler = normalize_lr_scheduler_spec(cfg.lr_scheduler)
     total_raw_rows = len(pair_dataset)
     raw_rows_consumed = 0
-    rendered_pairs = 0
+    dropped_rows: Counter[str] = Counter()
     pairs_per_epoch = 0
 
     adam_kwargs = adam_params.model_dump()
     adam_kwargs.pop("learning_rate", None)
-    pipe: asyncio.Queue = asyncio.Queue()
     sem = asyncio.Semaphore(cfg.ref_cache_concurrency)
 
     cadence = resolve_checkpoint_cadence(
@@ -668,10 +670,11 @@ async def _train_loop(
         log_metrics_json(step, **{key.replace("/", "_"): value for key, value in recorded.items()})
         log_metrics(recorded, step=step)
 
-    def _save_scheduled_checkpoint() -> None:
+    async def _save_scheduled_checkpoint() -> None:
         nonlocal last_save_at, last_save_step
         with timer("checkpoint_save"):
-            ckpt.save(
+            await run_in_thread(
+                ckpt.save,
                 f"step-{step}",
                 resumable=True,
                 promotable=True,
@@ -680,7 +683,7 @@ async def _train_loop(
         last_save_at = time.monotonic()
         last_save_step = step
 
-    def _end_epoch(epoch: int, epoch_start_step: int) -> None:
+    async def _end_epoch(epoch: int, epoch_start_step: int) -> None:
         if step == epoch_start_step:
             return  # nothing was trained in this epoch on this attempt
         # checkpoint_eval/* is logged only at a step that gets a checkpoint: an
@@ -690,29 +693,36 @@ async def _train_loop(
         save_here = schedule_on and not final_saved_by_caller and step > last_save_step
         needs_checkpoint_eval = (save_here or final_saved_by_caller) and step > last_save_step
         if eval_pairs and needs_checkpoint_eval and len(eval_pairs) <= CHECKPOINT_EVAL_MAX_EXAMPLES:
-            _eval_and_record(eval_pairs, ("eval", CHECKPOINT_EVAL_METRIC_PREFIX))
+            await run_in_thread(_eval_and_record, eval_pairs, ("eval", CHECKPOINT_EVAL_METRIC_PREFIX))
         elif eval_pairs:
-            _eval_and_record(eval_pairs)
+            await run_in_thread(_eval_and_record, eval_pairs)
             if needs_checkpoint_eval:
-                _eval_and_record(checkpoint_eval_pairs, (CHECKPOINT_EVAL_METRIC_PREFIX,))
+                await run_in_thread(_eval_and_record, checkpoint_eval_pairs, (CHECKPOINT_EVAL_METRIC_PREFIX,))
         if save_here:
-            _save_scheduled_checkpoint()
+            await _save_scheduled_checkpoint()
 
-    def _run_train_step(
+    async def _run_train_step(
         epoch: int,
         step_pairs: list[dict[str, Any]],
         *,
-        data_consumed: int | None = None,
+        data_consumed: int,
     ) -> None:
         nonlocal step, last_data_consumed
         step_t0 = time.monotonic()
-        step_tokens = sum(p["chosen_tokens_len"] + p["rejected_tokens_len"] for p in step_pairs)
+        lengths = [pair[key] - 1 for pair in step_pairs for key in ("chosen_tokens_len", "rejected_tokens_len")]
+        step_tokens = sum(lengths) + len(lengths)
+        batch_metrics = {
+            "epoch": epoch + 1,
+            "batch_pairs": len(step_pairs),
+            "seq_len_mean": sum(lengths) / len(lengths),
+            "seq_len_max": max(lengths),
+        }
         # Epoch 0: ref model processed these same sequences; epochs 1+ use cached ref logprobs.
         ref_tokens = step_tokens if epoch == 0 else 0
         total_tokens = step_tokens + ref_tokens
 
         with timer("fwd_bwd"):
-            fwd_bwd_result = _forward_backward_pairs(step_pairs, policy, cfg.beta)
+            fwd_bwd_result = await run_in_thread(_forward_backward_pairs, step_pairs, policy, cfg.beta)
         step_lr = compute_lr(
             lr_scheduler,
             step=step + 1,
@@ -720,14 +730,22 @@ async def _train_loop(
             total_steps=total_steps,
         )
         step_adam_params = sdk.AdamParams(learning_rate=step_lr, **adam_kwargs)
-        optim_result = policy.optim_step(step_adam_params)
+        optim_result = await run_in_thread(
+            policy.optim_step, step_adam_params, emit_grad_norm_metrics=cfg.grad_norm_metrics
+        )
+        if ckpt is not None:
+            ckpt.last_optimizer_result = optim_result
         step += 1
-        last_data_consumed = cursor.value if data_consumed is None else data_consumed
+        last_data_consumed = data_consumed
 
         step_metrics: dict[str, Any] = {}
         if optim_result and hasattr(optim_result, "metrics") and optim_result.metrics:
             for k, v in optim_result.metrics.items():
-                step_metrics[f"train/{k}"] = v
+                if k.partition(":")[0] not in OPTIMIZER_DIAGNOSTIC_KEYS:
+                    step_metrics[f"train/{k}"] = v
+        optim_metrics = optimizer_metrics(optim_result)
+        step_metrics.update(optim_metrics)
+        step_metrics.update({f"train/{name}": value for name, value in batch_metrics.items()})
 
         dcp_due = dcp_save_interval > 0 and step % dcp_save_interval == 0
         sampler_due = sampler_save_interval > 0 and step % sampler_save_interval == 0
@@ -739,7 +757,8 @@ async def _train_loop(
                     dcp_due,
                     sampler_due,
                 )
-                ckpt.save(
+                await run_in_thread(
+                    ckpt.save,
                     f"step-{step}",
                     resumable=dcp_due,
                     promotable=sampler_due,
@@ -758,8 +777,8 @@ async def _train_loop(
             )
         if save_point_due:
             if checkpoint_eval_pairs:
-                _eval_and_record(checkpoint_eval_pairs, (CHECKPOINT_EVAL_METRIC_PREFIX,))
-            _save_scheduled_checkpoint()
+                await run_in_thread(_eval_and_record, checkpoint_eval_pairs, (CHECKPOINT_EVAL_METRIC_PREFIX,))
+            await _save_scheduled_checkpoint()
 
         step_elapsed = time.monotonic() - step_t0
         tokens_per_sec = step_tokens / step_elapsed if step_elapsed > 0 else 0.0
@@ -783,7 +802,14 @@ async def _train_loop(
         )
         current_lr = step_lr
         log_metrics_json(
-            step, dpo_loss=avg_loss, margin=avg_margin, accuracy=avg_acc, tokens_per_sec=tokens_per_sec, lr=current_lr
+            step,
+            dpo_loss=avg_loss,
+            margin=avg_margin,
+            accuracy=avg_acc,
+            tokens_per_sec=tokens_per_sec,
+            lr=current_lr,
+            **batch_metrics,
+            **{name.removeprefix("train/"): value for name, value in optim_metrics.items() if name.startswith("train/grad_norm")},
         )
         step_metrics.update(
             {
@@ -792,7 +818,6 @@ async def _train_loop(
                 "train/loss": avg_loss,
                 "train/margin": avg_margin,
                 "train/accuracy": avg_acc,
-                "train/epoch": epoch + 1,
                 "train/tokens_per_sec": tokens_per_sec,
                 "train/step_time_sec": step_elapsed,
                 "train/step_tokens": step_tokens,
@@ -823,153 +848,121 @@ async def _train_loop(
         group_by_length=group_by_length,
         length_group_factor=cfg.length_group_factor,
         sizes=pair_dataset.approx_row_sizes() if group_by_length else None,
+        preserve_drops=True,
     )
 
-    async def _ref_producer() -> None:
-        nonlocal raw_rows_consumed, rendered_pairs, pairs_per_epoch
-        # The DataLoader is synchronous; pull each batch via to_thread so
-        # render workers and ref forwards can overlap on the event loop.
-        loader_iter = iter(loader)
-        sentinel = object()
-        batches_consumed = 0
-        pending_pairs: list[dict[str, Any]] = []
+    def _untrained(data_consumed: int) -> bool:
+        nonlocal replay_steps_seen, schedule_offset, total_steps
+        replay_steps_seen += 1
+        if data_consumed <= resume_consumed or replay_steps_seen <= legacy_batches:
+            return False
+        if schedule_offset is None:
+            # The optimizer counter can already include updates from an earlier
+            # dataset. Count skipped rendered batches to recover the offset
+            # also on subsequent resumes from a cursor written by this run.
+            schedule_offset = max(0, step_offset - (replay_steps_seen - 1))
+            total_steps += schedule_offset
+        return True
 
-        async def _emit_enriched(
-            chunk: list[dict[str, Any]],
-            *,
-            data_consumed: int,
-        ) -> None:
-            nonlocal pairs_per_epoch
-            if not multi_epoch and data_consumed <= resume_consumed:
-                pairs_per_epoch += len(chunk)
-                await pipe.put((chunk, data_consumed))
-                return
-            enriched = await _ref_forward_batch(
-                chunk,
-                reference,
-                sem,
-                cfg.ref_cache_batch_size,
-            )
-            pairs_per_epoch += len(enriched)
-            if multi_epoch:
-                for pair in enriched:
-                    ref_cache_log.append({**pair, "_raw_data_consumed": data_consumed})
-            await pipe.put((enriched, data_consumed))
+    async def _train_batch(epoch: int, pairs: list[dict[str, Any]], data_consumed: int) -> None:
+        await _run_train_step(epoch, pairs, data_consumed=data_consumed)
+        cursor.resume(data_consumed)
+        pbar.update(1)
 
-        while True:
-            batch = await asyncio.to_thread(next, loader_iter, sentinel)
-            if batch is sentinel:
-                break
-            raise_rendered_dataset_errors(batch)
-            batches_consumed += 1
-            delta = min(batch_size, total_raw_rows - raw_rows_consumed)
-            raw_rows_consumed += delta
-            cursor.resume(max(resume_consumed, raw_rows_consumed))
-            rendered_pairs += len(batch)
-            if not batch:  # all rows in this DataLoader batch rendered to None
-                continue
-            if cfg.max_pairs is not None:
-                remaining = cfg.max_pairs - pairs_per_epoch - len(pending_pairs)
-                if remaining <= 0:
+    loader_iter = iter(loader)
+
+    async def _first_epoch() -> AsyncIterator[tuple[list[dict[str, Any]], int]]:
+        def _chunks() -> Iterator[tuple[list[dict[str, Any]], int]]:
+            nonlocal raw_rows_consumed, pairs_per_epoch
+            pending: list[dict[str, Any]] = []
+            for pair in chain.from_iterable(loader_iter):
+                if isinstance(pair, DatasetError):
+                    raise pair
+                raw_rows_consumed += 1
+                if pair is None or isinstance(pair, RenderDrop):
+                    dropped_rows[pair.reason if isinstance(pair, RenderDrop) else "filtered"] += 1
+                    continue
+                if cfg.max_pairs is not None and pairs_per_epoch >= cfg.max_pairs:
                     break
-                batch = batch[:remaining]
-                if not batch:
+                pairs_per_epoch += 1
+                pending.append(pair)
+                if len(pending) == batch_size:
+                    yield pending, raw_rows_consumed
+                    pending = []
+                if pairs_per_epoch == cfg.max_pairs:
                     break
-            pending_pairs.extend(batch)
-            while len(pending_pairs) >= batch_size:
-                await _emit_enriched(
-                    pending_pairs[:batch_size],
-                    # Keep the final partial batch distinct from the preceding
-                    # full batch, even when both come from one loader batch.
-                    data_consumed=raw_rows_consumed - (len(pending_pairs) - batch_size),
+            if pending:
+                # The capped tail consumes the remainder of the rendered batch.
+                # Keeping this boundary also supports older checkpoint offsets.
+                raw_rows_consumed = min(
+                    ((raw_rows_consumed + batch_size - 1) // batch_size) * batch_size, total_raw_rows
                 )
-                pending_pairs = pending_pairs[batch_size:]
-            if cfg.max_pairs is not None and pairs_per_epoch + len(pending_pairs) >= cfg.max_pairs:
-                break
-        if pending_pairs:
-            await _emit_enriched(pending_pairs, data_consumed=raw_rows_consumed)
-        await pipe.put(_DONE)
+                yield pending, raw_rows_consumed
 
-    async def _trainer() -> None:
-        nonlocal replay_steps_seen
-        while True:
-            item = await pipe.get()
-            if item is _DONE:
-                break
-            step_pairs, data_consumed = item
-            replay_steps_seen += 1
-            # Older DPO checkpoints recorded later-epoch cursor progress only
-            # at epoch boundaries. Their recipe step still identifies completed
-            # deterministic batches, so retain that recovery compatibility.
-            if data_consumed <= resume_consumed or (resume_consumed > 0 and replay_steps_seen <= step_offset):
+        chunks = _chunks()
+        while (batch := await run_in_thread(next, chunks, None)) is not None:
+            chunk, data_consumed = batch
+            untrained = _untrained(data_consumed)
+            if not untrained and not multi_epoch:
                 continue
-            await asyncio.to_thread(
-                _run_train_step,
-                0,
-                step_pairs,
-                data_consumed=data_consumed,
-            )
-            pbar.update(1)
+            scored = await _ref_forward_batch(chunk, reference, sem, cfg.ref_cache_batch_size)
+            if multi_epoch:
+                for pair in scored:
+                    ref_cache_log.append({**pair, "_raw_data_consumed": data_consumed})
+            if untrained:
+                yield scored, data_consumed
 
-    producer = asyncio.create_task(_ref_producer())
-    consumer = asyncio.create_task(_trainer())
-    await producer
+    async with aclosing(_first_epoch()) as batches:
+        batch = await anext(batches, None)
+        while batch is not None:
+            next_batch = asyncio.create_task(anext(batches, None)) if overlap_reference else None
+            try:
+                await _train_batch(0, *batch)
+            except BaseException:
+                # Stop queued scoring and join any reference RPC already submitted.
+                if next_batch is not None:
+                    next_batch.cancel()
+                    await asyncio.gather(next_batch, return_exceptions=True)
+                raise
+            batch = await next_batch if next_batch is not None else await anext(batches, None)
+    cursor.resume(max(resume_consumed, raw_rows_consumed))
     if on_ref_done is not None:
-        await asyncio.to_thread(on_ref_done)
-    await consumer
+        await run_in_thread(on_ref_done)
 
-    filtered_count = max(0, raw_rows_consumed - rendered_pairs)
-    if filtered_count > 0:
-        logger.info(
-            "Seq-length / format filter: %d/%d raw rows filtered",
-            filtered_count,
-            raw_rows_consumed,
-        )
-    if rendered_pairs == 0 or pairs_per_epoch == 0:
+    if dropped_rows:
+        logger.info("Training rows left out by reason: %s", dict(dropped_rows))
+        log_metrics({f"data/dropped_rows/{reason}": count for reason, count in dropped_rows.items()}, step=step)
+    if pairs_per_epoch == 0:
         raise DatasetError(NO_VALID_PREFERENCE_PAIRS_MESSAGE)
 
-    total_steps = ((pairs_per_epoch + batch_size - 1) // batch_size) * cfg.epochs
+    total_steps = (schedule_offset or 0) + ((pairs_per_epoch + batch_size - 1) // batch_size) * cfg.epochs
     pbar.total = total_steps
     pbar.refresh()
-    _end_epoch(0, epoch_start_step=step_offset)
+    await _end_epoch(0, epoch_start_step=step_offset)
 
     # -- Epochs 1+: stream cached ref logprobs from disk -----------------------
 
     if multi_epoch:
         ref_cache_log.close_write()
-        n_cached = len(ref_cache_log)
         logger.info(
             "Ref cache built: %d pairs / %.1f GiB on disk",
-            n_cached,
-            ref_cache_log.disk_size_bytes() / (1024**3),
+            len(ref_cache_log),
+            ref_cache_log.disk_size_bytes() / 1024**3,
         )
         for epoch in range(1, cfg.epochs):
             epoch_start_step = step
-            chunk: list[dict[str, Any]] = []
-            for pair in ref_cache_log:
-                chunk.append(pair)
-                if len(chunk) == batch_size:
-                    data_consumed = epoch * total_raw_rows + chunk[-1]["_raw_data_consumed"]
-                    replay_steps_seen += 1
-                    if data_consumed > resume_consumed and not (
-                        resume_consumed > 0 and replay_steps_seen <= step_offset
-                    ):
-                        cursor.resume(max(cursor.value, data_consumed))
-                        _run_train_step(epoch, chunk, data_consumed=data_consumed)
-                        pbar.update(1)
-                    chunk = []
-            if chunk:
+            cached = iter(ref_cache_log)
+            while chunk := list(islice(cached, batch_size)):
                 data_consumed = epoch * total_raw_rows + chunk[-1]["_raw_data_consumed"]
-                replay_steps_seen += 1
-                if data_consumed > resume_consumed and not (resume_consumed > 0 and replay_steps_seen <= step_offset):
-                    cursor.resume(max(cursor.value, data_consumed))
-                    _run_train_step(epoch, chunk, data_consumed=data_consumed)
-                    pbar.update(1)
-            # Replay re-consumes source rows; cache holds only post-filter pairs.
+                if _untrained(data_consumed):
+                    await _train_batch(epoch, chunk, data_consumed)
+            # The cache holds only valid pairs, including when the source ends in drops.
             cursor.resume(max(cursor.value, (epoch + 1) * total_raw_rows))
-            _end_epoch(epoch, epoch_start_step=epoch_start_step)
+            await _end_epoch(epoch, epoch_start_step=epoch_start_step)
 
     pbar.close()
+    if replay_steps_seen < legacy_batches:
+        raise DatasetError("Checkpoint optimizer step exceeds the available rendered batches.")
     return step
 
 
@@ -983,6 +976,8 @@ def main(
 ):
     cfg = config
     _validate_dpo_beta(cfg.beta)
+    if cfg.grad_norm_metrics not in {"off", "basic", "detailed"}:
+        raise ValueError("grad_norm_metrics must be 'off', 'basic', or 'detailed'.")
     if cfg.serverless and cfg.warm_start_from_adapter:
         raise ValueError("serverless DPO does not support warm starts")
     # Internal shape validation can request a resumable-only live handoff
@@ -1199,8 +1194,7 @@ def main(
             ref_cache_log = stack.enter_context(AppendOnlyPickleLog(os.path.join(ref_cache_dir, "ref_cache.pkl")))
 
         def _on_ref_done() -> None:
-            # Free the separate reference trainer (if any) as soon as all
-            # reference forwards are done, while policy training continues.
+            # Release the reference after the first epoch's training steps.
             # No-op when the reference shared the policy session (LoRA).
             nonlocal reference_job_id
             if not cfg.release_reference_after_cache:
@@ -1213,7 +1207,7 @@ def main(
 
         cursor = RawRowCursor(max_rows=len(pair_dataset) * cfg.epochs)
         cursor.resume(resume_info.data_consumed if resume_info else None)
-        step = asyncio.run(
+        step = run_async_with_signals(
             _train_loop(
                 pair_dataset,
                 ref_cache_log,
@@ -1223,9 +1217,11 @@ def main(
                 cfg,
                 step_offset,
                 cursor=cursor,
+                legacy_batches=resume_info.legacy_batches if resume_info else 0,
                 ckpt=ckpt,
                 worker_init_fn=worker_init_fn,
                 on_ref_done=_on_ref_done,
+                overlap_reference=cfg.serverless or reference_job_id not in (None, policy_job_id),
                 training_shape_id=cfg.trainer.training_shape_id,
                 eval_pairs=eval_pairs,
             )

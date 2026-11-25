@@ -162,7 +162,7 @@ def loss_fn(data, logprobs_list):   # logprobs_list: per-token, requires_grad
     ...
 ```
 
-### Gradient norm metrics (SFT and RL)
+### Gradient norm metrics (SFT, DPO, and RL)
 
 Telemetry defaults to off. Enable it on each optimizer update:
 
@@ -178,7 +178,7 @@ Log `result.metrics` with the optimizer step. `True` emits global L2
 `grad_norm` is after accumulation normalization and before clipping; preserve
 the run's normalization setting. Keys may have a `:last` suffix.
 The RL loops always request `True`; a fork that needs bucket norms passes
-`"detailed"`. `sft_loop` exposes `grad_norm_metrics` (`"off"`, `"basic"`, or
+`"detailed"`. `sft_loop` and `dpo_loop` expose `grad_norm_metrics` (`"off"`, `"basic"`, or
 `"detailed"`) and defaults it to `"basic"`. Verify the first step's logs; missing metrics do not mean zero
 gradients.
 

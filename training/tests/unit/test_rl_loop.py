@@ -19,6 +19,8 @@ from fireworks.training.sdk.routing import RoutingReferences
 from fireworks.training.sdk.sampling import SampledCompletion
 from training.renderer import get_text_content
 from training.renderer.base import Message, Renderer
+from training.utils.dataloader import CursorState
+from training.utils.errors import UserConfigError
 from training.utils.rl.algorithm import server_reinforce
 from training.utils.rl.losses import PromptGroup
 from training.utils.supervised import has_non_text_chunks
@@ -105,7 +107,14 @@ def test_main_threads_checkpoint_resume_options(monkeypatch) -> None:
     with pytest.raises(_StopAfterProvisioning):
         module.main(cfg, rows=[{"id": 0}])
 
-    assert captured == {"init_from_checkpoint": "step-16", "warm_start_from_adapter": None}
+    validate_cursor = captured.pop("validate_cursor")
+    validate_cursor(CursorState(4))
+    with pytest.raises(UserConfigError, match="sparse row progress"):
+        validate_cursor(CursorState(0, ((2, 4),)))
+    assert captured == {
+        "init_from_checkpoint": "step-16",
+        "warm_start_from_adapter": None,
+    }
 
 
 @pytest.mark.parametrize(

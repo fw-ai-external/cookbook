@@ -59,7 +59,6 @@ from training.utils import (
     build_service_client,
     flush_phase_trace,
     load_deployment_tokenizer,
-    load_jsonl_dataset,
     log_metrics,
     make_weight_sync,
     read_api_extra_headers_env,
@@ -67,9 +66,10 @@ from training.utils import (
     setup_wandb,
     validate_config,
 )
-from training.utils.checkpoints import TrainingCheckpoints, validate_warm_start_config
+from training.utils.checkpoints import CheckpointCommitError, TrainingCheckpoints, validate_warm_start_config
 from training.utils.data import compute_advantages
-from training.utils.dataloader import CursorDataLoader
+from training.utils.dataloader import CursorDataLoader, CursorState, JsonlPromptRows, dataset_signature
+from training.utils.errors import UserConfigError
 from training.utils.logging import ASYNC_RL_WANDB_METRIC_STEPS, finish_metrics_on_exit, log_run_resources
 from training.utils.metrics import sampler_metrics, weight_sync_metrics
 from training.utils.phase_tracing import phase_span
@@ -195,29 +195,6 @@ class Config:
 
     base_model_type: str = ""
     """Independent model-family context that can only restrict code loading."""
-
-
-def _save_checkpoint(
-    ckpt: TrainingCheckpoints,
-    *,
-    name: str,
-    data_consumed: int,
-    resumable: bool = True,
-    promotable: bool = False,
-) -> None:
-    logger.info("[%s] dcp_save...", name)
-    with wall_timer(
-        "checkpoint_save",
-        category="checkpoint",
-        attributes={"name": name},
-    ) as span:
-        ckpt.save(
-            name,
-            resumable=resumable,
-            promotable=promotable,
-            data_consumed=data_consumed,
-        )
-    logger.info("[%s] dcp_save: done (%.1fs)", name, span.elapsed)
 
 
 def _run_optimizer_step(
@@ -400,10 +377,39 @@ async def main(
             lora_rank=cfg.lora_rank,
         )
 
+        source = await run_in_thread(JsonlPromptRows, cfg.dataset, cfg.max_rows) if rows is None else list(rows)
+        source_signature = await run_in_thread(dataset_signature, source, shuffle=cfg.shuffle, seed=cfg.seed)
+
+        def make_row_loader(resume_cursor: CursorState | None, legacy_offset: int = 0) -> CursorDataLoader:
+            return CursorDataLoader(
+                source,
+                start_cursor=legacy_offset,
+                epochs=cfg.epochs,
+                shuffle=cfg.shuffle,
+                seed=cfg.seed,
+                resume_state=resume_cursor,
+                source_signature=source_signature,
+            )
+
+        validated_loader = None
+
+        def check_resume_cursor(resume_cursor: CursorState) -> None:
+            nonlocal validated_loader
+            # Runs before trainer state is restored or published to the sampler.
+            try:
+                validated_loader = make_row_loader(resume_cursor)
+            except ValueError as error:
+                raise UserConfigError(
+                    f"The checkpoint's dataset progress does not match this run: {error}. Resume with "
+                    "the original dataset, max_rows, epochs, shuffle and seed (rows appended to a "
+                    "single unshuffled epoch are allowed), or use a new log_path to start fresh."
+                ) from error
+
         resume_info = await run_in_thread(
             ckpt.resume,
             init_from_checkpoint=cfg.init_from_checkpoint,
             warm_start_from_adapter=cfg.warm_start_from_adapter,
+            validate_cursor=check_resume_cursor,
         )
         step_offset = resume_info.step if resume_info else 0
         if step_offset:
@@ -423,21 +429,15 @@ async def main(
         flush_timing()
         log_run_resources(service)
 
-        if rows is None:
-            rows = await run_in_thread(load_jsonl_dataset, cfg.dataset, cfg.max_rows)
-        else:
-            rows = list(rows)
-
-        prior_rows_consumed = resume_info.data_consumed if resume_info else 0
-        row_loader = CursorDataLoader(
-            rows,
-            start_cursor=prior_rows_consumed,
-            epochs=cfg.epochs,
-            shuffle=cfg.shuffle,
-            seed=cfg.seed,
+        # Resume at row granularity: in-flight and buffered rollouts restart from their prompts.
+        resume_cursor = resume_info.cursor_state if resume_info else None
+        legacy_offset = resume_info.data_consumed if resume_info and resume_cursor is None else 0
+        row_loader = validated_loader if validated_loader is not None else await run_in_thread(
+            make_row_loader, resume_cursor, legacy_offset
         )
+        initial_cursor = row_loader.snapshot()
 
-        remaining_rows = max(0, row_loader.total_items - prior_rows_consumed)
+        remaining_rows = row_loader.remaining_items
         total_steps_estimate = step_offset + math.ceil(remaining_rows / max(1, cfg.prompt_groups_per_step))
 
         sample_kwargs = default_sample_kwargs(
@@ -483,39 +483,28 @@ async def main(
         )
 
         def make_row_requests():
-            rows_per_epoch = len(rows)
+            rows_per_epoch = len(source)
             for item in row_loader:
                 row = item.value
                 idx = item.index
-                epoch = idx // rows_per_epoch if rows_per_epoch else 0
-                row_index = idx % rows_per_epoch if rows_per_epoch else idx
-                end_of_epoch = row_index == rows_per_epoch - 1 if rows_per_epoch else True
-                source_row_id = row.get("id")
+                epoch, row_index = divmod(idx, rows_per_epoch)
+                context = {
+                    "cursor_index": idx,
+                    "row_index": row_index,
+                    "epoch": epoch,
+                    "end_of_epoch": row_index == rows_per_epoch - 1,
+                    "evaluation": False,
+                }
 
-                def run_one_rollout(
-                    sub_index: int,
-                    sample_prompt=row,
-                    cursor_index=idx,
-                    row_index=row_index,
-                    epoch=epoch,
-                    end_of_epoch=end_of_epoch,
-                ):
-                    context = {
-                        "cursor_index": cursor_index,
-                        "row_index": row_index,
-                        "epoch": epoch,
-                        "rollout_idx": sub_index,
-                        "sample_index": sub_index,
-                        "end_of_epoch": end_of_epoch,
-                        "evaluation": False,
-                    }
+                def run_one_rollout(sub_index: int, sample_prompt=row, row_context=context):
+                    context = dict(row_context, rollout_idx=sub_index, sample_index=sub_index)
                     return call_rollout_fn(rollout_fn, sample_prompt, context, rollout_context_param_names)
 
                 yield RolloutRow(
                     row_id=idx,
                     run_factory=run_one_rollout,
-                    row_meta={"row_id": source_row_id},
-                    on_resolved=lambda _reason, idx=idx: row_loader.mark_resolved(idx),
+                    row_meta={"row_id": row.get("id")},
+                    on_committed=lambda _reason, idx=idx: row_loader.mark_resolved(idx),
                 )
 
         def train_group(groups: list[TrainingGroup], owner: asyncio.Task) -> SubmittedGroup:
@@ -547,9 +536,7 @@ async def main(
                 group_ready_times=[group.ready_at for group in groups],
             )
 
-        def optimizer_step(step: int) -> dict[str, Any]:
-            """Apply exactly one optimizer mutation for one rollout batch."""
-
+        def optimizer_step(step: int) -> tuple[Any, float]:
             step_lr = compute_lr(
                 lr_scheduler,
                 step=step,
@@ -558,17 +545,14 @@ async def main(
             )
             with elapsed_timer("optim_step"):
                 result = _run_optimizer_step(policy, cfg, learning_rate=step_lr)
-            return {
-                "result": result,
-                "learning_rate": step_lr,
-            }
+            return result, step_lr
 
         def sync_weights(step: int) -> tuple[float, dict[str, float]]:
             with wall_timer() as span:
                 result = publish_weights(f"step-{step}")
             return span.elapsed, weight_sync_metrics(result)
 
-        async def run_training() -> tuple[int, dict[str, Any]]:
+        async def run_training() -> int:
             def _step_metrics(metrics: dict[str, Any], step: int) -> None:
                 log_metrics(metrics, step=step)
                 # Flush the client phase trace at each optimizer-step boundary
@@ -593,7 +577,6 @@ async def main(
                 max_incomplete_group_retries=cfg.max_incomplete_group_retries,
                 dynamic_filter_fn=dynamic_filter_fn,
                 global_step=step_offset,
-                resolved_rows_offset=prior_rows_consumed,
                 resolved_rows_fn=lambda: row_loader.data_consumed,
             )
             async with coordinator:
@@ -617,15 +600,18 @@ async def main(
                                 batch.start_training(at=submissions[-1].submitted_at)
                             coordinator.raise_if_failed(batch)
                             results = await drain_groups(submissions)
-                        add_batch_diagnostics(submissions, results, policy_loss, objective)
-
+                        await coordinator.run_blocking(
+                            "diagnostics", add_batch_diagnostics, submissions, results, policy_loss, objective
+                        )
                         coordinator.raise_if_failed(batch)
-                        optimizer = await coordinator.run_blocking(
+                        optim_result, learning_rate = await coordinator.run_blocking(
                             "optimizer",
                             optimizer_step,
                             batch.batch_id,
                             optimizer_batch=batch,
                         )
+
+                        ckpt.last_optimizer_result = optim_result
 
                         evaluation_step = evaluations.active_step
                         if evaluation_step is not None:
@@ -659,14 +645,14 @@ async def main(
                             trained_against_version=(published.trained_against_version),
                             prompt_groups=[group for submission in submissions for group in submission.batch.groups],
                             fwd_bwd_results=results,
-                            optim_result=optimizer["result"],
+                            optim_result=optim_result,
                             timing_metrics={
                                 **flush_timing(),
                                 **streaming_metrics(submissions),
                             },
                             step_time=published.step_time,
                             weight_update_time=sync_wall_time,
-                            learning_rate=optimizer["learning_rate"],
+                            learning_rate=learning_rate,
                             extra_metrics={
                                 **sync_metrics,
                                 **sampler_metrics(sampler.drain_metrics()),
@@ -674,17 +660,18 @@ async def main(
                         )
                         evaluations.start(batch.batch_id)
 
-                        rollouts_completed = batch.batch_id - step_offset
                         interval = cfg.dcp_save_interval
-                        if interval > 0 and rollouts_completed > 0 and rollouts_completed % interval == 0:
+                        if interval > 0 and (batch.batch_id - step_offset) % interval == 0:
                             try:
-                                with wall_timer() as span:
+                                name = f"step-{batch.batch_id}"
+                                with wall_timer("checkpoint_save", category="checkpoint", attributes={"name": name}) as span:
                                     await coordinator.run_blocking(
                                         "checkpoint",
-                                        _save_checkpoint,
-                                        ckpt,
-                                        name=f"step-{batch.batch_id}",
-                                        data_consumed=published.resolved_rows,
+                                        ckpt.save,
+                                        name,
+                                        resumable=True,
+                                        promotable=False,
+                                        cursor_state=row_loader.snapshot(),
                                     )
                                 log_metrics(
                                     {
@@ -708,25 +695,43 @@ async def main(
                     finally:
                         await telemetry.aclose()
 
-                return coordinator.global_step, telemetry.final_stats()
+                return coordinator.global_step
 
-        global_step, final_stats = await run_training()
+        global_step = await run_training()
         # Save resume progress even if all remaining rows were dropped.
         # Promotion still requires at least one optimizer step.
-        resume_row_cursor = int(final_stats["resolved_rows"])
+        final_cursor = row_loader.snapshot()
         has_trained_steps = global_step > step_offset
-        has_advanced_dataset = resume_row_cursor > prior_rows_consumed
+        has_advanced_dataset = final_cursor != initial_cursor
         if cfg.save_final_checkpoint and (has_trained_steps or has_advanced_dataset):
             cp_name = f"step-{global_step}"
-            await run_in_thread(
-                ckpt.save,
-                cp_name,
-                resumable=True,
-                promotable=has_trained_steps,
-                data_consumed=resume_row_cursor,
-            )
+            recovery_error: CheckpointCommitError | None = None
+            try:
+                await run_in_thread(
+                    ckpt.save,
+                    cp_name,
+                    resumable=True,
+                    promotable=has_trained_steps,
+                    cursor_state=final_cursor,
+                )
+            except CheckpointCommitError as error:
+                if not has_trained_steps:
+                    raise
+                # The trained weights are intact; only resumability is missing.
+                logger.error("Final recovery state was not committed; exporting %s anyway: %s", cp_name, error)
+                recovery_error = error
+                await run_in_thread(ckpt.save, cp_name, resumable=False, promotable=True)
             if cfg.output_model_id and has_trained_steps:
-                await run_in_thread(ckpt.promote_latest, cfg.output_model_id, cfg.base_model)
+                await run_in_thread(
+                    ckpt.promote_latest, cfg.output_model_id, cfg.base_model, checkpoint_name=cp_name
+                )
+            if recovery_error is not None:
+                raise CheckpointCommitError(
+                    f"Final checkpoint {cp_name!r} was exported"
+                    + (f" and promoted to {cfg.output_model_id!r}" if cfg.output_model_id else "")
+                    + ", but its recovery state was not committed. Auto-resume can only use "
+                    "a previously committed recovery point."
+                ) from recovery_error
 
         logger.info(
             "Async RL training complete: %d steps (%d new in this run)",
