@@ -62,10 +62,12 @@ standard DPO/RL recipes without optional example-only packages such as
 `eval-protocol`. Install the `dev` extra only when running tests or
 eval-protocol examples.
 
-For TITO rollouts and artifact writing, also verify the native SDK extension:
+For Harbor bundle packaging, verify that this SDK provides a compatible native
+extension and regular runtime files. The packaging check rejects symlinked
+installs such as `uv --link-mode symlink`.
 
 ```bash
-python -c "from fireworks.training.sdk.tito import _native; print('TITO native extension OK')"
+python -c "from fireworks.training.sdk import TITOSidecar; TITOSidecar.runtime_files(); print('TITO native extension OK')"
 ```
 
 The prebuilt native wheel supports Linux x86-64 with glibc 2.34+ and
@@ -78,7 +80,7 @@ in the same Python environment as the Cookbook:
 ```bash
 bash scripts/build_tito_extension.sh
 python -m pip install -e '.[training-sdk]'  # Or: uv pip install -e '.[training-sdk]'
-python -c "from fireworks.training.sdk.tito import _native; print('TITO native extension OK')"
+python -c "from fireworks.training.sdk import TITOSidecar; TITOSidecar.runtime_files(); print('TITO native extension OK')"
 ```
 
 ## Dev dependencies (tests, coverage)

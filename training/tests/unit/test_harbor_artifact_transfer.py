@@ -45,6 +45,7 @@ def _stub_daytona_errors(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _artifact_files():
     artifact = TITOTrajectoryArtifact(
+        lineage_mode="tree",
         trajectory_id="current-attempt",
         serving_affinity_key_hash="affinity",
         metadata={"text": "雪" * 16384},

@@ -14,7 +14,7 @@ import tempfile
 import zipfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Awaitable, Mapping, Sequence
 
 if TYPE_CHECKING:
     from training.utils.rl.rollout.setup import RolloutSetup
@@ -92,15 +92,12 @@ class TITOSidecarSettings:
     max_masked_tokens: int = 1024
     on_other_mismatch: str = "new_segment"
     keepalive_seconds: float = 5.0
-    lineage_mode: Literal["linear", "tree"] = "linear"
 
     def __post_init__(self) -> None:
         if not self.renderer_name:
             raise ValueError("TITO renderer_name is required")
         if self.prompt_mode not in {"full_history", "incremental"}:
             raise ValueError("invalid TITO prompt mode")
-        if self.lineage_mode not in {"linear", "tree"}:
-            raise ValueError("invalid TITO lineage mode")
         if self.max_masked_tokens < 0:
             raise ValueError("TITO max_masked_tokens must be non-negative")
         if self.on_other_mismatch not in {"new_segment", "reject"}:
@@ -139,7 +136,6 @@ class TITOSidecarLaunchSpec:
     debug_redact_text: bool
     r3_store_id: str | None = None
     backend_managed_concurrency: bool = False
-    lineage_mode: Literal["linear", "tree"] = "linear"
 
 
 def _source_roots() -> tuple[Path, Path]:
@@ -443,7 +439,6 @@ def build_launch_spec(
         model=getattr(setup.sampler, "model", setup.model),
         renderer_name=settings.renderer_name,
         prompt_mode=settings.prompt_mode,
-        lineage_mode=settings.lineage_mode,
         max_context_tokens=max_context_tokens,
         max_output_tokens=max_output_tokens,
         sampling_defaults=sampling_defaults,
@@ -905,7 +900,27 @@ def _register_bundled_tito_plugins(
         register()
 
 
+def _load_launch_spec(spec_path: Path) -> dict[str, Any]:
+    """Read a launch spec and reject unsupported versions or lineage settings."""
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    if spec.get("schema_version") != 3:
+        raise ValueError("unsupported sidecar launch spec")
+    # Current specs omit the setting. Older Cookbook versions wrote "linear" or "tree".
+    lineage_mode = spec.get("lineage_mode", "tree")
+    if lineage_mode == "linear":
+        raise ValueError(
+            "TITO linear lineage has been retired. Remove lineage_mode from the "
+            "sidecar launch spec to use tree lineage."
+        )
+    if lineage_mode != "tree":
+        raise ValueError(f"unsupported TITO lineage mode in sidecar launch spec: {lineage_mode!r}")
+    return spec
+
+
 async def serve(spec_path: Path) -> None:
+    # Validate the spec before importing the SDK or reading the bundle.
+    spec = _load_launch_spec(spec_path)
+
     from fireworks.training.sdk import (
         DeploymentSampler,
         TITOLocalDebugConfig,
@@ -919,9 +934,6 @@ async def serve(spec_path: Path) -> None:
         load_sidecar_tokenizer,
     )
 
-    spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    if spec.get("schema_version") != 3:
-        raise ValueError("unsupported sidecar launch spec")
     bundle_manifest = json.loads(
         (Path(SIDECAR_BUNDLE_ROOT) / "manifest.json").read_text(encoding="utf-8")
     )
@@ -977,7 +989,7 @@ async def serve(spec_path: Path) -> None:
         default_drift_policy=TrajectoryDriftPolicy(
             max_masked_tokens=int(spec.get("max_masked_tokens", 1024)),
             on_other_mismatch=str(spec.get("on_other_mismatch", "new_segment")),  # type: ignore[arg-type]
-            lineage_mode=spec.get("lineage_mode", "linear"),
+            lineage_mode="tree",  # Select tree on the minimum supported SDK as well.
         ),
         prompt_mode=spec.get("prompt_mode", "full_history"),
         on_chat_outcome=_record_context_outcome,

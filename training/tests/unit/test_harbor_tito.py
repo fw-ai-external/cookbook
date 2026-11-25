@@ -92,6 +92,7 @@ def _harbor(tmp_path: Path | None = None, **overrides: Any) -> tito_rollout.Harb
 def _artifact(trajectory_id: str = "trajectory-1") -> TITOTrajectoryArtifact:
     now = time.time()
     return TITOTrajectoryArtifact(
+        lineage_mode="tree",
         trajectory_id=trajectory_id,
         serving_affinity_key_hash="hash",
         metadata={},
@@ -114,6 +115,7 @@ def _terminal_artifact(
 ) -> TITOTrajectoryArtifact:
     artifact = _artifact(trajectory_id)
     return TITOTrajectoryArtifact(
+        lineage_mode="tree",
         trajectory_id=artifact.trajectory_id,
         serving_affinity_key_hash=artifact.serving_affinity_key_hash,
         metadata=artifact.metadata,
@@ -213,33 +215,55 @@ def test_sidecar_bundle_source_scan_rejects_symlinks(tmp_path: Path) -> None:
         list(sidecar_runtime._iter_source_files(source))
 
 
-def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
-    class Backend:
-        @staticmethod
-        def to_str() -> str:
-            return '{"model":{"type":"WordLevel","vocab":{"x":0}}}'
+class _BundleTokenizerBackend:
+    @staticmethod
+    def to_str() -> str:
+        return '{"model":{"type":"WordLevel","vocab":{"x":0}}}'
 
-    class Tokenizer:
-        backend_tokenizer = Backend()
-        chat_template = "{{ messages }}"
-        special_tokens_map = {"eos_token": "</s>"}
 
-        @staticmethod
-        def save_pretrained(path: Path) -> None:
-            path.mkdir(parents=True)
-            (path / "tokenizer.json").write_text(Backend.to_str())
-            (path / "tokenizer_config.json").write_text(
-                json.dumps(
-                    {
-                        "eos_token": "</s>",
-                        "chat_template": Tokenizer.chat_template,
-                    }
-                )
+class _BundleTokenizer:
+    """A local tokenizer stand-in, so bundle tests need no downloads."""
+
+    backend_tokenizer = _BundleTokenizerBackend()
+    chat_template = "{{ messages }}"
+    special_tokens_map = {"eos_token": "</s>"}
+
+    @staticmethod
+    def save_pretrained(path: Path) -> None:
+        path.mkdir(parents=True)
+        (path / "tokenizer.json").write_text(_BundleTokenizerBackend.to_str())
+        (path / "tokenizer_config.json").write_text(
+            json.dumps(
+                {
+                    "eos_token": "</s>",
+                    "chat_template": _BundleTokenizer.chat_template,
+                }
             )
-            (path / "chat_template.jinja").write_text(Tokenizer.chat_template)
+        )
+        (path / "chat_template.jinja").write_text(_BundleTokenizer.chat_template)
 
+
+def _bundle_setup(tmp_path: Path) -> SimpleNamespace:
     setup = _setup(tmp_path)
-    setup.tokenizer = Tokenizer()
+    setup.tokenizer = _BundleTokenizer()
+    return setup
+
+
+def _extract_bundle(bundle: sidecar_runtime.TITOSidecarBundle, destination: Path) -> Path:
+    with zipfile.ZipFile(bundle.path) as archive:
+        archive.extractall(destination)
+    return destination
+
+
+def _bundle_env(extracted: Path) -> dict[str, str]:
+    return {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "PYTHONPATH": f"{extracted / 'python-sdk'}:{extracted / 'cookbook'}",
+    }
+
+
+def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
+    setup = _bundle_setup(tmp_path)
     first = sidecar_runtime.build_sidecar_bundle(setup, tmp_path / "bundles")
     second = sidecar_runtime.build_sidecar_bundle(setup, tmp_path / "bundles")
     assert first == second
@@ -286,11 +310,150 @@ def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
         ],
         check=True,
         cwd=extracted,
-        env={
-            **os.environ,
-            "PYTHONPATH": f"{extracted / 'python-sdk'}:{extracted / 'cookbook'}",
-        },
+        env=_bundle_env(extracted),
     )
+
+
+# Runs the bundled entry point in a subprocess. Only the certified renderer and
+# tokenizer are replaced, since they need private files. The real SDK sampler,
+# drift policy, loopback sidecar and artifact writer run. The sampler is never
+# called because the trajectory has no chat turns.
+_BUNDLED_SERVE_DRIVER = """
+import json
+import sys
+from pathlib import Path
+
+from training.examples.harbor_rl.tito import sidecar
+from training.renderer import tito as renderer_runtime
+
+
+class UnusedRenderer:
+    # Satisfies the SDK renderer protocol. A trajectory without turns renders nothing.
+    def __init__(self, renderer_id):
+        self.renderer_id = renderer_id
+
+    def _unused(self, *_args, **_kwargs):
+        raise AssertionError("a trajectory without turns must not render")
+
+    render_conversation_tokens = parse_assistant = _unused
+    render_contract_id = stop_sequences = _unused
+
+
+bundle_root, run_root, spec_path = map(Path, sys.argv[1:4])
+for name, relative in {
+    "SIDECAR_PID_PATH": "sidecar.pid",
+    "SIDECAR_ENDPOINT_PATH": "endpoint.json",
+    "SIDECAR_TERMINAL_PATH": "terminal.json",
+    "SIDECAR_CONTEXT_OVERFLOW_PATH": "context-budget-exhausted.json",
+    "SIDECAR_ARTIFACT_PATH": "logs/trajectory.tito",
+    "SIDECAR_ARTIFACT_MANIFEST_PATH": "logs/trajectory.json",
+    "SIDECAR_DEBUG_ROOT": "logs/debug",
+    "SIDECAR_FAILURE_ROOT": "logs/failures",
+    "SIDECAR_COMPLETE_PATH": "logs/COMPLETE",
+}.items():
+    setattr(sidecar, name, str(run_root / relative))
+sidecar.SIDECAR_BUNDLE_ROOT = str(bundle_root)
+(run_root / "logs").mkdir(parents=True)
+(run_root / "terminal.json").write_text(json.dumps({"status": "completed"}))
+renderer_runtime.load_sidecar_tokenizer = lambda path, **_kwargs: Path(path)
+renderer_runtime.build_sidecar_tito_renderer = lambda _tokenizer, name: UnusedRenderer(name)
+sys.argv = ["sidecar", "serve", "--spec", str(spec_path)]
+sidecar.main()
+"""
+
+
+def _cpu_launch_spec(tmp_path: Path, bundle: sidecar_runtime.TITOSidecarBundle) -> dict[str, Any]:
+    setup = _setup(tmp_path)
+    setup.sample_kwargs["include_routing_matrix"] = False
+    spec = sidecar_runtime.build_launch_spec(
+        setup,
+        bundle,
+        _tito(),
+        call_classifier="tools_present",
+        metadata={"task": "cpu"},
+    )
+    # Reserved port: building the sampler must not contact the deployment.
+    return {
+        **json.loads(sidecar_runtime.launch_spec_json(spec)),
+        "inference_base_url": "http://127.0.0.1:9",
+    }
+
+
+@pytest.mark.parametrize("explicit_tree", [False, True])
+def test_extracted_bundle_entrypoint_serves_a_tree_trajectory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit_tree: bool
+) -> None:
+    monkeypatch.setattr(sidecar_runtime, "_tito_renderer_extensions", lambda: ())
+    bundle = sidecar_runtime.build_sidecar_bundle(_bundle_setup(tmp_path), tmp_path / "bundles")
+    extracted = _extract_bundle(bundle, tmp_path / "extracted")
+    run_root = tmp_path / "run"
+    spec_path = tmp_path / "spec.json"
+    spec = _cpu_launch_spec(tmp_path, bundle)
+    if explicit_tree:
+        spec["lineage_mode"] = "tree"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+
+    subprocess.run(
+        [sys.executable, "-c", _BUNDLED_SERVE_DRIVER, str(extracted), str(run_root), str(spec_path)],
+        check=True,
+        cwd=extracted,
+        env=_bundle_env(extracted),
+        timeout=120,
+    )
+
+    endpoint = json.loads((run_root / "endpoint.json").read_text(encoding="utf-8"))
+    encoded = (run_root / "logs" / "trajectory.tito").read_bytes()
+    manifest = json.loads((run_root / "logs" / "trajectory.json").read_text(encoding="utf-8"))
+    artifact = TITOTrajectoryArtifact.unpack(encoded)
+    assert (run_root / "logs" / "COMPLETE").read_text() == "complete\n"
+    assert manifest["sha256"] == hashlib.sha256(encoded).hexdigest()
+    assert manifest["bundle_digest"] == bundle.digest
+    assert artifact.trajectory_id == endpoint["trajectory_id"] == manifest["trajectory_id"]
+    assert artifact.status == "completed"
+    assert artifact.lineage_mode == "tree"
+    assert dict(artifact.metadata)["task"] == "cpu"
+
+
+def test_extracted_bundle_entrypoint_rejects_a_legacy_lineage_spec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sidecar_runtime, "_tito_renderer_extensions", lambda: ())
+    bundle = sidecar_runtime.build_sidecar_bundle(_bundle_setup(tmp_path), tmp_path / "bundles")
+    extracted = _extract_bundle(bundle, tmp_path / "extracted")
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(
+        json.dumps({**_cpu_launch_spec(tmp_path, bundle), "lineage_mode": "linear"}),
+        encoding="utf-8",
+    )
+
+    # The default bundle root does not exist on this host, so any work past
+    # spec validation would fail with a different error.
+    result = subprocess.run(
+        [sys.executable, "-m", "training.examples.harbor_rl.tito.sidecar", "serve", "--spec", str(spec_path)],
+        cwd=extracted,
+        env=_bundle_env(extracted),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode != 0
+    assert "ValueError: TITO linear lineage has been retired" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("spec", "error"),
+    [
+        ({"schema_version": 3, "lineage_mode": "graph"}, "unsupported TITO lineage mode"),
+        ({"schema_version": 3, "lineage_mode": None}, "unsupported TITO lineage mode"),
+        ({"schema_version": 2}, "unsupported sidecar launch spec"),
+    ],
+)
+def test_launch_spec_rejects_unsupported_values(tmp_path: Path, spec: dict, error: str) -> None:
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    with pytest.raises(ValueError, match=error):
+        sidecar_runtime._load_launch_spec(spec_path)
 
 
 def test_deep_swe_preparation_writes_reproducible_manifest(tmp_path) -> None:
@@ -342,8 +505,7 @@ def test_deep_swe_preparation_writes_reproducible_manifest(tmp_path) -> None:
     assert set(persisted["prepared_sha256"]) == {"task-a", "task-b"}
 
 
-@pytest.mark.parametrize("lineage_override", [None, "tree"])
-def test_training_entry_has_no_central_gateway_configuration(monkeypatch, lineage_override) -> None:
+def test_training_entry_has_no_central_gateway_configuration(monkeypatch) -> None:
     monkeypatch.setattr(
         sys,
         "argv",
@@ -357,7 +519,6 @@ def test_training_entry_has_no_central_gateway_configuration(monkeypatch, lineag
             "accounts/example/trainingShapes/test",
             "--renderer-name",
             "glm_moe_dsa_preserve_thinking",
-            *(["--tito-lineage-mode", lineage_override] if lineage_override else []),
             "--tito-prompt-mode",
             "incremental",
             "--deployment-id",
@@ -387,7 +548,6 @@ def test_training_entry_has_no_central_gateway_configuration(monkeypatch, lineag
     harbor = factory.keywords["harbor"]
     assert factory.keywords["version"] == DEFAULT_OPENCODE_VERSION
     assert harbor.tito.prompt_mode == "incremental"
-    assert harbor.tito.lineage_mode == (lineage_override or "linear")
     assert harbor.environment == "e2b"
     assert harbor.trials_dir is None
     assert harbor.max_concurrent_trials == 32
@@ -633,7 +793,7 @@ def test_launch_spec_carries_limits_and_debug_without_runtime_aliases(tmp_path) 
     assert "gateway" not in json.dumps(value).lower()
 
 
-def test_launch_spec_defaults_to_full_history_and_linear_lineage(tmp_path) -> None:
+def test_launch_spec_defaults_to_full_history_without_a_lineage_setting(tmp_path) -> None:
     setup = _setup(tmp_path)
 
     spec = sidecar_runtime.build_launch_spec(
@@ -645,7 +805,7 @@ def test_launch_spec_defaults_to_full_history_and_linear_lineage(tmp_path) -> No
     )
 
     assert spec.prompt_mode == "full_history"
-    assert json.loads(sidecar_runtime.launch_spec_json(spec))["lineage_mode"] == "linear"
+    assert "lineage_mode" not in json.loads(sidecar_runtime.launch_spec_json(spec))
 
 
 def test_chat_outcome_records_and_clears_context_overflow(monkeypatch, tmp_path) -> None:
@@ -870,8 +1030,8 @@ def test_moe_sampling_only_sidecar_starts_and_closes_on_trajectory_failure(
         @classmethod
         def from_deployment_sampler(cls, *_args, **kwargs):
             assert kwargs["on_chat_outcome"] is sidecar_runtime._record_context_outcome
-            assert kwargs["default_drift_policy"].lineage_mode == "linear"
             assert kwargs["prompt_mode"] == "full_history"
+            sidecar_policies.append(kwargs["default_drift_policy"])
             instance = cls()
             FakeSidecar.instance = instance
             return instance
@@ -886,6 +1046,19 @@ def test_moe_sampling_only_sidecar_starts_and_closes_on_trajectory_failure(
             self.closed = True
 
     import fireworks.training.sdk as training_sdk
+
+    original_policy = training_sdk.TrajectoryDriftPolicy
+    policy_requests: list[dict[str, Any]] = []
+    built_policies: list[Any] = []
+    sidecar_policies: list[Any] = []
+
+    def record_policy(**kwargs: Any) -> Any:
+        policy_requests.append(kwargs)
+        policy = original_policy(**kwargs)
+        built_policies.append(policy)
+        return policy
+
+    monkeypatch.setattr(training_sdk, "TrajectoryDriftPolicy", record_policy)
 
     monkeypatch.setenv("FIREWORKS_API_KEY", "deployment-key")
     monkeypatch.setattr(recipe_common, "load_tokenizer", lambda *_args, **_kwargs: object())
@@ -923,6 +1096,11 @@ def test_moe_sampling_only_sidecar_starts_and_closes_on_trajectory_failure(
     assert FakeSidecar.instance.started
     assert FakeSidecar.instance.closed
     assert FakeSampler.instance.closed
+    # Checked after serve() so a missing or failed policy check cannot be
+    # hidden by the expected RuntimeError.
+    assert [request.get("lineage_mode") for request in policy_requests] == ["tree"]
+    assert len(built_policies) == len(sidecar_policies) == 1
+    assert sidecar_policies[0] is built_policies[0]
 
 
 def test_agents_write_only_the_loopback_trajectory_endpoint(tmp_path) -> None:

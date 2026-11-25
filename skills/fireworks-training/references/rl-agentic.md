@@ -106,12 +106,15 @@ network's bridge gateway IP, obtained from `docker network inspect`; the SDK
 advertises the same address in the trajectory endpoint. For example:
 
 ```python
+from fireworks.training.sdk import TITOSidecar, TrajectoryDriftPolicy
+
 sidecar = TITOSidecar.from_deployment_sampler(
     setup.sampler,
     renderer=renderer,
     max_context_tokens=131072,
     max_output_tokens=4096,
     bind_address=bridge_gateway_ip,
+    default_drift_policy=TrajectoryDriftPolicy(lineage_mode="tree"),
 )
 await sidecar.start()
 endpoint = sidecar.create_trajectory()
@@ -219,15 +222,10 @@ tokenization and caching, but it is an alternative centralized architecture,
 not a mode of the per-environment sidecar. It does not remove the need to
 validate the final trainer payload.
 
-## Opt-in tree lineage
+## Tree lineage
 
-Use tree lineage for new runs. Enable it with
-`--tito-lineage-mode tree` in Harbor or
-`TrajectoryDriftPolicy(lineage_mode="tree")` in the SDK. Linear is the
-compatibility default during migration and is planned for deprecation and
-retirement. New lineage features and optimizations target tree only.
-Linear receives compatibility fixes until retirement. The v1 reader remains
-available for artifacts that meet the current shared replay contract.
+TITO uses tree lineage for all rollouts. Remove `--tito-lineage-mode` from
+existing Harbor commands.
 
 Tree lineage can resume each branch from its previous checkpoint. Prompt
 rewrites that change sampled tokens can create a new segment.
@@ -242,18 +240,16 @@ starts a fresh trajectory and affinity key.
 
 Segment boundaries define sequence-level weighting. Merging a continued
 branch can change GSPO, sequence-level importance weighting, and
-sequence-normalized metrics. During migration, keep linear for runs that
-need to reproduce legacy sequence grouping and weights. Validate that
-weighting before moving those runs to tree.
+sequence-normalized metrics. Validate those weights when resuming a run that
+previously used linear lineage.
 
-Both lineages require a Training SDK with the native TITO extension. Follow
+TITO requires a Training SDK with the native TITO extension. Follow
 the [SDK setup guide](sdk-setup.md) on the training host and in the sandbox.
 
-Both lineages support the same prompt modes. `full_history` is the default and
-renders the complete request before checking token alignment. `incremental`
+`full_history` is the default prompt mode and renders the complete request before checking token alignment. `incremental`
 is an opt-in renderer mode that can append a suffix to the checkpoint when
 supported. An aligned turn can have an `append` disposition in either mode.
-Harbor forwards `--tito-lineage-mode` and `--tito-prompt-mode` to the SDK.
+Set the renderer mode with `--tito-prompt-mode`.
 
 The supported Linux wheel already contains the Rust extension. Installing
 it and copying it into the sandbox require no Rust toolchain. For an
@@ -261,9 +257,9 @@ editable SDK checkout, build the extension before creating the Harbor
 bundle. The controller and sandbox must both be able to load the same
 binary, since the bundle copies the installed SDK files.
 
-Tree artifacts use schema v2 and linear artifacts use v1. Both versions
-follow the shared replay contract. Recapture older trajectories with inline
-replay data using a sampler bound to the trainer's shared store.
+Tree artifacts use schema v2. Use the original SDK release to read a saved
+linear v1 artifact. Recapture the rollout with a sampler bound to the trainer's
+shared store to produce a current training artifact.
 
 Do not call every non-append history "compaction." Dynamic system fields,
 subagent roots, retries, tool rewrites, renderer changes, and genuine context
