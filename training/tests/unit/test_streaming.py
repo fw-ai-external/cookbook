@@ -19,6 +19,7 @@ import json
 import os
 
 import pytest
+import torch
 import training.utils.streaming as streaming
 from training.utils.errors import DatasetError
 from training.utils.streaming import (
@@ -982,3 +983,43 @@ def test_dataset_multi_shard_pickles_for_spawn_workers(tmp_path):
     ds = JsonlRenderDataset(_write_shard_dataset(tmp_path), _identity_render)
     clone = pickle.loads(pickle.dumps(ds))
     assert [clone[i]["id"] for i in range(len(clone))] == [0, 1, 2, 3, 4]
+
+
+def test_separate_worker_seed_preserves_shuffle_on_persistent_worker_resume() -> None:
+    rows = list(range(10))
+    shuffle = torch.Generator().manual_seed(7)
+    original = make_render_dataloader(rows, batch_size=2, num_workers=2, generator=shuffle)
+    first_epoch = list(original)
+    shuffle.manual_seed(8)
+    second_epoch = list(original)
+    del original
+
+    shuffle.manual_seed(7)
+    worker_generator = torch.Generator().manual_seed(7)
+    candidate = make_render_dataloader(
+        rows, batch_size=2, num_workers=2, generator=shuffle, worker_generator=worker_generator
+    )
+    torch.empty((), dtype=torch.int64).random_(generator=shuffle)
+    assert list(candidate) == first_epoch
+    del candidate
+
+    shuffle.manual_seed(8)
+    restarted = make_render_dataloader(
+        rows, batch_size=2, num_workers=2, generator=shuffle, worker_generator=torch.Generator().manual_seed(7)
+    )
+    assert list(restarted) == second_epoch
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_length_grouping_keeps_the_explicit_worker_generator(workers: int) -> None:
+    rows = list(range(8))
+    order = torch.Generator().manual_seed(7)
+    worker = torch.Generator().manual_seed(42)
+    loader = make_render_dataloader(
+        rows, batch_size=2, num_workers=workers, generator=order, worker_generator=worker,
+        group_by_length=True, sizes=rows,
+    )
+    assert loader.generator is worker
+    assert list(loader.batch_sampler) == list(
+        LengthGroupedBatchSampler(rows, batch_size=2, generator=torch.Generator().manual_seed(7))
+    )

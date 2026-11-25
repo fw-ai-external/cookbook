@@ -6,7 +6,8 @@ import copy
 import json
 import logging
 import math
-from typing import Any, Dict, Iterable, Iterator, List
+from itertools import islice
+from typing import Any, Dict, Iterator, List
 
 import requests
 import torch
@@ -54,35 +55,26 @@ class RLPromptDataset:
         return math.ceil(len(self.rows) / self.prompts_per_step) if self.rows else 0
 
 
+def iter_jsonl_records(path_or_url: str, max_rows: int | None = None) -> Iterator[str]:
+    """Yield non-empty JSONL records in source and shard order."""
+    def lines() -> Iterator[str]:
+        if path_or_url.startswith(("http://", "https://")):
+            resp = request_with_retries(requests.get, path_or_url, timeout=30)
+            resp.raise_for_status()
+            yield from resp.text.strip().split("\n")
+        else:
+            for shard in resolve_jsonl_shards(path_or_url):
+                with open(shard) as f:
+                    yield from f
+
+    records = (line.strip() for line in lines())
+    records = (record for record in records if record)
+    yield from records if max_rows is None else islice(records, max(1, max_rows))
+
+
 def load_jsonl_dataset(path_or_url: str, max_rows: int | None = None) -> List[Dict[str, Any]]:
-    """Load a JSONL dataset from a local path, directory, or URL.
-
-    A local directory is read as a multi-shard dataset (see
-    :func:`training.utils.streaming.resolve_jsonl_shards`); shards are
-    loaded in deterministic sorted order, never concatenated.
-    """
-    rows: list[dict] = []
-
-    def append_rows(lines: Iterable[str]) -> None:
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            rows.append(json.loads(line))
-            if max_rows is not None and len(rows) >= max_rows:
-                break
-
-    if path_or_url.startswith("http://") or path_or_url.startswith("https://"):
-        resp = request_with_retries(requests.get, path_or_url, timeout=30)
-        resp.raise_for_status()
-        append_rows(resp.text.strip().split("\n"))
-    else:
-        for shard in resolve_jsonl_shards(path_or_url):
-            with open(shard) as f:
-                append_rows(f)
-            if max_rows is not None and len(rows) >= max_rows:
-                break
-
+    """Load a JSONL dataset from a local path, sorted shards, or a URL."""
+    rows = [json.loads(record) for record in iter_jsonl_records(path_or_url, max_rows)]
     logger.info("Loaded %d examples from dataset", len(rows))
     return rows
 

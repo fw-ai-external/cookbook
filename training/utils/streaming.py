@@ -779,8 +779,15 @@ class LengthGroupedBatchSampler(torch_data.Sampler):
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class RenderDrop:
+    """Reason a render worker left out one source row."""
+
+    reason: str
+
+
 def _drop_none_collate(batch: List[Any]) -> List[Any]:
-    return [d for d in batch if d is not None]
+    return [item for item in batch if item is not None and not isinstance(item, RenderDrop)]
 
 
 def dataset_error_for_rendered_row(row: dict, exc: BaseException) -> DatasetError:
@@ -832,6 +839,8 @@ def make_render_dataloader(
     group_by_length: bool = False,
     length_group_factor: int = 50,
     sizes: List[int] | None = None,
+    preserve_drops: bool = False,
+    worker_generator: torch.Generator | None = None,
 ) -> torch_data.DataLoader:
     """Build a DataLoader for ``dataset`` with our spawn / collate defaults.
 
@@ -841,8 +850,8 @@ def make_render_dataloader(
     * ``persistent_workers=True`` keeps the per-worker tokenizer alive
       across epochs so we pay the spawn-and-init cost once.
     * ``collate_fn`` returns a python list of rendered items, dropping
-      any ``None`` entries. Tinker's ``forward_backward`` accepts
-      variable-size batches so dropping is safe.
+      ``None`` entries by default. Set ``preserve_drops`` to keep raw-row
+      positions through collation.
 
     When ``group_by_length`` is set, batches are composed from
     similarly-sized items via :class:`LengthGroupedBatchSampler` (needs
@@ -869,19 +878,28 @@ def make_render_dataloader(
             group_factor=length_group_factor,
         )
 
+    collate = list if preserve_drops else _drop_none_collate
+    sampler = None
+    if worker_generator is not None:
+        if shuffle and batch_sampler is None:
+            sampler = torch_data.RandomSampler(dataset, generator=generator)
+            shuffle = False
+        generator = worker_generator
     if num_workers <= 1:
         if batch_sampler is not None:
             return torch_data.DataLoader(
                 dataset,
                 batch_sampler=batch_sampler,
-                collate_fn=_drop_none_collate,
+                generator=worker_generator,
+                collate_fn=collate,
             )
         return torch_data.DataLoader(
             dataset,
             batch_size=batch_size,
             shuffle=shuffle,
+            sampler=sampler,
             generator=generator,
-            collate_fn=_drop_none_collate,
+            collate_fn=collate,
         )
 
     image_fetcher = get_image_fetcher()
@@ -894,14 +912,15 @@ def make_render_dataloader(
         multiprocessing_context="spawn",
         worker_init_fn=worker_init_fn,
         persistent_workers=True,
-        collate_fn=_drop_none_collate,
+        collate_fn=collate,
     )
     if batch_sampler is not None:
-        return torch_data.DataLoader(dataset, batch_sampler=batch_sampler, **spawn_kwargs)
+        return torch_data.DataLoader(dataset, batch_sampler=batch_sampler, generator=worker_generator, **spawn_kwargs)
     return torch_data.DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=shuffle,
+        sampler=sampler,
         generator=generator,
         **spawn_kwargs,
     )

@@ -25,7 +25,7 @@ import asyncio
 import json
 import logging
 import math
-import time
+import threading
 from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -35,6 +35,7 @@ import training.recipes.dpo_loop as module
 from fireworks.training import sdk
 from training.utils import AppendOnlyPickleLog, JsonlRenderDataset, RawRowCursor
 from training.utils import supervised as supervised_utils
+from training.utils.checkpoints import ResumeInfo
 from training.utils.data import iter_preference_examples, load_preference_dataset
 
 
@@ -306,16 +307,16 @@ class TestRenderPairWorker:
         assert captured["kwargs"]["max_seq_len"] == 4096
         assert captured["kwargs"]["renderer_name_is_resolved"] is True
 
-    def test_returns_none_when_schema_unrecognized(self, monkeypatch):
+    def test_reports_drop_when_schema_unrecognized(self, monkeypatch):
         _setup_pair_worker(monkeypatch)
-        assert module._render_pair_worker({"unknown": "schema"}) is None
+        assert module._render_pair_worker({"unknown": "schema"}) == module.RenderDrop("unrecognized_schema")
 
-    def test_returns_none_when_render_fails(self, monkeypatch):
+    def test_reports_drop_when_render_fails(self, monkeypatch):
         _setup_pair_worker(monkeypatch)
         monkeypatch.setattr(module, "render_preference_pair", lambda *a, **k: None)
-        assert module._render_pair_worker({"chosen": {"messages": []}, "rejected": {"messages": []}}) is None
+        assert module._render_pair_worker({"chosen": {"messages": []}, "rejected": {"messages": []}}) == module.RenderDrop("no_trainable_pair")
 
-    def test_returns_none_when_too_long(self, monkeypatch):
+    def test_reports_drop_when_too_long(self, monkeypatch):
         _setup_pair_worker(monkeypatch)
         long_pair = SimpleNamespace(
             chosen_tokens=[1] * 9,
@@ -325,7 +326,7 @@ class TestRenderPairWorker:
             rejected_datum={"kind": "rejected"},
         )
         monkeypatch.setattr(module, "render_preference_pair", lambda *a, **k: long_pair)
-        assert module._render_pair_worker({"chosen": {}, "rejected": {}}) is None
+        assert module._render_pair_worker({"chosen": {}, "rejected": {}}) == module.RenderDrop("too_long")
 
     def test_returns_dict_with_lengths_only(self, monkeypatch):
         """Stored dict carries lengths, not token lists -- saves O(N*L) RAM."""
@@ -611,6 +612,44 @@ def _stub_train_step_deps(monkeypatch, events: dict):
 
 
 class TestTrainLoop:
+    def test_reports_batch_and_drop_metrics(self, tmp_path, monkeypatch):
+        _stub_train_step_deps(monkeypatch, {})
+        stdout = []
+        metrics = []
+        monkeypatch.setattr(module, "log_metrics_json", lambda step, **values: stdout.append(values))
+        monkeypatch.setattr(module, "log_metrics", lambda values, **kwargs: metrics.append(values))
+        policy = _FakePolicy()
+
+        def optim_step(params, *, emit_grad_norm_metrics):
+            assert emit_grad_norm_metrics == "basic"
+            return SimpleNamespace(metrics={"grad_norm:last": 2.0, "grad_norm_post_clip:last": 2.0})
+
+        monkeypatch.setattr(policy, "optim_step", optim_step)
+        path = tmp_path / "pairs.jsonl"
+        path.write_text('{"i":0}\n{"i":1}\n{"i":2}\n')
+        ds = JsonlRenderDataset(
+            str(path), lambda row: module.RenderDrop("too_long") if row["i"] == 1 else _make_pair(row["i"])
+        )
+        cursor = _new_cursor(max_rows=3)
+        step = asyncio.run(
+            module._train_loop(
+                ds,
+                None,
+                _FakeReference(),
+                policy,
+                adam_params=_adam_params(),
+                cfg=module.Config(log_path=str(tmp_path), epochs=1, batch_size=2, render_workers=0),
+                step_offset=0,
+                cursor=cursor,
+            )
+        )
+        assert (step, cursor.value) == (1, 3)
+        assert stdout[0]["seq_len_mean"] == stdout[0]["seq_len_max"] == 2
+        assert stdout[0]["batch_pairs"] == 2
+        assert stdout[0]["grad_norm"] == 2.0
+        assert [name for name in metrics[0] if "grad_norm" in name] == ["train/grad_norm"]
+        assert metrics[-1]["data/dropped_rows/too_long"] == 1
+
     def test_auto_sizes_render_workers(self, tmp_path, monkeypatch):
         events: dict = {}
         _stub_train_step_deps(monkeypatch, events)
@@ -839,6 +878,12 @@ class TestTrainLoop:
         events: dict = {}
         _stub_train_step_deps(monkeypatch, events)
 
+        class BlockingPolicy(_FakePolicy):
+            def optim_step(self, adam_params, **kwargs):
+                with pytest.raises(RuntimeError, match="no running event loop"):
+                    asyncio.get_running_loop()
+                return super().optim_step(adam_params, **kwargs)
+
         ds = _make_pair_dataset(tmp_path, n=4)
         ref_cache_path = str(tmp_path / "ref_cache.pkl")
         ref_cache = AppendOnlyPickleLog(ref_cache_path)
@@ -856,7 +901,7 @@ class TestTrainLoop:
                     ds,
                     ref_cache,
                     _FakeReference(),
-                    _FakePolicy(),
+                    BlockingPolicy(),
                     adam_params=_adam_params(),
                     cfg=cfg,
                     step_offset=0,
@@ -902,20 +947,23 @@ class TestTrainLoop:
                 )
             )
 
-    def test_pipeline_overlap_ref_freed_before_training_done(self, tmp_path, monkeypatch):
-        """Producer must finish (and on_ref_done fire) while training is still
-        in progress -- the core benefit of the pipeline."""
-        timeline: list = []
+    def test_reference_forward_and_optimizer_batches_stream_in_order(self, tmp_path, monkeypatch):
+        timeline: list[str] = []
 
         monkeypatch.setattr(module, "flush_timing", lambda: {})
         monkeypatch.setattr(module, "log_metrics_json", lambda *a, **kw: None)
         monkeypatch.setattr(module, "log_metrics", lambda *a, **kw: None)
 
-        def slow_fwd_bwd(batch, policy, beta):
-            time.sleep(0.15)
+        class Reference(_FakeReference):
+            def forward(self, datums, loss_fn):
+                timeline.append("reference")
+                return super().forward(datums, loss_fn)
+
+        def fwd_bwd(batch, policy, beta):
+            timeline.append("train")
             return SimpleNamespace(metrics={"dpo_loss": 0.5, "margin": 0.1, "accuracy": 0.9})
 
-        monkeypatch.setattr(module, "_forward_backward_pairs", slow_fwd_bwd)
+        monkeypatch.setattr(module, "_forward_backward_pairs", fwd_bwd)
 
         ds = _make_pair_dataset(tmp_path, n=4)
         cfg = module.Config(
@@ -926,30 +974,72 @@ class TestTrainLoop:
             ref_cache_concurrency=4,
             render_workers=0,
         )
-        t0 = time.monotonic()
         step = asyncio.run(
             module._train_loop(
                 ds,
                 None,
-                _FakeReference(),
+                Reference(),
                 _FakePolicy(),
                 adam_params=_adam_params(),
                 cfg=cfg,
                 step_offset=0,
                 cursor=_new_cursor(max_rows=4),
-                on_ref_done=lambda: timeline.append(time.monotonic()),
+                on_ref_done=lambda: timeline.append("release"),
             )
         )
-        t_end = time.monotonic()
-
         assert step == 4
-        assert len(timeline) == 1
-        ref_done_t = timeline[0] - t0
-        total_t = t_end - t0
-        assert ref_done_t < total_t * 0.8, (
-            f"ref_done should fire well before training finishes "
-            f"(ref_done={ref_done_t:.2f}s, total={total_t:.2f}s)"
+        assert timeline == ["reference", "train"] * 4 + ["release"]
+
+    @pytest.mark.parametrize("fail_policy", [False, True])
+    def test_independent_reference_scores_one_batch_ahead(self, tmp_path, monkeypatch, fail_policy):
+        events: dict = {}
+        _stub_train_step_deps(monkeypatch, events)
+        second_reference = threading.Event()
+        policy_started = threading.Event()
+        reference_calls = 0
+        policy_steps = 0
+
+        class Reference(_FakeReference):
+            def forward(self, datums, loss_fn):
+                nonlocal reference_calls
+                reference_calls += 1
+                if reference_calls == 2:
+                    second_reference.set()
+                    assert policy_started.wait(timeout=5)
+                return super().forward(datums, loss_fn)
+
+        def train(*_args):
+            nonlocal policy_steps
+            if policy_steps == 0:
+                assert second_reference.wait(timeout=5)
+                assert reference_calls == 2
+                policy_started.set()
+                if fail_policy:
+                    raise RuntimeError("policy failed")
+            policy_steps += 1
+            return SimpleNamespace(metrics={"dpo_loss": 0.5, "margin": 0.1, "accuracy": 0.9})
+
+        monkeypatch.setattr(module, "_forward_backward_pairs", train)
+        cursor = _new_cursor(max_rows=4)
+        policy = _FakePolicy()
+        loop = module._train_loop(
+            _make_pair_dataset(tmp_path, n=4),
+            None,
+            Reference(),
+            policy,
+            adam_params=_adam_params(),
+            cfg=module.Config(log_path=str(tmp_path), batch_size=1, render_workers=0),
+            step_offset=0,
+            cursor=cursor,
+            overlap_reference=True,
         )
+        if fail_policy:
+            with pytest.raises(RuntimeError, match="policy failed"):
+                asyncio.run(loop)
+            assert reference_calls == 2
+            assert policy.optim_step_count == cursor.value == 0
+        else:
+            assert asyncio.run(loop) == reference_calls == policy.optim_step_count == cursor.value == 4
 
     def test_raises_when_all_rows_render_to_none(self, tmp_path, monkeypatch):
         """All-filtered datasets must fail loudly instead of finishing at step 0."""
@@ -1085,6 +1175,35 @@ class TestTrainLoop:
         # Final DCP save records raw rows (incl. drops), not just the 4 trained pairs.
         assert saves[-1]["data_consumed"] == 6
 
+    @pytest.mark.parametrize("resume_consumed,step_offset", [(0, 0), (7, 1)])
+    def test_filtered_batches_save_exact_positions_and_resume_legacy_offsets(
+        self, tmp_path, monkeypatch, resume_consumed, step_offset
+    ):
+        events: dict = {}
+        _stub_train_step_deps(monkeypatch, events)
+        path = tmp_path / "pairs.jsonl"
+        path.write_text("".join(json.dumps({"i": i}) + "\n" for i in range(8)))
+        dataset = JsonlRenderDataset(str(path), lambda row: _make_pair(row["i"]) if row["i"] in {0, 1, 2, 4, 5} else None)
+        saves = []
+
+        class Checkpoints:
+            def save(self, name, *, resumable, promotable, data_consumed):
+                saves.append((name, data_consumed))
+
+        step = asyncio.run(module._train_loop(
+            dataset, None, _FakeReference(), _FakePolicy(), _adam_params(),
+            module.Config(
+                log_path=str(tmp_path), batch_size=4, render_workers=0, dcp_save_interval=1, max_pairs=5
+            ),
+            step_offset,
+            cursor=_new_cursor(max_rows=8, persisted=resume_consumed),
+            ckpt=Checkpoints(),
+        ))
+        assert step == 2
+        assert saves == [("step-1", 5), ("step-2", 8)][step_offset:]
+        trained = [[pair["chosen_datum"]["id"] for pair in batch] for batch, _ in events["flush_batches"]]
+        assert trained == [["c0", "c1", "c2", "c4"], ["c5"]][step_offset:]
+
     def test_completed_cursor_does_not_retrain_dataset(self, tmp_path, monkeypatch):
         """A completed source cursor must not replay optimizer updates."""
         events: dict = {}
@@ -1123,6 +1242,24 @@ class TestTrainLoop:
         assert step == 10
         assert cursor.value == 100
         assert saves == []
+
+    def test_pre_manifest_ordinal_cannot_exceed_available_batches(self, tmp_path, monkeypatch):
+        events = {}
+        _stub_train_step_deps(monkeypatch, events)
+        policy = _FakePolicy()
+        with pytest.raises(module.DatasetError, match="exceeds the available rendered batches"):
+            asyncio.run(module._train_loop(
+                _make_pair_dataset(tmp_path, n=4),
+                None,
+                _FakeReference(),
+                policy,
+                _adam_params(),
+                module.Config(log_path=str(tmp_path), batch_size=2, render_workers=0),
+                step_offset=3,
+                cursor=_new_cursor(max_rows=4),
+                legacy_batches=3,
+            ))
+        assert policy.optim_step_count == 0
 
     def test_data_consumed_grows_per_epoch_in_multi_epoch(self, tmp_path, monkeypatch):
         """Multi-epoch replay advances ``data_consumed`` by ``total_raw_rows`` per epoch."""
@@ -1651,8 +1788,12 @@ def test_pair_dataset_multi_shard_directory(tmp_path):
     assert pair_dataset.num_underlying_rows == 5
 
 
-@pytest.mark.parametrize("epochs,consumed,step_offset", [(1, 2, 1), (3, 2, 1), (3, 6, 3), (3, 8, 4), (3, 4, 3)])
+@pytest.mark.parametrize(
+    "epochs,consumed,step_offset",
+    [(1, 2, 1), (1, 0, 1), (3, 2, 1), (3, 6, 3), (3, 0, 3), (3, 8, 4), (3, 4, 2)],
+)
 def test_dpo_resume_skips_committed_batches_across_epochs(tmp_path, monkeypatch, epochs, consumed, step_offset):
+    """A committed cursor locates the data; without one, an explicit legacy reference uses the step."""
     events = {}
     _stub_train_step_deps(monkeypatch, events)
     ds = _make_pair_dataset(tmp_path, n=4)
@@ -1670,6 +1811,7 @@ def test_dpo_resume_skips_committed_batches_across_epochs(tmp_path, monkeypatch,
                 module.Config(log_path=str(tmp_path), epochs=epochs, batch_size=2, render_workers=0),
                 step_offset,
                 cursor=cursor,
+                legacy_batches=0 if consumed else step_offset,
             )
         )
     finally:
@@ -1681,6 +1823,54 @@ def test_dpo_resume_skips_committed_batches_across_epochs(tmp_path, monkeypatch,
     expected = ([["c0", "c1"], ["c2", "c3"]] * epochs)[step_offset:]
     assert trained == expected
     assert cursor.value == 4 * epochs
+
+
+@pytest.mark.parametrize(
+    "consumed, legacy_batches, trained",
+    [
+        (0, 0, [["c0", "c1"], ["c2", "c3"]]),  # reattached trainer, fresh log_path
+        (0, 1, [["c2", "c3"]]),  # explicit pre-manifest checkpoint
+        (2, 0, [["c2", "c3"]]),  # deprecated scalar cursor format
+    ],
+    ids=["fresh-log-path", "explicit-pre-manifest", "old-format-cursor"],
+)
+def test_dpo_cursorless_resume_keeps_step_and_skips_only_explicit_legacy_batches(
+    tmp_path, monkeypatch, consumed, legacy_batches, trained
+):
+    events = {}
+    _stub_train_step_deps(monkeypatch, events)
+    step = asyncio.run(
+        module._train_loop(
+            _make_pair_dataset(tmp_path, n=4),
+            None,
+            _FakeReference(),
+            _FakePolicy(),
+            _adam_params(),
+            module.Config(log_path=str(tmp_path), batch_size=2, render_workers=0),
+            7,
+            cursor=_new_cursor(max_rows=4, persisted=consumed),
+            legacy_batches=legacy_batches,
+        )
+    )
+    assert [[p["chosen_datum"]["id"] for p in batch] for batch, _ in events["flush_batches"]] == trained
+    assert step == 7 + len(trained)
+
+
+@pytest.mark.parametrize("rows_consumed", [0, 2])
+def test_dpo_cosine_schedule_keeps_earlier_dataset_steps_on_resume(tmp_path, monkeypatch, rows_consumed):
+    _stub_train_step_deps(monkeypatch, {})
+    policy = _FakePolicy()
+    step_offset = 100 + rows_consumed // 2
+    result = asyncio.run(
+        module._train_loop(
+            _make_pair_dataset(tmp_path, n=8), None, _FakeReference(), policy, _adam_params(),
+            module.Config(log_path=str(tmp_path), batch_size=2, render_workers=0, lr_scheduler=module.normalize_lr_scheduler_spec({"type": "cosine"})),
+            step_offset, cursor=_new_cursor(max_rows=8, persisted=rows_consumed),
+        )
+    )
+    assert result == 104
+    assert policy.optim_params[0].learning_rate > 0
+    assert policy.optim_params[-1].learning_rate == 0
 
 
 # ---------------------------------------------------------------------------
@@ -2144,7 +2334,7 @@ def test_serverless_resume_uses_existing_reference_file(monkeypatch, tmp_path):
     reference_file = tmp_path / "dpo-reference.json"
     reference_file.write_text(json.dumps({"reference_checkpoint": "snapshot://original"}))
     service, policy, ckpt = Mock(), Mock(), Mock()
-    ckpt.resume.return_value = SimpleNamespace(step=1, data_consumed=1)
+    ckpt.resume.return_value = ResumeInfo(step=1, data_consumed=1)
     monkeypatch.setattr(module, "setup_serverless_training", lambda *a, **k: (service, policy, ckpt, "policy", 512))
     monkeypatch.setattr(module, "JsonlRenderDataset", lambda *a: ["pair"])
 
@@ -2164,3 +2354,58 @@ def test_serverless_resume_uses_existing_reference_file(monkeypatch, tmp_path):
     service.create_sampling_client.assert_called_once_with(model_path="snapshot://original")
     assert json.loads(reference_file.read_text()) == {"reference_checkpoint": "snapshot://original"}
     assert ckpt.resume.call_args.kwargs["init_from_checkpoint"] == cfg.init_from_checkpoint
+
+
+def test_reference_failure_does_not_start_queued_sub_batches() -> None:
+    reference = Mock()
+    reference.forward.side_effect = RuntimeError("reference failed")
+    with pytest.raises(RuntimeError, match="reference failed"):
+        asyncio.run(
+            module._ref_forward_batch([_make_pair(0), _make_pair(1)], reference, asyncio.Semaphore(1), 1)
+        )
+    reference.forward.assert_called_once()
+
+
+def test_cancel_during_replay_backward_joins_without_optimizer_or_save(tmp_path, monkeypatch) -> None:
+    _stub_train_step_deps(monkeypatch, {})
+    policy = _FakePolicy()
+    saves = []
+    ref_cache = AppendOnlyPickleLog(str(tmp_path / "resume-cache.pkl"))
+    cfg = module.Config(
+        log_path=str(tmp_path), epochs=2, batch_size=2, render_workers=0, dcp_save_interval=2,
+    )
+
+    async def exercise() -> None:
+        event_loop = asyncio.get_running_loop()
+        backward_started = asyncio.Event()
+        release_backward = threading.Event()
+        original = module._forward_backward_pairs
+
+        def backward(pairs: list[dict], client: _FakePolicy, beta: float) -> SimpleNamespace:
+            if policy.optim_step_count == 1:
+                event_loop.call_soon_threadsafe(backward_started.set)
+                assert release_backward.wait(5)
+            return original(pairs, client, beta)
+
+        monkeypatch.setattr(module, "_forward_backward_pairs", backward)
+        task = asyncio.create_task(module._train_loop(
+            _make_pair_dataset(tmp_path, n=2), ref_cache, _FakeReference(), policy,
+            adam_params=_adam_params(), cfg=cfg, step_offset=0, cursor=_new_cursor(max_rows=4),
+            ckpt=_RecordingCheckpoints(saves),
+        ))
+        try:
+            await asyncio.wait_for(backward_started.wait(), 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release_backward.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        ref_cache.close()
+    assert policy.optim_step_count == 1
+    assert saves == []

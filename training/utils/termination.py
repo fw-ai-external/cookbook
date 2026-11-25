@@ -74,9 +74,9 @@ def _run_beside_running_loop(awaitable: Coroutine[Any, Any, T]) -> T:
     """Run a recipe on its own loop in a worker thread, for kernels that already run a loop.
 
     Jupyter and IPython run an event loop on the main thread, where asyncio.run()
-    raises. A kernel interrupt arrives on the main thread as KeyboardInterrupt: it
-    deletes still-provisioning trainers, cancels the recipe and waits for its
-    cleanup. A second interrupt stops waiting and may leave remote work running.
+    raises. A kernel interrupt or a recipe's signal handler can interrupt the
+    main thread. Cancel the recipe and join its worker before releasing resources.
+    A second interrupt stops waiting and may leave remote work running.
     """
     started: Future[tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]]] = Future()
 
@@ -100,7 +100,7 @@ def _run_beside_running_loop(awaitable: Coroutine[Any, Any, T]) -> T:
     result = executor.submit(asyncio.run, run())
     try:
         return wait(result)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, TerminatedBySignal):
         if result.done():
             raise
         from training.utils.service import abandon_provisioning_trainers
@@ -163,9 +163,13 @@ def run_async_with_signals(awaitable: Coroutine[Any, Any, T]) -> T:
     try:
         try:
             return asyncio.run(run())
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, Exception) as error:
+            # A signal can also surface as an RPC that failed while the recipe
+            # was being cancelled. The signal decides the outcome; that RPC
+            # error stays available as the cause.
             if received_signal is not None:
-                raise TerminatedBySignal(received_signal) from None
+                cause = None if isinstance(error, asyncio.CancelledError) else error
+                raise TerminatedBySignal(received_signal) from cause
             raise
     finally:
         for signum, handler in previous.items():

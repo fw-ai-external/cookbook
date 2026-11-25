@@ -164,6 +164,9 @@ def forward_backward_metrics(results: Sequence[Any]) -> dict[str, float]:
     return metrics
 
 
+OPTIMIZER_DIAGNOSTIC_KEYS = frozenset((*_OPTIMIZER_KEYS, "grad_norm_post_clip", "trainer/optim_step_duration_s"))
+
+
 def optimizer_metrics(result: Any) -> dict[str, float]:
     """One value for each optimizer diagnostic the trainer returned."""
     raw = getattr(result, "metrics", None) if result is not None else None

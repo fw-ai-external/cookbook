@@ -38,7 +38,7 @@ import random
 import signal
 import tempfile
 import time
-from collections import deque
+from collections import Counter, deque
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from itertools import islice
@@ -100,6 +100,7 @@ from training.utils.sft_generation_eval import (
     write_skipped_generation_eval,
 )
 from training.utils.streaming import (
+    RenderDrop,
     dataset_error_for_rendered_row,
     raise_rendered_dataset_errors,
 )
@@ -502,7 +503,7 @@ def _resolved_renderer_name(
 
 def _render_one_worker(
     row: dict,
-) -> sdk.Datum | list[sdk.Datum] | DatasetError | None:
+) -> sdk.Datum | list[sdk.Datum] | DatasetError | RenderDrop:
     """Render a chat row to one or more Datums, dropping empty / long sequences.
 
     Reads renderer / train_on_what / max_seq_len from the per-process
@@ -514,7 +515,7 @@ def _render_one_worker(
     """
     messages = row.get("messages", [])
     if not messages:
-        return None
+        return RenderDrop("no_messages")
     tools = row.get("tools")
     try:
         rendered_examples = render_messages_to_datums(
@@ -536,7 +537,8 @@ def _render_one_worker(
     _write_render_samples(row, valid_rendered_examples)
     datums = [rendered.datum for rendered in valid_rendered_examples]
     if not datums:
-        return None
+        too_long = any(len(rendered.token_ids) > _worker_state["max_seq_len"] for rendered in rendered_examples)
+        return RenderDrop("too_long" if too_long else "no_trainable_tokens")
     if len(datums) == 1:
         return datums[0]
     return datums
@@ -572,7 +574,7 @@ def _render_eagerly(
     """Render the first ``n`` rows of ``ds`` in-process, dropping Nones."""
     datums: List[sdk.Datum] = []
     for item in (ds[i] for i in range(n)):
-        if item is None:
+        if item is None or isinstance(item, RenderDrop):
             continue
         raise_rendered_dataset_errors([item])
         if isinstance(item, list):
@@ -617,12 +619,16 @@ def _make_jsonl_dataset(
 
 
 def _flatten_rendered_batch(
-    batch: list[sdk.Datum | list[sdk.Datum] | DatasetError],
+    batch: list[sdk.Datum | list[sdk.Datum] | DatasetError | RenderDrop | None],
+    dropped: Counter[str] | None = None,
 ) -> list[sdk.Datum]:
     raise_rendered_dataset_errors(batch)
     datums: list[sdk.Datum] = []
     for item in batch:
-        if isinstance(item, list):
+        if item is None or isinstance(item, RenderDrop):
+            if dropped is not None:
+                dropped[item.reason if isinstance(item, RenderDrop) else "filtered"] += 1
+        elif isinstance(item, list):
             datums.extend(item)
         else:
             datums.append(item)
@@ -1235,16 +1241,19 @@ def main(
             )
 
         loader_generator = torch.Generator()
+        worker_generator = torch.Generator().manual_seed(cfg.seed) if num_workers > 1 and not cfg.group_by_length else None
         loader = make_render_dataloader(
             training_dataset,
             batch_size=effective_batch_size,
             num_workers=num_workers,
             shuffle=True,
             generator=loader_generator,
+            worker_generator=worker_generator,
             worker_init_fn=worker_init_fn,
             group_by_length=cfg.group_by_length,
             length_group_factor=cfg.length_group_factor,
             sizes=training_dataset.approx_row_sizes() if cfg.group_by_length else None,
+            preserve_drops=True,
         )
         # Pre-filter upper bound; filtered rows make actual batches
         # smaller but never larger.
@@ -1276,6 +1285,8 @@ def main(
         total_raw_rows = training_count * cfg.epochs
         cursor = RawRowCursor(max_rows=total_raw_rows)
         cursor.resume(resume_info.data_consumed if resume_info else None)
+        # Nonzero only for an explicit same-trainer checkpoint without a row cursor.
+        legacy_batches = resume_info.legacy_batches if resume_info else 0
         log_metrics({"train/step": step}, step=step)
 
         adam_kwargs = dict(DEFAULT_ADAM)
@@ -1299,7 +1310,8 @@ def main(
         rows_into_current_epoch = cursor.value % training_count if training_count else 0
         start_batch = rows_into_current_epoch // effective_batch_size
         remaining_raw_rows = max(0, total_raw_rows - cursor.value)
-        total_steps_estimate = step + ((remaining_raw_rows + effective_batch_size - 1) // effective_batch_size)
+        remaining_batches = (remaining_raw_rows + effective_batch_size - 1) // effective_batch_size
+        total_steps_estimate = step + max(0, remaining_batches - legacy_batches)
         cadence = resolve_checkpoint_cadence(
             dcp_save_interval=cfg.dcp_save_interval,
             checkpoint_interval_minutes=cfg.checkpoint_interval_minutes,
@@ -1364,6 +1376,7 @@ def main(
 
         # Always-on intra-step async + optional inter-step pipelining
         in_flight: deque = deque()
+        pipeline_timeout = cfg.step_timeout or DEFAULT_TIMEOUT_S
         pipe_started = time.time()
         pipe_total_tokens = 0
         # Track previous fb/opt completion times in pipeline mode   .
@@ -1375,10 +1388,22 @@ def main(
             batch: list[sdk.Datum],
             step: int,
             data_consumed: int,
+            epoch: int,
         ) -> int:
             """Submit one fwd_bwd + optim_step pair (non-blocking). Returns updated step."""
             check_active()
-            tokens = sum(len(c.tokens) for d in batch for c in d.model_input.chunks if hasattr(c, "tokens"))
+            lengths = [
+                sum(len(chunk.tokens) for chunk in datum.model_input.chunks if hasattr(chunk, "tokens"))
+                for datum in batch
+            ]
+            tokens = sum(lengths)
+            batch_metrics = {
+                "epoch": epoch + 1,
+                "batch_examples": len(batch),
+                "seq_len_mean": tokens / len(batch),
+                "seq_len_max": max(lengths),
+                "total_tokens": tokens,
+            }
             loss_weight = _batch_loss_weight(batch)
             step += 1
             adam = sdk.AdamParams(learning_rate=_current_lr(step), **adam_kwargs)
@@ -1389,7 +1414,7 @@ def main(
             in_flight.append(
                 (
                     step,
-                    tokens,
+                    batch_metrics,
                     loss_weight,
                     data_consumed,
                     t_submit,
@@ -1404,19 +1429,33 @@ def main(
             nonlocal pipe_total_tokens, last_t_fb_done, last_t_opt_done, last_optim_time
             (
                 s,
-                tokens,
+                batch_metrics,
                 loss_weight,
                 data_consumed,
                 t_submit,
                 fb_fut,
                 opt_fut,
-            ) = in_flight.popleft()
-            result = fb_fut.result(timeout=cfg.step_timeout or DEFAULT_TIMEOUT_S)
+            ) = in_flight[0]
+            try:
+                result = fb_fut.result(timeout=pipeline_timeout)
+            finally:
+                # The queued optimizer can still run after an interrupted backward wait.
+                in_flight[0] = (s, batch_metrics, loss_weight, data_consumed, t_submit, None, opt_fut)
             t_fb_done = time.time()
             loss_sum = result.metrics.get("loss:sum", 0.0)
-            optim_result = opt_fut.result(timeout=cfg.step_timeout or DEFAULT_TIMEOUT_S)
+            try:
+                optim_result = opt_fut.result(timeout=pipeline_timeout)
+            except TimeoutError:
+                # The client timeout leaves the server-side request in flight.
+                raise
+            except Exception:
+                in_flight.popleft()
+                raise
+            ckpt.last_optimizer_result = optim_result
             t_opt_done = time.time()
+            in_flight.popleft()
 
+            tokens = batch_metrics["total_tokens"]
             pipe_total_tokens += tokens
             tps = pipe_total_tokens / max(1e-9, time.time() - pipe_started)
 
@@ -1458,7 +1497,7 @@ def main(
             step_metrics["perf/optim_step_time"] = opt_time
             step_metrics.update(optimizer_metrics(optim_result))
 
-            step_metrics["train/total_tokens"] = tokens
+            step_metrics.update({f"train/{name}": value for name, value in batch_metrics.items()})
             step_metrics["train/tokens_per_sec"] = tps
 
             if loss_weight > 0:
@@ -1475,7 +1514,7 @@ def main(
                     tokens,
                     cfg.pipeline_depth,
                 )
-                log_metrics_json(s, ce_loss=avg_loss, ppl=ppl, tokens_per_sec=tps, lr=current_lr)
+                log_metrics_json(s, ce_loss=avg_loss, ppl=ppl, tokens_per_sec=tps, lr=current_lr, **batch_metrics)
                 step_metrics.update(
                     {
                         "train/step": s,
@@ -1487,34 +1526,33 @@ def main(
                 step_metrics["train/lr"] = current_lr
                 log_metrics(step_metrics, step=s)
 
-        def _pipe_drain_safe() -> None:
-            """Drain remaining in-flight ops for cleanup (e.g. in ``finally``)."""
-            while in_flight:
-                try:
-                    _pipe_collect()
-                except Exception as e:
-                    logger.warning("pipeline drain: %s", e)
-
         try:
             for epoch in range(completed_epochs, cfg.epochs):
                 loader_generator.manual_seed(cfg.seed + epoch)
+                if worker_generator is not None and epoch == 0:
+                    # Preserve the initial draw used by older persistent loaders.
+                    torch.empty((), dtype=torch.int64).random_(generator=loader_generator)
                 batch_iter = iter(loader)
                 epoch_start_batch = start_batch if epoch == completed_epochs else 0
                 if epoch_start_batch > 0:
                     batch_iter = islice(batch_iter, epoch_start_batch, None)
 
                 epoch_valid_examples = 0
+                epoch_drops: Counter[str] = Counter()
                 for raw_batch_idx, batch in enumerate(batch_iter, start=epoch_start_batch):
                     raw_batch_size = min(
                         effective_batch_size,
                         training_count - raw_batch_idx * effective_batch_size,
                     )
                     cursor.record(raw_batch_size)
-                    batch = _flatten_rendered_batch(batch)
+                    batch = _flatten_rendered_batch(batch, epoch_drops)
                     if not batch:
                         continue  # entire batch was filtered (None render); skip
                     epoch_valid_examples += len(batch)
-                    step = _pipe_submit(batch, step, cursor.value)
+                    if legacy_batches:
+                        legacy_batches -= 1
+                        continue
+                    step = _pipe_submit(batch, step, cursor.value, epoch)
                     checkpoint_step = (dcp_save_interval > 0 and step % dcp_save_interval == 0) or (
                         sampler_save_interval > 0 and step % sampler_save_interval == 0
                     )
@@ -1556,13 +1594,9 @@ def main(
                 last_t_fb_done = last_t_opt_done = last_optim_time = None
 
                 if epoch == 0 and completed_epochs == 0 and start_batch == 0:
-                    filtered_count = training_count - epoch_valid_examples
-                    if filtered_count > 0:
-                        logger.info(
-                            "Seq-length / format filter: %d/%d raw rows filtered",
-                            filtered_count,
-                            training_count,
-                        )
+                    if epoch_drops:
+                        logger.info("Training rows left out by reason: %s", dict(epoch_drops))
+                        log_metrics({f"data/dropped_rows/{reason}": count for reason, count in epoch_drops.items()}, step=step)
                     if epoch_valid_examples == 0:
                         raise DatasetError(NO_VALID_TRAINING_EXAMPLES_MESSAGE)
 
@@ -1590,11 +1624,21 @@ def main(
                 if schedule_on and not is_final_save_epoch and step > last_save_step:
                     _save_scheduled_checkpoint()
         finally:
-            # Drain in-flight ops on exit (incl. SIGTERM) to avoid leaking partial batches.
-            _pipe_drain_safe()
+            drain_deadline = time.monotonic() + pipeline_timeout
+            while in_flight:
+                _, _, _, _, _, backward, optimizer = in_flight.popleft()
+                for future in (backward, optimizer):
+                    if future is None:
+                        continue
+                    try:
+                        future.result(timeout=max(0.0, drain_deadline - time.monotonic()))
+                    except Exception as error:
+                        logger.warning("pipeline drain: %s", error)
 
         # -- Final checkpoint --------------------------------------------------
 
+        if legacy_batches:
+            raise DatasetError("Checkpoint optimizer step exceeds the available rendered batches.")
         final_training_checkpoint = None
         start_step = resume_info.step if resume_info else 0
         trained_new_steps = step > start_step

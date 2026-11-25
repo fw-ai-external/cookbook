@@ -12,6 +12,7 @@ from training.utils.checkpoints import (
     DATALOADER_BASE_NAME,
     DATALOADER_HISTORY_KEEP,
     CheckpointCadence,
+    CheckpointCommitError,
     ResumeInfo,
     TrainingCheckpoints,
     _logical_name,
@@ -22,6 +23,7 @@ from training.utils.checkpoints import (
     timed_checkpoint_due,
     validate_warm_start_config,
 )
+from training.utils.dataloader import CursorState
 from training.utils.errors import UserConfigError
 
 
@@ -130,9 +132,8 @@ def _mock_client(fw=None, save_state_renames_to: str | None = None):
 
     ``save_state_renames_to`` simulates the service-mode trainer renaming the
     DCP checkpoint to its internal step counter: when set, the fake appends a
-    CP row named ``save_state_renames_to`` (instead of the caller name) so that
-    ``TrainingCheckpoints._resolve_cp_name_after_save`` polls and finds the
-    renamed row. Default (None) honors the caller name.
+    CP row named ``save_state_renames_to`` (instead of the caller name) and
+    reports the same name in the save response. Default (None) honors the caller name.
     """
     client = MagicMock()
     client.resolve_checkpoint_path.side_effect = lambda name, source_job_id=None: (
@@ -1605,3 +1606,314 @@ def test_exact_serverless_promotion_never_uses_reference(log_dir):
     )
     ckpt.promote_latest("output", "base", checkpoint_name="step-10")
     assert fw.promote_checkpoint.call_args.kwargs["name"].endswith("/run-current-step-10")
+
+
+
+def test_async_cursor_retries_commit_on_exact_renamed_dcp(tmp_path) -> None:
+    ckpt, client, fw = _make(str(tmp_path), save_state_renames_to="step-0")
+    state = CursorState(0, ((2, 4),), "source")
+    later = CursorState(1, ((2, 4),), "source")
+    listing = fw.list_checkpoints.side_effect
+    fw.list_checkpoints.side_effect = RuntimeError("503 Service Unavailable")
+    with pytest.raises(CheckpointCommitError, match="confirm the saved DCP") as raised:
+        ckpt.save("step-5", resumable=True, promotable=False, cursor_state=state)
+    assert "503" in str(raised.value.__cause__.__cause__)
+    assert _read_checkpoint_states(str(tmp_path)) == {}
+    fw.list_checkpoints.side_effect = listing
+    fw._rows.append(
+        _row("unrelated", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2099-01-01T00:00:29Z")
+    )
+    ckpt.save("step-5", resumable=True, promotable=False, cursor_state=later)
+    client.save_state.assert_called_once_with("step-5")
+    assert set(_read_checkpoint_states(str(tmp_path))) == {"step-0"}
+    manifest = json.loads((tmp_path / DATALOADER_BASE_NAME).read_text())
+    assert manifest["schema_version"] == 2
+    assert ckpt.resume().cursor_state == state
+    assert ckpt.resume(init_from_checkpoint="job-1:step-0").cursor_state == state
+
+
+def test_async_cursor_corruption_is_never_treated_as_legacy(tmp_path) -> None:
+    ckpt, _, _ = _make(str(tmp_path))
+    ckpt.save("step-1", resumable=True, promotable=False, cursor_state=CursorState(0, ((2, 4),)))
+    path = tmp_path / DATALOADER_BASE_NAME
+    manifest = json.loads(path.read_text())
+    manifest["checkpoints"]["step-1"]["cursor_state"]["resolved_ranges"] = [[-1, 3]]
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(UserConfigError, match="no committed client recovery"):
+        ckpt.resume(init_from_checkpoint="job-1:step-1")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"step-4": 12},
+        {"schema_version": 1, "checkpoints": {"step-4": 12}},
+    ],
+)
+def test_legacy_cursor_reads_and_next_save_migrates(tmp_path, caplog, payload) -> None:
+    ckpt, _, _ = _make(str(tmp_path))
+    path = tmp_path / DATALOADER_BASE_NAME
+    path.write_text(json.dumps(payload))
+    resumed = ckpt.resume(init_from_checkpoint="job-1:step-4")
+    assert (resumed.step, resumed.data_consumed) == (4, 12)
+    assert "Deprecated cursor format" in caplog.text
+
+    ckpt.save("step-5", resumable=True, promotable=False, data_consumed=16)
+    assert json.loads(path.read_text()) == {
+        "schema_version": 1,
+        "checkpoints": {
+            "step-4": {"step": 4, "data_consumed": 12},
+            "step-5": {"step": 5, "data_consumed": 16},
+        },
+    }
+
+
+def test_sparse_manifest_scalar_entry_is_not_a_committed_cursor(tmp_path) -> None:
+    ckpt, client, _ = _make(str(tmp_path))
+    path = tmp_path / DATALOADER_BASE_NAME
+    path.write_text(json.dumps({"schema_version": 2, "checkpoints": {"step-4": 12}}))
+    with pytest.raises(UserConfigError, match="no committed client recovery"):
+        ckpt.resume(init_from_checkpoint="job-1:step-4")
+    client.load_state_with_optimizer.assert_not_called()
+
+
+def test_failed_first_cursor_commit_keeps_acknowledged_distinct_legacy_dcp(tmp_path) -> None:
+    rows = [_row("step-4", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2099-01-01T00:00:00Z")]
+    ckpt, _, fw = _make(str(tmp_path), fw_rows=rows)
+    baseline = ckpt.resume()
+    assert (baseline.step, baseline.data_consumed) == (4, 0)
+
+    fw.list_checkpoints.side_effect = AttributeError("temporary confirmation failure")
+    with pytest.raises(CheckpointCommitError, match="confirm the saved DCP"):
+        ckpt.save("step-5", resumable=True, promotable=False, cursor_state=CursorState(16, ()))
+
+    restarted, _, _ = _make(str(tmp_path), fw_rows=rows)
+    assert restarted.resume() == baseline
+    explicit = restarted.resume(init_from_checkpoint="job-1:step-4")
+    assert explicit == ResumeInfo(step=4, data_consumed=0, source_job_id="job-1", legacy_batches=4)
+
+
+def _async_save_fixture(tmp_path):
+    ckpt, client, fw = _make(str(tmp_path))
+    return ckpt, client, fw, CursorState(3, ((5, 7),), "source")
+
+
+def test_async_cursor_save_retries_transient_listing_after_stabilization(tmp_path) -> None:
+    ckpt, _, fw, state = _async_save_fixture(tmp_path)
+    listing = fw.list_checkpoints.side_effect
+    calls = {"n": 0}
+
+    def flaky(job_id, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:  # the confirmation after stabilization
+            raise RuntimeError("503 Service Unavailable")
+        return listing(job_id, **kwargs)
+
+    fw.list_checkpoints.side_effect = flaky
+    ckpt.save("step-5", resumable=True, promotable=False, cursor_state=state)
+    assert calls["n"] == 3
+    assert ckpt.resume().cursor_state == state
+
+
+def test_async_cursor_save_identifies_dcp_by_name_not_client_clock(tmp_path) -> None:
+    ckpt, client, fw, state = _async_save_fixture(tmp_path)
+
+    def save_state(name):
+        # The control plane's clock is far behind the client's.
+        fw._rows.append(
+            _row(name, ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2000-01-01T00:00:00Z")
+        )
+        return SimpleNamespace(path=name)
+
+    client.save_state.side_effect = save_state
+    ckpt.save("step-5", resumable=True, promotable=False, cursor_state=state)
+    assert ckpt.resume().cursor_state == state
+
+
+def test_async_cursor_save_never_pairs_a_replaced_dcp_with_earlier_state(tmp_path) -> None:
+    earlier, _, fw, state = _async_save_fixture(tmp_path)
+    earlier.save("step-5", resumable=True, promotable=False, cursor_state=state)
+    earlier.save("step-6", resumable=True, promotable=False, cursor_state=CursorState(9, (), "source"))
+
+    # A rewound run on the same trainer overwrites step-5, then its commit fails.
+    rewound, client, fw = _make(str(tmp_path), fw_rows=fw._rows)
+    replacement = CursorState(1, ((2, 3),), "source")
+    listing = fw.list_checkpoints.side_effect
+    fw.list_checkpoints.side_effect = RuntimeError("503 Service Unavailable")
+    with pytest.raises(CheckpointCommitError):
+        rewound.save("step-5", resumable=True, promotable=False, cursor_state=replacement)
+    fw.list_checkpoints.side_effect = listing
+    assert set(_read_checkpoint_states(str(tmp_path))) == {"step-6"}
+
+    restarted, _, _ = _make(str(tmp_path), fw_rows=fw._rows)
+    with pytest.raises(UserConfigError, match="no committed client recovery"):
+        restarted.resume(init_from_checkpoint="job-1:step-5")
+
+    rewound.save("step-5", resumable=True, promotable=False, cursor_state=CursorState(8, (), "source"))
+    client.save_state.assert_called_once_with("step-5")
+    assert restarted.resume(init_from_checkpoint="job-1:step-5").cursor_state == replacement
+
+
+def test_ambiguous_renamed_dcp_write_keeps_only_provable_previous_points(tmp_path) -> None:
+    earlier, _, fw, state = _async_save_fixture(tmp_path)
+    earlier.save("step-3", resumable=True, promotable=False, cursor_state=state)
+    earlier.save("step-4", resumable=True, promotable=False, cursor_state=CursorState(8, (), "source"))
+    earlier.save("step-5", resumable=True, promotable=False, cursor_state=CursorState(9, (), "source"))
+
+    rewound, client, _ = _make(str(tmp_path), fw_rows=fw._rows)
+    assert rewound.resume(init_from_checkpoint="job-1:step-4").cursor_state.data_consumed == 8
+    client.save_state.side_effect = TimeoutError("response lost during dedicated save")
+    with pytest.raises(TimeoutError, match="response lost"):
+        rewound.save("step-41", resumable=True, promotable=False, cursor_state=CursorState(1, (), "source"))
+
+    # The backend could overwrite step-4 if no physical optimizer step ran.
+    assert set(_read_checkpoint_states(str(tmp_path))) == {"step-3"}
+    restarted, _, _ = _make(str(tmp_path), fw_rows=fw._rows)
+    assert restarted.resume().cursor_state == state
+
+
+@pytest.mark.parametrize(
+    ("metrics", "retained"),
+    [({"step_id:last": 1}, True), ({"step_id": 1}, True), ({}, False), ({"step_id": 0}, False)],
+)
+def test_failed_save_after_rewind_preserves_only_confirmed_points(tmp_path, metrics, retained):
+    ckpt, client, fw = _make(str(tmp_path))
+    for step in (3, 4, 5):
+        ckpt.save(f"step-{step}", resumable=True, promotable=False, data_consumed=step)
+    ckpt.resume(init_from_checkpoint="job-1:step-4")
+    ckpt.last_optimizer_result = SimpleNamespace(metrics=metrics)
+    client.save_state.side_effect = TimeoutError("lost response")
+    with pytest.raises(TimeoutError):
+        ckpt.save("step-42", resumable=True, promotable=False, data_consumed=6)
+    expected = {"step-3", "step-4"} if retained else {"step-3"}
+    assert set(_read_checkpoint_states(str(tmp_path))) == expected
+    restarted, _, _ = _make(str(tmp_path), fw_rows=fw._rows)
+    assert restarted.resume().data_consumed == (4 if retained else 3)
+
+
+def test_prefix_cursor_commits_returned_name_even_if_the_row_is_not_listed(tmp_path) -> None:
+    ckpt, client, fw = _make(str(tmp_path))
+    ckpt.save("step-11", resumable=True, promotable=False, data_consumed=50)
+    client.save_state.side_effect = lambda name: SimpleNamespace(path="step-12")
+    ckpt.save("step-712", resumable=True, promotable=False, data_consumed=60)
+
+    assert _read_checkpoint_states(str(tmp_path)) == {
+        "step-11": {"step": 11, "data_consumed": 50},
+        "step-12": {"step": 712, "data_consumed": 60},
+    }
+    assert ckpt.resume().data_consumed == 50
+    fw._rows.append(
+        _row("step-12", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2099-01-01T00:00:02Z")
+    )
+    assert ckpt.resume().data_consumed == 60
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_dedicated_alias_retry_cannot_reuse_superseded_saved_state(tmp_path, acknowledged) -> None:
+    ckpt, client, _ = _make(str(tmp_path), save_state_renames_to="step-0")
+    original = CursorState(3, ())
+    ckpt.save("step-41", resumable=True, promotable=False, cursor_state=original)
+    if acknowledged:
+        ckpt.save("step-42", resumable=True, promotable=False, cursor_state=CursorState(4, ()))
+    else:
+        client.save_state.side_effect = TimeoutError("ambiguous overwrite")
+        with pytest.raises(TimeoutError):
+            ckpt.save("step-42", resumable=True, promotable=False, cursor_state=CursorState(4, ()))
+
+    client.save_state.reset_mock()
+    with pytest.raises(RuntimeError, match="superseded"):
+        ckpt.save("step-41", resumable=True, promotable=False, cursor_state=original)
+    client.save_state.assert_not_called()
+    expected = 4 if acknowledged else None
+    assert _read_checkpoint_states(str(tmp_path)).get("step-0", {}).get("data_consumed") == expected
+
+
+def test_acknowledged_dcp_wraps_non_os_manifest_failure(tmp_path, monkeypatch) -> None:
+    ckpt, client, _ = _make(str(tmp_path))
+    ckpt.save("step-1", resumable=True, promotable=False, cursor_state=CursorState(3, ()))
+    write = ckpt._write_all_dataloader
+    remote_error = RuntimeError("storage service unavailable")
+    calls = 0
+
+    def fail_restore(states):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise remote_error
+        write(states)
+
+    monkeypatch.setattr(ckpt, "_write_all_dataloader", fail_restore)
+    with pytest.raises(CheckpointCommitError) as error:
+        ckpt.save("step-2", resumable=True, promotable=True, cursor_state=CursorState(4, ()))
+    assert error.value.__cause__ is remote_error
+    assert client.save_state.call_args.args == ("step-2",)
+    client.save_weights_for_sampler.assert_not_called()
+
+
+def test_exact_dcp_confirmation_preserves_hex_suffix(tmp_path) -> None:
+    ckpt, client, fw, state = _async_save_fixture(tmp_path)
+    fw._rows.append(
+        _row("checkpoint-cafebabe", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2099-01-01T00:00:00Z")
+    )
+    client.save_state.side_effect = lambda name: SimpleNamespace(path="checkpoint-deadbeef")
+    ckpt._save_appear_timeout_s = 0
+    with pytest.raises(CheckpointCommitError, match="checkpoint-deadbeef"):
+        ckpt.save("step-7", resumable=True, promotable=False, cursor_state=state)
+    fw._rows.append(
+        _row("checkpoint-deadbeef", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2000-01-01T00:00:00Z")
+    )
+    ckpt.save("step-7", resumable=True, promotable=False, cursor_state=state)
+    assert ckpt.resume().cursor_state == state
+    assert client.resolve_checkpoint_path.call_args.args == ("checkpoint-deadbeef",)
+
+
+def test_commit_failure_leaves_promotable_export_to_the_caller(tmp_path) -> None:
+    ckpt, client, fw, state = _async_save_fixture(tmp_path)
+    fw.list_checkpoints.side_effect = AttributeError("list_checkpoints")
+    with pytest.raises(CheckpointCommitError, match="'step-5' was saved") as raised:
+        ckpt.save("step-5", resumable=True, promotable=True, cursor_state=state)
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    client.save_weights_for_sampler.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "manifest, init_from_checkpoint, expected",
+    [
+        (None, None, ResumeInfo(step=4, data_consumed=0, source_job_id="job-1")),
+        (None, "job-1:step-4", ResumeInfo(step=4, data_consumed=0, source_job_id="job-1", legacy_batches=4)),
+        ({"step-4": 0}, None, ResumeInfo(step=4, data_consumed=0, source_job_id="job-1")),
+        ({"step-4": 0}, "job-1:step-4", ResumeInfo(step=4, data_consumed=0, source_job_id="job-1", legacy_batches=4)),
+        ({"step-4": 12}, "job-1:step-4", ResumeInfo(step=4, data_consumed=12, source_job_id="job-1")),
+    ],
+    ids=["fresh-log-path", "explicit", "old-format-zero", "old-format-zero-explicit", "old-format-cursor"],
+)
+def test_cursorless_checkpoint_recovers_by_step_only_for_explicit_same_trainer_ref(
+    tmp_path, caplog, manifest, init_from_checkpoint, expected
+) -> None:
+    if manifest is not None:
+        (tmp_path / DATALOADER_BASE_NAME).write_text(json.dumps(manifest))
+    rows = [_row("step-4", ctype="CHECKPOINT_TYPE_TRAINING", promotable=False, create_time="2099-01-01T00:00:00Z")]
+    ckpt, _, _ = _make(str(tmp_path), fw_rows=rows)
+    with caplog.at_level(logging.WARNING):
+        assert ckpt.resume(init_from_checkpoint=init_from_checkpoint) == expected
+    hint = "init_from_checkpoint='job-1:step-4'" in caplog.text
+    assert hint == (init_from_checkpoint is None)
+
+
+@pytest.mark.parametrize("explicit_ref", [None, "job-1:step-1"])
+def test_cursor_validation_runs_before_any_state_is_loaded(tmp_path, explicit_ref: str | None) -> None:
+    ckpt, client, _ = _make(str(tmp_path))
+    saved = CursorState(2, (), "old-dataset")
+    ckpt.save("step-1", resumable=True, promotable=False, cursor_state=saved)
+    client.reset_mock()
+    seen = []
+
+    def reject(cursor: CursorState) -> None:
+        seen.append(cursor)
+        raise UserConfigError("dataset changed")
+
+    with pytest.raises(UserConfigError, match="dataset changed"):
+        ckpt.resume(init_from_checkpoint=explicit_ref, validate_cursor=reject)
+    assert seen == [saved]
+    client.resolve_checkpoint_path.assert_not_called()
+    client.load_state_with_optimizer.assert_not_called()

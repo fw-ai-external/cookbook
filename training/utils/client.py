@@ -255,10 +255,8 @@ class ReconnectableClient:
 
     # -- Non-blocking submit API (for pipelining) ------------------------------
     #
-    # The methods above block on the result. These return the raw future so a
-    # caller can overlap fwd/bwd + optim across steps (the SFT pipeline). Pair
-    # with ``future.result(timeout=...)``. They exist so callers use named
-    # methods instead of reaching through the wrapper.
+    # These return the raw future so callers can choose when to wait and
+    # pass an explicit timeout to future.result().
 
     def submit_forward_backward(self, data, loss_fn: str = "cross_entropy", loss_fn_config=None):
         return self._require_client().forward_backward(data, loss_fn, loss_fn_config=loss_fn_config)

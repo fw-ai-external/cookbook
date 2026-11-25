@@ -196,7 +196,7 @@ exact command and ask the user to run it.
 7. Tear down billable resources and report final state.
 
 For Training API SFT and RL, pass `emit_grad_norm_metrics=True` to each
-`optim_step` and log `result.metrics` ([details](../fireworks-training/references/training-api.md#gradient-norm-metrics-sft-and-rl)).
+`optim_step` and log `result.metrics` ([details](../fireworks-training/references/training-api.md#gradient-norm-metrics-sft-dpo-and-rl)).
 
 ## Progressive references
 

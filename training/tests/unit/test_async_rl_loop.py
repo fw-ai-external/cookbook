@@ -12,6 +12,7 @@ from dataclasses import fields
 from types import SimpleNamespace
 
 import pytest
+from pydantic import BaseModel
 from fireworks.training import sdk
 from training.recipes import async_rl_loop
 from training.utils.errors import UserConfigError
@@ -543,6 +544,8 @@ def _run_train_group(monkeypatch, cfg, group, policy, setups=None, heartbeat=Non
                 if heartbeat is not None:
                     asyncio.get_running_loop().call_later(0.01, heartbeat.set)
                 return await asyncio.to_thread(fn, *args)
+            if name == "diagnostics":
+                return await asyncio.to_thread(fn, *args)
             assert name == "optimizer"
             raise _StopAfterTrainGroup
 
@@ -559,6 +562,8 @@ def _run_train_group(monkeypatch, cfg, group, policy, setups=None, heartbeat=Non
     original_diagnostics = async_rl_loop.add_batch_diagnostics
 
     def record_diagnostics(submissions, results, config, objective):
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
         original_diagnostics(submissions, results, config, objective)
         outputs.extend(results)
 
@@ -748,3 +753,148 @@ def test_group_preparation_and_submission_leave_event_loop_responsive(monkeypatc
 
     monkeypatch.setattr(async_rl_loop.grpo, "build_datums", slow_build)
     _run_train_group(monkeypatch, _config(), _policy_group(), Policy(), heartbeat=heartbeat)
+
+
+
+def test_dataset_signature_checks_order_shuffle_and_model_rows() -> None:
+    class EvaluationRow(BaseModel):
+        goal: str
+
+    rows = [{"id": "a", "evaluation_row": EvaluationRow(goal="a")}, {"id": "b"}]
+    signature = async_rl_loop.dataset_signature(rows, shuffle=True, seed=3)
+    assert async_rl_loop.dataset_signature(rows.copy(), shuffle=True, seed=3) == signature
+    assert async_rl_loop.dataset_signature(rows[::-1], shuffle=True, seed=3) != signature
+    assert async_rl_loop.dataset_signature(rows, shuffle=True, seed=4) != signature
+    rows[0]["evaluation_row"] = EvaluationRow(goal="changed")
+    assert async_rl_loop.dataset_signature(rows, shuffle=True, seed=3) != signature
+
+
+def _run_async_main_without_batches(monkeypatch, checkpoints, events, *, rows, global_step=0, **overrides):
+    """Run ``main`` end to end with a coordinator that yields no batches."""
+
+    class FakeService:
+        trainer_job_id = "trainer"
+        deployment_id = "deployment"
+        max_context_length = 4096
+
+        def close(self):
+            pass
+
+        def create_training_client(self, *_args, **_kwargs):
+            return object()
+
+        def create_deployment_sampler(self, **_kwargs):
+            return SimpleNamespace(model="m", base_url="u", close=lambda: None)
+
+        def hotload_sampler_snapshot(self, path):
+            events.append("hotload")
+
+    class FakePolicy:
+        supports_rdma_weight_sync = False
+        default_timeout = 3600
+
+        def save_weights_for_sampler(self, *_args, **_kwargs):
+            events.append("weight_sync")
+            return SimpleNamespace(path="checkpoint")
+
+    class FakeCoordinator:
+        def __init__(self, **_kwargs):
+            self.global_step = global_step
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        def snapshot(self):
+            return None
+
+        async def next_batch(self):
+            return None
+
+    class FakeTelemetry:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self, *_args):
+            pass
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-key")
+    for name, value in {
+        "setup_wandb": lambda *_a, **_k: None,
+        "validate_config": lambda *_a, **_k: None,
+        "resolve_router_replay_enabled": lambda **_k: False,
+        "load_deployment_tokenizer": lambda *_a, **_k: object(),
+        "build_service_client": lambda **_k: FakeService(),
+        "TrainingCheckpoints": lambda *_a, **_k: checkpoints,
+        "log_metrics": lambda *_a, **_k: None,
+        "AsyncRLCoordinator": FakeCoordinator,
+        "AsyncRLTelemetry": FakeTelemetry,
+    }.items():
+        monkeypatch.setattr(async_rl_loop, name, value)
+    monkeypatch.setattr(async_rl_loop.ReconnectableClient, "from_training_client", lambda *_a, **_k: FakePolicy())
+    async_rl_loop.main(_config(**overrides), rows=rows, rollout_fn_factory=lambda _setup: lambda _row: None)
+
+
+def test_failed_final_cursor_commit_still_exports_and_promotes_final_sampler(monkeypatch) -> None:
+    from training.utils.checkpoints import CheckpointCommitError
+
+    events: list = []
+
+    class Checkpoints:
+        def resume(self, **_kwargs):
+            return None
+
+        def save(self, name, *, resumable, promotable, cursor_state=None):
+            events.append(("save", name, resumable, promotable))
+            if resumable:
+                raise CheckpointCommitError("recovery state not committed")
+
+        def promote_latest(self, output_model_id, base_model, *, checkpoint_name=None):
+            events.append(("promote", output_model_id, checkpoint_name))
+
+    with pytest.raises(CheckpointCommitError, match="'step-3' was exported and promoted") as raised:
+        _run_async_main_without_batches(
+            monkeypatch, Checkpoints(), events, rows=[{"id": 0}], global_step=3, output_model_id="final-model"
+        )
+    assert isinstance(raised.value.__cause__, CheckpointCommitError)
+    assert events[-3:] == [
+        ("save", "step-3", True, True),
+        ("save", "step-3", False, True),
+        ("promote", "final-model", "step-3"),
+    ]
+
+
+@pytest.mark.parametrize("appended", [False, True], ids=["changed-dataset", "appended-rows"])
+def test_dataset_mismatch_is_rejected_before_restore_and_weight_sync(monkeypatch, appended: bool) -> None:
+    from training.utils.checkpoints import ResumeInfo
+    from training.utils.dataloader import CursorState, dataset_signature
+
+    rows = [{"id": 0}, {"id": 1}]
+    saved_rows = rows[:1] if appended else [{"id": 9}, {"id": 1}]
+    saved = CursorState(1, (), dataset_signature(saved_rows, shuffle=False, seed=0), appendable_source_rows=len(saved_rows))
+
+    events: list = []
+
+    class Checkpoints:
+        def resume(self, *, validate_cursor, **_kwargs):
+            validate_cursor(saved)
+            events.append("restore")
+            return ResumeInfo(step=1, data_consumed=1, cursor_state=saved)
+
+    def run() -> None:
+        _run_async_main_without_batches(
+            monkeypatch, Checkpoints(), events, rows=rows, global_step=1, shuffle=False, save_final_checkpoint=False
+        )
+
+    if appended:
+        run()
+        assert events[:2] == ["restore", "weight_sync"]
+    else:
+        with pytest.raises(UserConfigError, match="dataset progress does not match"):
+            run()
+        assert events == []  # neither restore nor weight sync happened
