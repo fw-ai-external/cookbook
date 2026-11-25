@@ -104,7 +104,22 @@ def _result(
     metrics: dict[str, int] | None = None,
 ) -> TITOTrajectoryArtifact:
     now = time.time()
-    grouped_turns = segment_turns or (turns,)
+    grouped_turns = []
+    for items in segment_turns or (turns,):
+        prepared = []
+        for turn in items:
+            if prepared and turn.parent_turn_id is None:
+                previous = prepared[-1]
+                history = (*previous.request.messages, previous.assistant.message)
+                request = turn.request
+                if request.messages[: len(history)] != history:
+                    request = replace(
+                        request,
+                        messages=(*history, {"role": "tool", "content": "test result"}),
+                    )
+                turn = replace(turn, request=request, parent_turn_id=previous.turn_id)
+            prepared.append(turn)
+        grouped_turns.append(tuple(prepared))
     counters = {
         "calls/total": len(turns),
         "lineage/new_segment": len(grouped_turns),
@@ -114,6 +129,7 @@ def _result(
     }
     return TITOTrajectoryArtifact(
         trajectory_id="trajectory-1",
+        lineage_mode="tree",
         serving_affinity_key_hash="hash",
         metadata={},
         status=status,  # type: ignore[arg-type]
@@ -321,6 +337,8 @@ def test_materializes_older_sdk_turns_without_sampling_support() -> None:
     second = _turn(
         "two", (1, 2, 3, 4, 5), (6,), disposition="append", prefix_match_tokens=4
     )
+    result = _result((first, second), (_attempt("one"), _attempt("two")))
+    segment = result.segments[0]
     older_turns = tuple(
         SimpleNamespace(
             exact_checkpoint_ids=turn.exact_checkpoint_ids,
@@ -330,11 +348,10 @@ def test_materializes_older_sdk_turns_without_sampling_support() -> None:
                 if field.name != "top_sampling_references"
             },
         )
-        for turn in (first, second)
+        for turn in segment.turns
     )
-    run = materialize_tito_trajectory(
-        _result(older_turns, (_attempt("one"), _attempt("two"))), reward=1.0
-    )
+    result = replace(result, segments=(replace(segment, turns=older_turns),))
+    run = materialize_tito_trajectory(result, reward=1.0)
 
     assert len(run.segments) == 1
     assert run.segments[0].tokens == [1, 2, 3, 4, 5, 6]
@@ -521,6 +538,7 @@ def test_cross_segment_continuation_proves_prior_ambiguous_turn_visible() -> Non
             {"role": "user", "content": "next"},
         ),
     )
+    second = replace(second, parent_turn_id=first.turn_id)
     run = materialize_tito_trajectory(
         _result(
             (first, second),
@@ -730,30 +748,24 @@ def test_checkpoint_trim_across_a_prompt_suffix_charges_only_completions() -> No
     _assert_coverage_conserved(run)
 
 
-def test_visible_turns_after_a_visibility_break_are_charged_as_lost() -> None:
-    first = _turn("one", (1, 2), (3, 4))
-    hidden = _turn("hidden", (1, 2, 3, 4, 5), (6, 7))
-    third = _turn("three", (9, 10), (11, 12))
-    run = materialize_tito_trajectory(
-        _result(
-            (first, hidden, third),
-            (
-                _attempt("one"),
-                _attempt("hidden", emission="ambiguous"),
-                _attempt("three"),
-            ),
-            segment_turns=((first, hidden, third),),
-        ),
-        reward=1.0,
-    )
+def test_materialization_rejects_linear_artifacts_from_older_sdks() -> None:
+    turn = _turn("one", (1, 2), (3, 4))
+    result = replace(_result((turn,), (_attempt("one"),)), lineage_mode="linear")
+    with pytest.raises(DiscardTrajectoryError) as failure:
+        materialize_tito_trajectory(result, reward=1.0)
+    assert "TITO training requires a tree artifact" in str(failure.value.__cause__)
 
-    assert [sample.tokens for sample in run.segments] == [[1, 2, 3, 4]]
-    coverage = run.metadata["tito_metrics"]
-    assert coverage["tito/coverage/lost_invisible"] == 2
-    # The third turn is visible but unreachable past the break; its tokens
-    # were dropped from training and must be attributed.
-    assert coverage["tito/coverage/lost_break_dropped"] == 2
-    _assert_coverage_conserved(run)
+
+def test_materialization_rejects_a_missing_parent_in_a_tree_segment() -> None:
+    first = _turn("one", (1, 2), (3, 4))
+    second = _turn("two", (1, 2, 3, 4, 5), (6, 7))
+    result = _result((first, second), (_attempt("one"), _attempt("two")))
+    segment = result.segments[0]
+    broken = replace(segment.turns[1], parent_turn_id=None)
+    result = replace(result, segments=(replace(segment, turns=(first, broken)),))
+    with pytest.raises(DiscardTrajectoryError) as failure:
+        materialize_tito_trajectory(result, reward=1.0)
+    assert "does not continue its exact prior checkpoint" in str(failure.value.__cause__)
 
 
 def test_invisible_turn_tokens_are_counted_as_lost() -> None:
@@ -1305,13 +1317,10 @@ def test_tree_confirms_the_parent_across_segments_and_masks_the_shared_prefix() 
         ),
         parent_turn_id=root.turn_id,
     )
-    artifact = replace(
-        _result(
-            (root, unrelated, child),
-            (_attempt("child"),),
-            segment_turns=((root,), (unrelated,), (child,)),
-        ),
-        lineage_mode="tree",
+    artifact = _result(
+        (root, unrelated, child),
+        (_attempt("child"),),
+        segment_turns=((root,), (unrelated,), (child,)),
     )
     run = materialize_tito_trajectory(artifact, reward=1.0)
     assert [(s.tokens, s.loss_mask) for s in run.segments] == [
@@ -1357,13 +1366,10 @@ def test_tree_materializes_two_branches_and_charges_each_completion_once() -> No
         11,
         True,
     )
-    artifact = replace(
-        _result(
-            (root, left, right, left_leaf, right_leaf),
-            (_attempt("left-leaf"), _attempt("right-leaf")),
-            segment_turns=((root, left, left_leaf), (right, right_leaf)),
-        ),
-        lineage_mode="tree",
+    artifact = _result(
+        (root, left, right, left_leaf, right_leaf),
+        (_attempt("left-leaf"), _attempt("right-leaf")),
+        segment_turns=((root, left, left_leaf), (right, right_leaf)),
     )
     run = materialize_tito_trajectory(artifact, reward=0.5)
     assert [(s.tokens, s.loss_mask) for s in run.segments] == [

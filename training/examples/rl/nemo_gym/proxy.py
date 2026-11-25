@@ -184,7 +184,11 @@ class RecordingChatProxy:
             max_output_tokens=self._max_sample_tokens,
             sampling_defaults=defaults,
             call_classifier=self._classify,
-            default_drift_policy=TrajectoryDriftPolicy(max_masked_tokens=0, on_other_mismatch="new_segment"),
+            default_drift_policy=TrajectoryDriftPolicy(
+                max_masked_tokens=0,
+                on_other_mismatch="new_segment",
+                lineage_mode="tree",  # Select tree on the minimum supported SDK as well.
+            ),
             failure_trace_config=self._failure_trace_config,
         )
         await self._sidecar.start()

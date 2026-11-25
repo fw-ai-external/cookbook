@@ -374,6 +374,8 @@ def _materialize_tito_trajectory(
     """
     if max_context_tokens is not None and max_context_tokens < 1:
         raise ValueError("max_context_tokens must be positive")
+    if result.lineage_mode != "tree":
+        raise ValueError("TITO training requires a tree artifact. Recapture the rollout with tree lineage.")
     visible = set(harness_visible_turn_ids or ())
     abandoned = set(harness_abandoned_turn_ids or ())
     turns = [turn for segment in result.segments for turn in segment.turns]

@@ -197,6 +197,7 @@ def _write_artifact(root: Path, *, routing: bool) -> HarborTrialOutcome:
         upstream_attempts=1,
     )
     artifact = TITOTrajectoryArtifact(
+        lineage_mode="tree",
         trajectory_id="trajectory",
         serving_affinity_key_hash="hash",
         metadata={"nested": {"value": [1, "text"]}},
