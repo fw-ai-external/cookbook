@@ -73,5 +73,6 @@ def smoke_config(
         weight_decay=0.0,
         shuffle=False,
         snapshot_prefix="countdown-smoke",
+        log_path=str(run_dir),
         metrics_file=str(Path(run_dir) / "metrics.jsonl"),
     )

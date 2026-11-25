@@ -31,11 +31,10 @@ logger = logging.getLogger(__name__)
 
 
 def _max_data_consumed(payload: dict) -> int:
-    entries = payload.get("checkpoints", payload)
-    return max(
-        int(value["data_consumed"] if isinstance(value, dict) else value)
-        for value in entries.values()
-    )
+    from training.utils.checkpoint_manifest import decode_dataloader_manifest
+    states, _ = decode_dataloader_manifest(json.dumps(payload), DATALOADER_BASE_NAME)
+    return max(state.data_consumed for state in states.values())
+
 
 
 _TRAINER_CLEANUP_STATES = {

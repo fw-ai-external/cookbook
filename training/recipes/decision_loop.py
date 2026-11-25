@@ -41,6 +41,7 @@ from training.utils import (
     validate_config,
     wandb_finish,
 )
+from training.utils.dataloader import CursorState
 from training.utils.checkpoints import (
     DEFAULT_DCP_SAVE_INTERVAL,
     TrainingCheckpoints,
@@ -337,6 +338,7 @@ def main(config: Config) -> dict:
 
         # -- Resume, optimizer and schedule, as sft_loop ------------------------------------------
         resume = ckpt.resume(
+            validate_cursor=CursorState.require_contiguous,
             init_from_checkpoint=cfg.init_from_checkpoint,
             warm_start_from_adapter=cfg.warm_start_from_adapter,
             prefer_current_run=cfg.prefer_current_run_checkpoint,

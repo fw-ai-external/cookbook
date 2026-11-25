@@ -80,11 +80,10 @@ reward (a discarded trajectory counts as an unsolved attempt). Holdout
 evaluation runs at the start, every `--evaluation-interval` steps, and at the
 end; it never touches the selector.
 
-The run directory receives `metrics.jsonl`, `selector-state.json`,
-`task-selections.json`, and `run-state.json`. Continue on new resources by
-passing `--resume-from`, `--row-offset`, `--step-offset`, and
-`--selector-state-in` together (plus the prior `--wandb-run-id` when W&B is
-enabled).
+Keep the original `--run-dir` with its `dataloader.json`. To continue on new
+resources, pass the saved `--resume-from` reference and `--selector-state-in`
+from the matching run, plus the prior `--wandb-run-id` when W&B is enabled.
+Only historical runs without a committed cursor use manual row and step offsets.
 
 Complete accepted groups submit as soon as they are ready; one optimizer update
 follows all successful backwards in the window.

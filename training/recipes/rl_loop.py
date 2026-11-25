@@ -67,7 +67,6 @@ from training.utils import (
 from training.utils.checkpoints import TrainingCheckpoints, validate_warm_start_config
 from training.utils.data import compute_advantages
 from training.utils.dataloader import CursorDataLoader, CursorState
-from training.utils.errors import UserConfigError
 from training.utils.logging import finish_metrics_on_exit, log_run_resources
 from training.utils.metrics import sampler_metrics, weight_sync_metrics
 from training.utils.rl.algorithm import grpo, server_reinforce
@@ -328,15 +327,11 @@ async def main(
             lora_rank=cfg.lora_rank,
         )
 
-        def check_resume_cursor(cursor: CursorState) -> None:
-            if cursor.resolved_ranges:
-                raise UserConfigError("Resume a checkpoint with sparse row progress using async_rl_loop.")
-
         resume_info = await run_in_thread(
             checkpoint.resume,
             init_from_checkpoint=cfg.init_from_checkpoint,
             warm_start_from_adapter=cfg.warm_start_from_adapter,
-            validate_cursor=check_resume_cursor,
+            validate_cursor=CursorState.require_contiguous,
         )
         step_offset = resume_info.step if resume_info else 0
         prior_rows_consumed = resume_info.data_consumed if resume_info else 0

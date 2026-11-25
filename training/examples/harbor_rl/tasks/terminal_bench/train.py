@@ -136,6 +136,7 @@ def build_config(args: argparse.Namespace, *, run_dir: Path, run_name: str) -> C
         sampling_steps_ahead=args.sampling_steps_ahead,
         sample_timeout=args.sample_timeout,
         snapshot_prefix=run_name,
+        log_path=str(run_dir),
         metrics_file=str(run_dir / "metrics.jsonl"),
         wandb=WandBConfig(entity=args.wandb_entity, project=args.wandb_project, run_name=run_name),
     )

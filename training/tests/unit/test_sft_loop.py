@@ -1626,6 +1626,13 @@ def test_cursorless_resume_skips_batches_only_with_established_provenance(
     ]
     checkpoints = TrainingCheckpoints(Mock(), control_plane, trainer_id="trainer-1", log_path=str(log_path))
     events = []
+    if manifest is None:
+        from training.utils.errors import UserConfigError
+        with pytest.raises(UserConfigError, match="no committed client recovery"):
+            _run_main_with_fake_trainer(tmp_path, monkeypatch, resume_info=None, checkpoints=checkpoints,
+                                        init_from_checkpoint=init_from_checkpoint, events=events)
+        assert "train" not in events
+        return
     with caplog.at_level(logging.WARNING):
         _, _, result = _run_main_with_fake_trainer(
             tmp_path,

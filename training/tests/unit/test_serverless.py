@@ -177,7 +177,7 @@ def test_caller_owned_runtime_keeps_clients_open_and_uses_its_account(monkeypatc
     else:
         actual, _, checkpoint, session_id, _ = setup()
         assert actual is service and session_id == "ts-1234"
-        assert checkpoint._fw_client._account_id == "owned-account"
+        assert checkpoint._fw_client.account_id == "owned-account"
         assert checkpoint._on_checkpoint_saved == runtime.checkpoint_saved
     service.close.assert_not_called()
     assert not cp_client.closed

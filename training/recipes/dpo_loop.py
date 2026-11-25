@@ -90,6 +90,7 @@ from training.utils import (
     validate_config,
     wandb_finish,
 )
+from training.utils.dataloader import CursorState
 from training.utils.checkpoints import (
     TrainingCheckpoints,
     log_checkpoint_plan,
@@ -1129,6 +1130,7 @@ def main(
             warm_start_from_adapter=cfg.warm_start_from_adapter,
             prefer_current_run=cfg.prefer_current_run_checkpoint,
             strict_resume=cfg.strict_resume,
+            validate_cursor=CursorState.require_contiguous,
         )
         step_offset = resume_info.step if resume_info else 0
         log_metrics({"train/step": step_offset}, step=step_offset)

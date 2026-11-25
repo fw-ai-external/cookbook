@@ -56,6 +56,7 @@ def _assert_trainer_accepts(datum) -> None:
 
 
 class _ControlPlane:
+    account_id = "test"
     """Fake service, trainer client, and control-plane checkpoint list, keyed by the names the loop saves."""
 
     accelerator_type = accelerator_count = training_profile = None

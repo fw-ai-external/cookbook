@@ -50,10 +50,10 @@ class ServerlessCheckpointClient:
 
     def __init__(self, fw_client: FireworksClient, account_id: str) -> None:
         self._fw = fw_client
-        self._account_id = account_id
+        self.account_id = account_id
 
     def _session_name(self, session_id: str) -> str:
-        return f"accounts/{self._account_id}/trainingSessions/{session_id}"
+        return f"accounts/{self.account_id}/trainingSessions/{session_id}"
 
     def list_checkpoints(self, job_id: str, *, page_size: int = 200) -> list[dict]:
         # ``job_id`` is the TrainingCheckpoints trainer_id, which is the

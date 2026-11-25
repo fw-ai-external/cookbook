@@ -126,81 +126,19 @@ Those tools take RLOR job IDs, not serverless session IDs. See the
 
 ## `dataloader.json`
 
-Written to `{log_path}/dataloader.json` as a versioned recovery manifest:
+Each successful resumable save binds a trainer reference to the recipe step and dataset cursor in `{log_path}/dataloader.json`. Use a separate log directory for each independent training run and retain it with the checkpoint.
 
 ```json
-{"schema_version": 1, "checkpoints": {"step-10": {"step": 10, "data_consumed": 40}}}
+{"schema_version":3,"checkpoints":{"trainer-id:step-10":{"step":10,"cursor_state":{"data_consumed":40,"resolved_ranges":[],"source_signature":null}}}}
 ```
 
-SFT, DPO, and synchronous RL write this version 1 format, which the previous
-Cookbook release also reads, so those runs can roll back to it. The async RL
-recipe writes version 2 for every checkpoint, because each entry stores a
-loader snapshot: the contiguous cursor, rows resolved beyond it, and a
-dataset-order fingerprint. A manifest becomes version 2 as soon as one entry
-has a snapshot. Earlier Cookbook releases reject version 2 with a configuration
-error instead of misreading it. To run an async RL job on an older release,
-use a new `log_path`; its data cursor then restarts at row 0. Resume
-checkpoints with rows resolved beyond the contiguous prefix with async RL;
-synchronous RL rejects them before restoring model or optimizer state.
+Dedicated entries use `<trainer_job_id>:<saved name>`. Serverless entries use `<account>/<run>/<saved name>`. The trainer's save response supplies the checkpoint name. Resume reads the matching entry before loading weights and optimizer state. Missing or malformed current state stops an exact resume. A saved row cursor of zero resumes at row zero.
 
-Dedicated async RL uses simple row-level recovery. On a full resume, it skips
-rows recorded as resolved in that checkpoint. It reruns each remaining row
-from its original prompt, including rollouts that were still running or had
-finished generation and were waiting for training.
+Both async RL recipes also save any committed ranges beyond the contiguous prefix and the dataset signature. They skip those ranges on restart and reissue unfinished rows. Keep the original dataset order, shuffle settings and seed. Appending rows is supported for a single unshuffled epoch when the original prefix matches. Other recipes store an empty range list for contiguous progress.
 
-Keep the dataset and its ordering settings (`max_rows`, `epochs`, `shuffle`,
-`seed`) fixed when resuming. Checkpoints from a single unshuffled epoch also
-allow a longer source when its full saved prefix matches; this requires a
-checkpoint that stored the original row count. Async RL rejects a mismatch as a
-configuration error before restoring model or optimizer state and before the
-first weight sync. In-memory Python rows
-containing objects that cannot be serialized need stable, unique row IDs for
-the fingerprint to detect reordering. Without IDs, those rows are identified by
-their positions.
+Dedicated trainers can overwrite a physical step directory. Before a save, the Cookbook fences entries the write could replace, then restores unaffected entries when the trainer acknowledges its exact path. An acknowledged optimizer update protects the last saved physical step from the next write. Without that acknowledgement the last step can be overwritten, so an interrupted save leaves only provably unaffected entries eligible for recovery. The optimizer result never determines the dataset cursor. If persisting the cursor fails after acknowledgement, retry the same save in the same process to commit the original cursor and checkpoint. Auto-resume selects the newest committed pair present on the trainer. The manifest retains up to 20 entries.
 
-The unversioned `{checkpoint_name: data_consumed}` format and scalar entries
-in transitional v1 files are deprecated. Resume and complete a resumable save
-with this Cookbook version to rewrite the cursor in a versioned manifest.
-The legacy reader will be retired after a Cookbook release with the migration
-warning.
-
-The cursor entry uses the exact DCP name returned by the trainer. Dedicated
-trainers choose their physical checkpoint name from the optimizer step.
-Before writing, the Cookbook temporarily invalidates entries that could
-refer to an overwritten DCP. Once the trainer confirms the saved path, it
-restores the unaffected entries. If the write outcome is unknown, only
-previous entries known to precede the write are eligible to resume. SFT,
-DPO, and async RL keep the last saved or loaded checkpoint eligible once
-the trainer reports a subsequent optimizer update. A same-step save or an
-unconfirmed update can still invalidate that checkpoint. Existing DCPs and
-dataloader manifests use the same resume paths and formats.
-
-Async RL waits for the control plane to list that exact name and retries
-transient listing errors without using the client clock. If the DCP was
-saved but its entry could not be committed, retrying with the same name in
-the same process commits the original DCP and cursor. If this happens at
-the final async RL checkpoint after training, the recipe still exports the
-sampler and optionally promotes it, then raises `CheckpointCommitError`.
-Auto-resume requires a previously committed recovery point.
-
-With a versioned manifest, only checkpoints with committed entries are
-complete recovery points: auto-resume ignores unfinished saves, and explicit
-optimizer-preserving restore rejects a missing entry rather than resetting the
-cursor. Managed serverless resume also selects the newest complete
-checkpoint/cursor pair before rotating sessions.
-
-An SFT or DPO checkpoint without a row cursor (saved before `dataloader.json`
-existed, or found on a reattached trainer whose `log_path` is new) restores the
-weights, optimizer, and step number, and restarts data at row 0 with a warning.
-Nothing shows that such a checkpoint used the current dataset and batching. If
-it came from an earlier run of the same trainer with the same dataset and
-batching, pass `init_from_checkpoint="<trainer_job_id>:<checkpoint>"`; the
-recipe then skips the batches that step already trained. Keep the dataset
-order, batch size, SFT seed, length grouping, and render worker mode fixed
-across that restart. When a committed cursor exists, it alone sets the data
-position.
-
-Bounded to the newest 20 entries. There is no `checkpoints.jsonl` — never has been, in the new model. The control plane (`FireworksClient.list_checkpoints(job_id)`) is queried at resume / promote time for everything else.
+**Deprecated formats.** The compatibility reader accepts unversioned local JSON, v1 scalar or prefix records, and v2 prefix or sparse records. A historical point restored before migration keeps its verified owner. Remaining unscoped entries are archived and cannot match a new run by basename. An old zero with unknown provenance retains its historical behavior. A historical prefix alone cannot identify rows that trained out of order. To initialize new training without a cursor, use the documented weights-only initialization.
 
 ## Caller-owned serverless SFT
 
@@ -314,25 +252,14 @@ Priority inside `TrainingCheckpoints.resume` (highest first):
    restores weights, optimizer, recipe step, and the local dataset cursor.
    Dedicated bare/cross-job references restore weights and optimizer but
    start at recipe step/cursor 0. Serverless cross-run references restore the
-   recipe cursor when matching client state remains at the same `log_path`;
-   without a manifest they initialize a new recipe position at 0.
+   recipe cursor from the matching entry at the same `log_path`. A missing
+   entry stops continuation before trainer state is loaded.
 2. Newest resumable row on the control plane for the current trainer — auto-resume.
 3. `warm_start_from_adapter` — fresh start with adapter weights.
 4. None — fresh start from `base_model`.
 
 Auto-resume propagates checkpoint-listing failures; retry after the API recovers.
-When `dataloader.json` contains committed recovery state but the current trainer
-has no resumable checkpoint, the run starts fresh with a warning, or fails with
-`strict_resume=True` (recipe config `strict_resume`), which supervised
-continuation uses so progress is never reset silently. Explicit
-`init_from_checkpoint` keeps the priority above.
-
-With `prefer_current_run=True` (recipe config `prefer_current_run_checkpoint`),
-listing failures also stop a cross-run continuation, even when an explicit
-checkpoint is provided. A newer run can replace the same logical key in
-`dataloader.json`, so its cursor cannot establish that the older checkpoint is
-safe to load. Retry after listing recovers. Explicit initialization without
-this preference does not list checkpoints.
+A current committed cursor with no matching resumable checkpoint raises an error. An explicit v3 reference selects its own cursor even when another run used the same checkpoint name. An orchestrator may explicitly set `prefer_current_run_checkpoint=True` to continue its current run from its latest committed pair. The previous `strict_resume=False` behavior applies only to deprecated, unscoped recovery records.
 
 **Constraints (enforced by `validate_warm_start_config`):**
 
@@ -344,10 +271,10 @@ Exposed by `sft_loop`, `dpo_loop`, `orpo_loop`, `rl_loop` and `async_rl_loop`.
 ## Cross-run resume
 
 Auto-resume (priority 2) is **scoped to one trainer job**. If you re-run with the
-same `log_path` but provision a fresh trainer, the new trainer's `list_checkpoints`
-is empty and resume falls through to a fresh start (with a warning), or fails
-under `strict_resume=True`. Reattach the original trainer, or explicitly
-initialize from a checkpoint, to continue instead.
+same `log_path` but provision a fresh trainer, the Cookbook stops when the
+directory contains committed v3 progress and the trainer has no matching
+checkpoint. Reattach the original trainer for full continuation, or use a new
+log directory for a fresh run.
 
 For a full continuation, pin both invocations to the same trainer via
 `cfg.trainer.job_id`, keep the same `log_path`, and use auto-resume. An explicit

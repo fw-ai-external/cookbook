@@ -74,7 +74,7 @@ from training.utils import (
     wandb_finish,
 )
 from training.utils.checkpoints import TrainingCheckpoints
-from training.utils.dataloader import CursorDataLoader
+from training.utils.dataloader import CursorDataLoader, CursorState
 from training.utils.metrics import weight_sync_metrics
 from training.utils.rl.algorithm.sao import (
     adaptive_gae_lambdas,
@@ -400,8 +400,8 @@ def main(
             log_path=str(Path(cfg.log_path) / "critic"),
             lora_rank=cfg.critic_lora_rank,
         )
-        actor_resume = actor_checkpoint.resume(init_from_checkpoint=cfg.actor_init_from_checkpoint)
-        critic_resume = critic_checkpoint.resume(init_from_checkpoint=cfg.critic_init_from_checkpoint)
+        actor_resume = actor_checkpoint.resume(init_from_checkpoint=cfg.actor_init_from_checkpoint, validate_cursor=CursorState.require_contiguous)
+        critic_resume = critic_checkpoint.resume(init_from_checkpoint=cfg.critic_init_from_checkpoint, validate_cursor=CursorState.require_contiguous)
         step_offset, prior_rows_consumed = resume_position(actor_resume, critic_resume)
 
         if publish_weights is not None:

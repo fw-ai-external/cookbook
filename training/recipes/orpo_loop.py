@@ -72,6 +72,7 @@ from training.utils import (
     validate_config,
     wandb_finish,
 )
+from training.utils.dataloader import CursorState
 from training.utils.checkpoints import (
     DEFAULT_DCP_SAVE_INTERVAL,
     TrainingCheckpoints,
@@ -333,6 +334,7 @@ def main(
         )
 
         resume_info = ckpt.resume(
+            validate_cursor=CursorState.require_contiguous,
             init_from_checkpoint=cfg.init_from_checkpoint,
             warm_start_from_adapter=cfg.warm_start_from_adapter,
         )

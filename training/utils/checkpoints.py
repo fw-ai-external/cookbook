@@ -52,15 +52,17 @@ import training.utils.fileio as fileio
 from training.utils.checkpoint_manifest import (
     CheckpointClientState as CheckpointClientState,
     DATALOADER_SCHEMA_VERSION as DATALOADER_SCHEMA_VERSION,
-    decode_dataloader_manifest,
+    DATALOADER_BASE_NAME as DATALOADER_BASE_NAME,
+    DATALOADER_HISTORY_KEEP as DATALOADER_HISTORY_KEEP,
+    commit_cursor,
+    read_manifest,
     encode_dataloader_manifest,
-    step_from_name,
+    SavedCursor,
 )
+from training.utils.checkpoint_legacy import LegacyCheckpoint, legacy_by_name, legacy_resume_batches
 from training.utils.dataloader import CursorState
 from training.utils.errors import UserConfigError
 
-DATALOADER_BASE_NAME = "dataloader.json"
-DATALOADER_HISTORY_KEEP = 20
 
 _RESUMABLE_TYPE_SUFFIXES = ("TRAINING", "TRAINING_LORA")
 
@@ -130,8 +132,8 @@ class CheckpointCommitError(RuntimeError):
 @dataclass
 class _SavedDcp:
     path: str
-    logical_name: str | None = None
     pending_client_state: CheckpointClientState | None = None
+    pending_manifest: dict[str, SavedCursor] | None = None
 
 
 class _CheckpointLister(Protocol):
@@ -288,7 +290,6 @@ _SESSION_SUFFIX_RE = re.compile(r"-[0-9a-f]{8}$")
 _RUN_SCOPED_NAME_RE = re.compile(r"^run-[0-9a-f]{32}[:-](.+)$")
 _PROMOTABLE_FRESHNESS_TOLERANCE_S = 10.0
 _PROMOTE_LIST_ATTEMPTS = 3
-_CONFIRM_LIST_ATTEMPTS = 3
 
 
 def _logical_name(short: str) -> str:
@@ -534,10 +535,10 @@ class TrainingCheckpoints:
         self._save_appear_timeout_s = save_appear_timeout_s
         self._save_stabilize_s = save_stabilize_s
         self._save_poll_s = save_poll_s
+        self.last_optimizer_result = None
+        self._restored_legacy: dict[str, LegacyCheckpoint] = {}
         self._saved_dcps: dict[str, _SavedDcp] = {}
         self._superseded_dcp_names: set[str] = set()
-        self._legacy_recovery: tuple[str, CheckpointClientState] | None = None
-        self.last_optimizer_result = None
         self._last_local_dcp: str | None = None
         self._confirmed_promotable: dict | None = None
         self._on_checkpoint_saved = on_checkpoint_saved
@@ -588,13 +589,13 @@ class TrainingCheckpoints:
 
         if data_consumed is not None and cursor_state is not None:
             raise ValueError("pass either data_consumed or cursor_state")
-        if cursor_state is not None:
-            data_consumed = cursor_state.data_consumed
-        client_state = (
-            CheckpointClientState(step_from_name(name), data_consumed, cursor_state)
-            if resumable and data_consumed is not None
-            else None
-        )
+        if data_consumed is not None:
+            cursor_state = CursorState(data_consumed)
+        client_state = None
+        if resumable and cursor_state is not None:
+            if not re.fullmatch(r"step-[0-9]+", name):
+                raise ValueError("A save with a dataset cursor requires a step-N recipe name.")
+            client_state = CheckpointClientState(int(name[5:]), cursor_state)
 
         dcp = None
         if resumable:
@@ -602,6 +603,8 @@ class TrainingCheckpoints:
                 raise RuntimeError(f"Checkpoint {name!r} might have been superseded by a later dedicated save.")
             dcp = self._saved_dcps.get(name)
             if dcp is None:
+                if any(saved.pending_manifest is not None for saved in self._saved_dcps.values()):
+                    raise CheckpointCommitError("Retry the previous acknowledged save before writing another checkpoint.")
                 previous, retained = self._prepare_dataloader_manifest(client_state)
                 uncertain = {
                     key: old for key, old in self._saved_dcps.items()
@@ -610,38 +613,41 @@ class TrainingCheckpoints:
                 for key in uncertain:
                     del self._saved_dcps[key]
                 self._superseded_dcp_names.update(uncertain)
+                self.last_optimizer_result = None
                 t0 = time.monotonic()
                 logger.info("Saving DCP checkpoint '%s'...", name)
-                self.last_optimizer_result = None
                 saved = self._client.save_state(name)
                 dcp = self._saved_dcps[name] = _SavedDcp(saved.path, pending_client_state=client_state)
-                logical = self._dcp_logical_name(_short_name(dcp.path))
+                logical = self._saved_name(dcp.path)
                 if not self._serverless:
                     self._last_local_dcp = logical
                     for key, old in uncertain.items():
                         if self._dcp_logical_name(_short_name(old.path)) != logical:
                             self._saved_dcps[key] = old
                             self._superseded_dcp_names.remove(key)
-                if previous != retained or logical in previous:
-                    # The acknowledged path identifies the only possible overwrite.
-                    try:
-                        self._write_all_dataloader({k: v for k, v in previous.items() if k != logical})
-                    except Exception as error:
-                        raise CheckpointCommitError(
-                            f"Checkpoint {name!r} was saved, but its recovery state was not committed."
-                        ) from error
+                overwritten = {logical, self._checkpoint_ref(logical)}
+                if previous != retained or overwritten.intersection(previous):
+                    dcp.pending_manifest = {k: v for k, v in previous.items() if k not in overwritten}
                 logger.info("DCP checkpoint '%s' saved (%.1fs)", name, time.monotonic() - t0)
             else:
                 # A periodic and final save at the same step share one DCP.
                 logger.info("DCP checkpoint '%s' already saved by this run — skipping redundant save.", name)
 
+            if dcp.pending_manifest is not None:
+                try:
+                    self._write_all_dataloader(dcp.pending_manifest)
+                except Exception as error:
+                    raise CheckpointCommitError(
+                        f"Checkpoint {name!r} was saved, but its recovery state was not committed."
+                    ) from error
+                dcp.pending_manifest = None
             if client_state is not None:
                 # Retry a partial commit with the immutable state originally
                 # bound to this DCP. A later same-step save may commit drops.
                 if dcp.pending_client_state is None:
                     dcp.pending_client_state = client_state
                 try:
-                    self._commit_client_state(name, dcp)
+                    self._write_dataloader(self._saved_name(dcp.path), dcp.pending_client_state)
                 except Exception as error:
                     raise CheckpointCommitError(
                         f"Checkpoint {name!r} was saved, but its recovery state was not "
@@ -735,13 +741,15 @@ class TrainingCheckpoints:
         `validate_cursor` receives the selected checkpoint's loader snapshot
         before any trainer state is loaded; raise to reject the checkpoint.
         """
-        def check_cursor(state: CheckpointClientState | None) -> None:
-            if validate_cursor is not None and state is not None and state.cursor_state is not None:
+        def check_cursor(state: SavedCursor | None) -> None:
+            if state is None or state.cursor_state is None:
+                return
+            if validate_cursor is not None:
                 validate_cursor(state.cursor_state)
 
-        self._legacy_recovery = None
-        self.last_optimizer_result = None
         self._last_local_dcp = None
+        self.last_optimizer_result = None
+        self._restored_legacy.clear()
         self._saved_dcps.clear()
         self._superseded_dcp_names.clear()
         validate_warm_start_config(
@@ -768,22 +776,18 @@ class TrainingCheckpoints:
             # A replacement run should continue from its own checkpoints once
             # any exist. The explicit cross-run ref is only the previous attempt.
             client_states, manifest_is_versioned = self._read_all_dataloader()
-            # A newer run can overwrite the same logical manifest key, so its
-            # cursor cannot prove that the older explicit ref is safe to load.
-            latest = self._latest_resumable(
-                committed_names=set(client_states) if manifest_is_versioned else None,
+            # An orchestrator explicitly requested continuation of its current run.
+            if self._latest_resumable(
+                committed=(client_states, manifest_is_versioned) if manifest_is_versioned else None,
                 raise_if_uncommitted=False,
-            )
-            if latest:
+            ):
                 explicit_ref = None
 
         if explicit_ref:
             ref = explicit_ref
             if ref.restore_recipe_state and restore_optimizer:
-                state, manifest_is_versioned = self._read_dataloader(
-                    ref.checkpoint_name
-                )
-                if state is None and manifest_is_versioned:
+                state = self._read_dataloader(ref.checkpoint_name)
+                if state is None:
                     raise UserConfigError(
                         "Checkpoint "
                         f"{ref.checkpoint_name!r} has no committed client recovery "
@@ -800,11 +804,10 @@ class TrainingCheckpoints:
                 self._client.load_state_with_optimizer(path)
                 logger.info("Checkpoint loaded: %s (%.1fs)", path, time.time() - t0)
                 return self._resume_local_checkpoint(ref.checkpoint_name, state, explicit=True)
-            logical_name = ref.checkpoint_name.rsplit("/", 1)[-1]
             carried_state = None
             if self._serverless and "/" in ref.checkpoint_name and restore_optimizer:
-                carried_state, manifest_is_versioned = self._read_dataloader(logical_name)
-                if carried_state is None and manifest_is_versioned:
+                carried_state = self._read_dataloader(ref.checkpoint_name)
+                if carried_state is None:
                     raise UserConfigError(
                         f"Checkpoint {ref.checkpoint_name!r} has no committed client "
                         "recovery state. Choose a checkpoint present in dataloader.json "
@@ -834,6 +837,8 @@ class TrainingCheckpoints:
                 self._client.load_state(path)
             logger.info("Checkpoint loaded (%.1fs)", time.time() - t0)
             if carried_state is not None:
+                if isinstance(carried_state, LegacyCheckpoint):
+                    self._restored_legacy[ref.checkpoint_name] = carried_state
                 return ResumeInfo(
                     step=carried_state.step,
                     data_consumed=carried_state.data_consumed,
@@ -848,12 +853,14 @@ class TrainingCheckpoints:
 
         client_states, manifest_is_versioned = self._read_all_dataloader()
         latest = self._latest_resumable(
-            committed_names=set(client_states) if manifest_is_versioned else None
+            committed=(client_states, manifest_is_versioned) if manifest_is_versioned else None
         )
         if latest:
             short = _short_name(latest["name"])
             logical = self._dcp_logical_name(short)
-            state = client_states.get(logical)
+            state = self._state_for_ref((client_states, manifest_is_versioned), logical)
+            if state is None:
+                raise UserConfigError(f"Checkpoint {logical!r} has no committed client recovery state in dataloader.json.")
             check_cursor(state)
             # In serverless mode the pooled multi-session trainer namespaces
             # checkpoints under the current run/session itself and rejects a
@@ -871,7 +878,7 @@ class TrainingCheckpoints:
             return self._resume_local_checkpoint(logical, state, explicit=False)
 
         if client_states:
-            if strict_resume:
+            if strict_resume or any(isinstance(state, CheckpointClientState) for state in client_states.values()):
                 raise UserConfigError(
                     "Client recovery state exists in dataloader.json, but the current "
                     "trainer has no resumable checkpoint. Reattach the original trainer "
@@ -982,67 +989,6 @@ class TrainingCheckpoints:
             rows = [r for r in rows if self._trainer_logical_name(_short_name(r["name"])) in names]
         return _newest_first(rows)
 
-    def _commit_client_state(self, name: str, dcp: _SavedDcp) -> None:
-        """Commit the immutable state bound to ``dcp``."""
-        pending = dcp.pending_client_state
-        assert pending is not None
-        if dcp.logical_name is None:
-            if pending.cursor_state is not None:
-                # Async cursors key on the exact saved DCP; never a guess.
-                dcp.logical_name = self._confirm_saved_dcp(dcp.path)
-            else:
-                dcp.logical_name = self._dcp_logical_name(_short_name(dcp.path))
-            if dcp.logical_name != name:
-                logger.info(
-                    "DCP server-stored name %r differs from caller name %r; "
-                    "dataloader.json keyed on server name for resume alignment.",
-                    dcp.logical_name,
-                    name,
-                )
-        self._write_dataloader(dcp.logical_name, pending)
-
-    def _confirm_saved_dcp(self, path: str) -> str:
-        """Verify the acknowledged DCP name without comparing client and server clocks."""
-        expected = self._dcp_logical_name(_short_name(path))
-
-        def listed() -> bool:
-            return any(
-                _is_resumable_row(row)
-                and self._row_matches_current_run(row)
-                and self._dcp_logical_name(_short_name(row.get("name", ""))) == expected
-                for row in self._list_checkpoints()
-            )
-
-        error = None
-        deadline = time.monotonic() + self._save_appear_timeout_s
-        while True:
-            try:
-                if listed():
-                    break
-            except AttributeError as exc:
-                raise RuntimeError("Cannot confirm the saved DCP name for async recovery") from exc
-            except Exception as exc:
-                error = exc
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RuntimeError(
-                    f"Timed out waiting to confirm the saved DCP {expected!r} for async recovery"
-                ) from error
-            time.sleep(min(remaining, self._save_poll_s))
-
-        # The control plane can briefly lose the row as it consolidates listings.
-        time.sleep(self._save_stabilize_s)
-        error = None
-        for attempt in range(_CONFIRM_LIST_ATTEMPTS):
-            try:
-                if listed():
-                    return expected
-            except Exception as exc:
-                error = exc
-            if attempt + 1 < _CONFIRM_LIST_ATTEMPTS:
-                time.sleep(self._save_poll_s)
-        raise RuntimeError(f"The saved DCP {expected!r} is no longer visible for async recovery") from error
-
     def _wait_for_promotable_after_save(
         self,
         *,
@@ -1094,7 +1040,7 @@ class TrainingCheckpoints:
     def _latest_resumable(
         self,
         *,
-        committed_names: set[str] | None = None,
+        committed: tuple[dict[str, SavedCursor], int] | None = None,
         raise_if_uncommitted: bool = True,
     ) -> dict | None:
         # A failed lookup says nothing about whether recovery state exists.
@@ -1105,12 +1051,11 @@ class TrainingCheckpoints:
             if _is_resumable_row(r) and self._row_matches_current_run(r)
         ]
         rows = _newest_first(rows)
-        if committed_names is not None:
+        if committed is not None:
             committed_rows = [
                 row
                 for row in rows
-                if self._dcp_logical_name(_short_name(row.get("name", "")))
-                in committed_names
+                if self._state_for_ref(committed, self._dcp_logical_name(_short_name(row["name"]))) is not None
             ]
             if rows and not committed_rows and raise_if_uncommitted:
                 raise UserConfigError(
@@ -1198,39 +1143,16 @@ class TrainingCheckpoints:
         return None
 
     def _resume_local_checkpoint(
-        self, name: str, state: CheckpointClientState | None, *, explicit: bool
+        self, name: str, state: SavedCursor, *, explicit: bool
     ) -> ResumeInfo:
-        if state is None:
-            state = CheckpointClientState(step_from_name(name), 0)
-            self._legacy_recovery = (name, state)
+        if isinstance(state, LegacyCheckpoint) and (not self._serverless or self._current_run_id):
+            self._restored_legacy[self._checkpoint_ref(name)] = state
         if not self._serverless:
             self._last_local_dcp = self._dcp_logical_name(_short_name(name))
-        legacy_batches = 0
-        if state.step and not state.data_consumed and state.cursor_state is None:
-            # The optimizer step locates the next batch only if the checkpoint
-            # came from this dataset and batching. A trainer reattached with a
-            # fresh log_path cannot show that, so only an explicit reference
-            # to this trainer's checkpoint opts in.
-            if explicit:
-                legacy_batches = state.step
-                logger.warning(
-                    "Checkpoint %r has no row cursor. Recovering the data position from "
-                    "optimizer step %d; this requires the original dataset order and batching.",
-                    name,
-                    state.step,
-                )
-            else:
-                ref = name if self._serverless else f"{self._trainer_id}:{name}"
-                logger.warning(
-                    "Checkpoint %r has no row cursor in %s. Training continues from optimizer "
-                    "step %d with data from row 0. If this checkpoint came from an earlier run "
-                    "of this trainer with the same dataset and batching, rerun with "
-                    "init_from_checkpoint=%r to skip the batches it already trained.",
-                    name,
-                    self._dataloader_path(),
-                    state.step,
-                    ref,
-                )
+        legacy_batches = legacy_resume_batches(
+            name, state, explicit=explicit, trainer_id=self._trainer_id,
+            serverless=self._serverless, path=self._dataloader_path(),
+        ) if isinstance(state, LegacyCheckpoint) else 0
         return ResumeInfo(
             step=state.step,
             data_consumed=state.data_consumed,
@@ -1242,12 +1164,12 @@ class TrainingCheckpoints:
     def _dataloader_path(self) -> str:
         return fileio.join(self._log_path, DATALOADER_BASE_NAME)
 
-    def _read_all_dataloader(self) -> tuple[dict[str, CheckpointClientState], bool]:
+    def _read_all_dataloader(self) -> tuple[dict[str, SavedCursor], int]:
         path = self._dataloader_path()
-        return decode_dataloader_manifest(fileio.read_text(path), path)
+        return read_manifest(path)
 
     def _write_all_dataloader(
-        self, states: dict[str, CheckpointClientState]
+        self, states: dict[str, SavedCursor]
     ) -> None:
         fileio.makedirs(self._log_path)
         fileio.write_json(self._dataloader_path(), encode_dataloader_manifest(states))
@@ -1255,9 +1177,15 @@ class TrainingCheckpoints:
     def _may_overwrite_dcp(self, name: str) -> bool:
         if self._serverless:
             return False
+        if ":" in name:
+            owner, name = name.split(":", 1)
+            if owner != self._trainer_id:
+                return False
+        if "/" in name:
+            return False
         anchor = self._last_local_dcp
-        # A completed update advances the physical step. The reported ID can be
-        # session-local, so use it as evidence of an update, never as a DCP path.
+        # A fresh optimizer acknowledgement proves the last physical directory
+        # cannot be overwritten. Its session-local step never determines a path or row cursor.
         metrics = getattr(self.last_optimizer_result, "metrics", None) or {}
         step = metrics.get("step_id:last", metrics.get("step_id"))
         advanced = type(step) in (int, float) and math.isfinite(step) and step > 0
@@ -1265,38 +1193,46 @@ class TrainingCheckpoints:
             anchor is not None
             and re.fullmatch(r"step-\d+", anchor)
             and re.fullmatch(r"step-\d+", name)
-            and (step_from_name(name) < step_from_name(anchor) or (name == anchor and advanced))
+            and (int(name[5:]) < int(anchor[5:]) or (name == anchor and advanced))
         )
 
     def _prepare_dataloader_manifest(
-        self, client_state: CheckpointClientState | None
-    ) -> tuple[dict[str, CheckpointClientState], dict[str, CheckpointClientState]]:
+        self, client_state: SavedCursor | None
+    ) -> tuple[dict[str, SavedCursor], dict[str, SavedCursor]]:
         states, versioned = self._read_all_dataloader()
-        if client_state is None and not versioned and not states and self._legacy_recovery is None:
+        if versioned < DATALOADER_SCHEMA_VERSION:
+            states.update(self._restored_legacy)
+        if client_state is None and not versioned and not states:
             return states, states
-        if not versioned and self._legacy_recovery is not None:
-            name, state = self._legacy_recovery
-            states.setdefault(name, state)
         # Dedicated saves use the physical trainer step. Fence any entry the
         # write could replace until the backend acknowledges its exact path.
         retained = {name: state for name, state in states.items() if not self._may_overwrite_dcp(name)}
-        if not versioned or retained != states:
+        if versioned != DATALOADER_SCHEMA_VERSION or retained != states:
             self._write_all_dataloader(retained)
         return states, retained
 
     def _write_dataloader(self, name: str, state: CheckpointClientState) -> None:
-        states, _ = self._read_all_dataloader()
-        # Dict order is the recovery-point commit order. Refresh an existing
-        # name as well: a same-trainer run can reuse checkpoint names after its
-        # recipe step resets.
-        states.pop(name, None)
-        states[name] = state
-        if len(states) > DATALOADER_HISTORY_KEEP:
-            states = dict(list(states.items())[-DATALOADER_HISTORY_KEEP:])
-        self._write_all_dataloader(states)
+        commit_cursor(self._dataloader_path(), self._checkpoint_ref(name), state)
 
-    def _read_dataloader(
-        self, name: str
-    ) -> tuple[CheckpointClientState | None, bool]:
-        states, manifest_is_versioned = self._read_all_dataloader()
-        return states.get(name), manifest_is_versioned
+    def _saved_name(self, path: str) -> str:
+        if self._serverless and "/" in path:
+            return path
+        return self._dcp_logical_name(_short_name(path))
+
+    def _checkpoint_ref(self, name: str) -> str:
+        if not self._serverless:
+            return f"{self._trainer_id}:{name}"
+        if "/" in name:
+            return name
+        if not self._current_run_id:
+            raise ValueError("Serverless checkpoints require the owning run ID")
+        return f"{self._fw_client.account_id}/{self._current_run_id}/{name}"
+
+    def _state_for_ref(self, manifest: tuple[dict[str, SavedCursor], int], name: str) -> SavedCursor | None:
+        states, version = manifest
+        if version == DATALOADER_SCHEMA_VERSION:
+            return states.get(self._checkpoint_ref(name))
+        return legacy_by_name(states, _short_name(name))
+
+    def _read_dataloader(self, name: str) -> SavedCursor | None:
+        return self._state_for_ref(self._read_all_dataloader(), name)

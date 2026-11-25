@@ -947,7 +947,7 @@ class ResumeRecorder(logging.Handler):
             self.serverless_run_id = run["run"]
 
 
-def _latest_checkpoint(log_path: str) -> str | None:
+def _latest_checkpoint(log_path: str, *, owner_prefix: str | None = None) -> str | None:
     """Newest resumable checkpoint recorded in the run's ``dataloader.json``.
 
     Reads local and ``gs://`` log paths, as the recipes write both. Raises if
@@ -962,6 +962,8 @@ def _latest_checkpoint(log_path: str) -> str | None:
         return None
     checkpoints = manifest.get("checkpoints", manifest) if isinstance(manifest, dict) else {}
     names = [name for name in checkpoints if name != "schema_version"]
+    if isinstance(manifest, dict) and manifest.get("schema_version") == 3 and owner_prefix:
+        names = [name for name in names if name.startswith(owner_prefix)]
     return names[-1] if names else None
 
 
@@ -987,8 +989,12 @@ def _kept_trainer_hint(plan: MigrationPlan, job_id: str, checkpoint: str | None)
 
 def resume_hint(plan: MigrationPlan, recorder: ResumeRecorder) -> str | None:
     log_path = plan.config.log_path
+    owner = recorder.kept_trainer_job_id or recorder.trainer_job_id
+    owner_prefix = f"{owner}:" if owner else None
+    if recorder.serverless_run_id:
+        owner_prefix = f"{plan.job.account_id}/{recorder.serverless_run_id}/"
     try:
-        checkpoint = _latest_checkpoint(log_path)
+        checkpoint = _latest_checkpoint(log_path, owner_prefix=owner_prefix)
     except Exception as exc:  # noqa: BLE001 - don't mask the error that stopped the run
         return f"Couldn't read {fileio.join(log_path, DATALOADER_BASE_NAME)} to find the newest checkpoint ({exc})."
     if recorder.kept_trainer_job_id:
@@ -996,13 +1002,13 @@ def resume_hint(plan: MigrationPlan, recorder: ResumeRecorder) -> str | None:
     if checkpoint is None:
         return "No resumable checkpoint was saved, so rerunning the command starts training over."
     if recorder.serverless_run_id:
-        reference = f"{plan.job.account_id}/{recorder.serverless_run_id}/{checkpoint}"
+        reference = checkpoint if "/" in checkpoint else f"{plan.job.account_id}/{recorder.serverless_run_id}/{checkpoint}"
         return f"To resume, rerun this command with --log-path {log_path} --init-from-checkpoint {reference}"
     if recorder.trainer_job_id:
         # The recipe deleted its dedicated trainer on exit (it logged no kept trainer). A
         # checkpoint from another trainer restores weights and optimizer state, not the
         # dataset position.
-        reference = f"{recorder.trainer_job_id}:{checkpoint}"
+        reference = checkpoint if ":" in checkpoint else f"{recorder.trainer_job_id}:{checkpoint}"
         return (
             f"The dedicated trainer was deleted when the run stopped, so the run can't resume where it left off. "
             f"To start a new run from checkpoint {reference} (weights and optimizer state), rerun this command "

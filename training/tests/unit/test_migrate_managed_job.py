@@ -859,3 +859,13 @@ def test_serverless_concurrency_limit_explains_and_does_not_fall_back(monkeypatc
 
     assert [cfg.serverless for cfg in calls] == [True]
     assert "Wait and rerun, or use --mode dedicated" in capsys.readouterr().err
+
+def test_resume_hint_selects_the_recorded_owner_from_a_shared_manifest(monkeypatch, train_file, tmp_path):
+    plan = _plan(FULL_PARAM_SFT, train_file, tmp_path, base_model=SHAPE_MODEL)
+    recorder = mmj.ResumeRecorder()
+    recorder.trainer_job_id = "job-a"
+    manifest = {"schema_version": 3, "checkpoints": {"job-a:step-2": {}, "job-b:step-3": {}}}
+    monkeypatch.setattr(mmj.fileio, "read_text", lambda _: json.dumps(manifest))
+    hint = mmj.resume_hint(plan, recorder)
+    assert "--init-from-checkpoint job-a:step-2" in hint
+    assert "job-b" not in hint

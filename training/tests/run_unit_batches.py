@@ -1,4 +1,4 @@
-"""Run the complete Cookbook CPU suite in three ordered, whole-module processes."""
+"""Run the complete Cookbook CPU suite in two ordered, whole-module processes."""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ import tempfile
 import pytest
 
 ROOTS = ("tests/unit", "tests/test_smoke_imports.py", "examples/rl/frozen_lake/test_masking.py")
-BOUNDARY = "tests/unit/test_renderer_properties.py"
+# The dedicated renderer workflow runs these with strict tokenizer checks.
+RENDERER_QA = ("tests/unit/test_renderer_properties.py", "tests/unit/test_renderer_matrix_coverage.py")
 OUTPUT = "COOKBOOK_COLLECTION_OUTPUT"
 EXPECTED = "COOKBOOK_COLLECTION_EXPECTED"
 
@@ -36,18 +37,16 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="cookbook-unit-batches-") as directory:
         work = Path(directory)
         env[OUTPUT] = str(work / "full.json")
-        subprocess.run([*pytest_command, "--collect-only", "--quiet", "--no-cov", *ROOTS], env=env, check=True)
+        subprocess.run([*pytest_command, "--collect-only", "--quiet", "--no-cov", *(f"--ignore={path}" for path in RENDERER_QA), *ROOTS], env=env, check=True)
         nodeids = json.loads(Path(env[OUTPUT]).read_text())
         modules = [
             (name, list(items)) for name, items in itertools.groupby(nodeids, key=lambda node: node.split("::", 1)[0])
         ]
         names = [name for name, _ in modules]
-        if len(names) != len(set(names)) or names.count(BOUNDARY) != 1:
+        if len(names) != len(set(names)):
             raise RuntimeError("Cookbook collection must contain one contiguous block per module")
-        boundary = names.index(BOUNDARY)
-        batches = (modules[:boundary], modules[boundary : boundary + 1], modules[boundary + 1 :])
-        if not all(batches):
-            raise RuntimeError("Cookbook requires three nonempty test batches")
+        midpoint = len(modules) // 2
+        batches = (modules[:midpoint], modules[midpoint:])
         expected_batches = [[node for _, items in batch for node in items] for batch in batches]
         if list(itertools.chain.from_iterable(expected_batches)) != nodeids:
             raise RuntimeError("Cookbook batch partition changed the complete ordered collection")
@@ -59,16 +58,16 @@ def main() -> None:
             env[OUTPUT] = str(work / f"actual-{index}.json")
             reports = (
                 ["--cov-report="]
-                if index < 3
+                if index < len(batches)
                 else ["--cov-report=term-missing", "--cov-report=xml:coverage.xml", "--cov-report=json:coverage.json"]
             )
-            print(f"Cookbook batch {index}/3: {len(expected)} tests in {len(batch)} modules", flush=True)
+            print(f"Cookbook batch {index}/{len(batches)}: {len(expected)} tests in {len(batch)} modules", flush=True)
             subprocess.run(
                 [*pytest_command, *(name for name, _ in batch), "--cov=.", "--cov-append", *reports],
                 env=env,
                 check=True,
             )
-        actual = [node for index in range(1, 4) for node in json.loads((work / f"actual-{index}.json").read_text())]
+        actual = [node for index in range(1, len(batches) + 1) for node in json.loads((work / f"actual-{index}.json").read_text())]
         if actual != nodeids:
             raise RuntimeError("Executed Cookbook batches do not match the complete ordered collection")
         print(f"Execution batches matched all {len(nodeids)} Cookbook tests exactly once in order", flush=True)

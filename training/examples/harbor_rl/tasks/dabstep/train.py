@@ -7,7 +7,7 @@ selector (``make_adaptive_rollout_factory``) +
 ``recipes.experiment.async_rl_loop_serverless.main``. ``--sampling-only`` runs
 the six reference tasks through ``run_sampling_preflight`` and checks the
 reward lands in the calibrated band. A run continues on new resources with
-``--resume-from``/``--row-offset``/``--step-offset``/``--selector-state-in``.
+``--resume-from``, ``--selector-state-in`` and the original ``--run-dir``.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--preflight-concurrency", type=int, default=24)
     parser.add_argument("--dcp-save-interval", type=int, default=0)
     parser.add_argument("--resume-from", default=None)
-    parser.add_argument("--row-offset", type=int, default=0)
+    parser.add_argument("--row-offset", type=int, default=None, help="Deprecated row offset for historical checkpoints")
     parser.add_argument("--step-offset", type=int, default=0)
     parser.add_argument("--selector-state-in", type=Path, default=None)
     parser.add_argument("--wandb-run-id", default=None)
@@ -80,32 +80,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _validate_resume(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    resume = (
-        args.row_offset > 0,
-        args.step_offset > 0,
-        bool(args.resume_from),
-        bool(args.selector_state_in),
-    )
-    if args.sampling_only and (any(resume) or args.wandb_run_id):
+    resume = bool(args.resume_from)
+    if args.sampling_only and (resume or args.selector_state_in or args.wandb_run_id):
         parser.error("resume and W&B-run options are training-only")
-    if any(resume) and not all(resume):
-        parser.error(
-            "resume requires --row-offset, --step-offset, --resume-from, and "
-            "--selector-state-in together"
-        )
-    if not 0 <= args.row_offset <= args.max_rows:
-        parser.error("--row-offset must be in [0, --max-rows]")
-    if args.row_offset % PROMPT_GROUPS_PER_STEP or (
-        args.step_offset != args.row_offset // PROMPT_GROUPS_PER_STEP
-    ):
-        parser.error(
-            f"--row-offset must be a multiple of {PROMPT_GROUPS_PER_STEP} and "
-            "--step-offset must equal --row-offset / "
-            f"{PROMPT_GROUPS_PER_STEP}"
-        )
+    if resume != bool(args.selector_state_in):
+        parser.error("--resume-from and --selector-state-in must be supplied together")
+    if args.row_offset is not None or args.step_offset:
+        if not resume or args.row_offset is None:
+            parser.error("legacy offsets require --resume-from, --selector-state-in and --row-offset")
+        if (
+            not 0 <= args.row_offset <= args.max_rows
+            or args.row_offset % PROMPT_GROUPS_PER_STEP
+            or args.step_offset != args.row_offset // PROMPT_GROUPS_PER_STEP
+        ):
+            parser.error("legacy row and step offsets must identify the same complete batch")
     if args.wandb_run_id and not args.wandb_entity:
         parser.error("--wandb-run-id requires --wandb-entity")
-    if all(resume) and args.wandb_entity and not args.wandb_run_id:
+    if resume and args.wandb_entity and not args.wandb_run_id:
         parser.error("W&B-enabled resume requires --wandb-run-id")
 
 
@@ -125,6 +116,7 @@ def build_config(args: argparse.Namespace, *, run_dir: Path, run_name: str) -> C
         weight_decay=args.weight_decay,
         sample_timeout=args.sample_timeout,
         snapshot_prefix=run_name,
+        log_path=str(run_dir),
         metrics_file=str(run_dir / "metrics.jsonl"),
         init_from_checkpoint=args.resume_from,
         step_offset=args.step_offset,

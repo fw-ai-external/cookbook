@@ -1386,6 +1386,8 @@ def test_opencode_temporary_trial_survives_through_adapter_metrics(
     setup = _setup(tmp_path)
 
     async def run_trial(**kwargs):
+        # The runner owns this temporary root, so no receipt is published.
+        assert kwargs["retain_compact_artifact"] is False
         trial_path = Path(kwargs["trials_dir"]) / "trial-example"
         agent_path = trial_path / "agent"
         agent_path.mkdir(parents=True)
@@ -1509,6 +1511,7 @@ def test_harness_trial_kwargs_carry_adapter_contract(monkeypatch, tmp_path) -> N
         runner = module.make_rollout_fn(_setup(tmp_path), harbor=harbor, **settings)
         assert asyncio.run(runner({"task_name": "t"})) is None
     assert seen[0]["tool_profile"] == "textworld"
+    assert seen[0]["retain_compact_artifact"] is True
     assert seen[0]["agent_provider"] == "fireworks-tito"
     assert seen[1]["agent_extra_kwargs"] == {"arm": "cc"}
     assert seen[1]["agent_provider"] == "openai"

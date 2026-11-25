@@ -85,6 +85,7 @@ def run_demo(
                     lora_rank=32,
                     snapshot_prefix="phase-trace-demo",
                     metrics_file=str(run_path / "metrics.jsonl"),
+                    log_path=str(run_path),
                 ),
                 renderer_name=renderer_name,
                 eval_rows=0,

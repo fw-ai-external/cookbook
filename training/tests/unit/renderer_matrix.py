@@ -518,22 +518,25 @@ RENDERER_MATRIX: list[RendererCase] = [
     # the HF reference is called with an explicit None. Unlike K3's encoder,
     # the K3.1 encoder rejects the ``developer`` role outright (pinned in
     # test_kimi_k31_renderer.py), so there is nothing to byte-compare.
-    RendererCase(
-        renderer="kimi_k31",
-        tokenizer_model=_KIMI_K31_TOKENIZER,
-        tokenizer_revision=_KIMI_K31_TOKENIZER_REVISION,
-        tokenizer_trust_remote_code=True,
-        hf_kwargs={"thinking_effort": None},
-        supports_thinking=True,
-        supports_tools=True,
-        has_extension_property=True,
-        has_hf_chat_template=True,
-        supervised_hf_parity=True,
-        observation_equals_generation=True,
-        trailing_hard_append_tokens=1,
-        unsupported_scenarios=_KIMI_K31_UNSUPPORTED_SCENARIOS,
-        local_fixture_env="KIMI_K31_MODEL_PATH",
-    ),
+    *[
+        RendererCase(
+            renderer="kimi_k31" if effort is None else f"kimi_k31_{effort}",
+            tokenizer_model=_KIMI_K31_TOKENIZER,
+            tokenizer_revision=_KIMI_K31_TOKENIZER_REVISION,
+            tokenizer_trust_remote_code=True,
+            hf_kwargs={"thinking_effort": effort},
+            supports_thinking=True,
+            supports_tools=True,
+            has_extension_property=True,
+            has_hf_chat_template=True,
+            supervised_hf_parity=True,
+            observation_equals_generation=True,
+            trailing_hard_append_tokens=1,
+            unsupported_scenarios=_KIMI_K31_UNSUPPORTED_SCENARIOS,
+            local_fixture_env="KIMI_K31_MODEL_PATH",
+        )
+        for effort in (None, "low", "high", "max")
+    ],
     RendererCase(
         renderer="kimi_k31_disable_thinking",
         tokenizer_model=_KIMI_K31_TOKENIZER,
@@ -746,9 +749,6 @@ UNMATRIXED_RENDERERS: frozenset[str] = frozenset(
         "kimi_k26",
         "kimi_k26_disable_thinking",
         "kimi_k27_code",
-        "kimi_k31_high",
-        "kimi_k31_low",
-        "kimi_k31_max",
         # Llama / Mistral / generic
         "llama3",
         "mistral",
