@@ -57,6 +57,8 @@ def test_metric_values_omit_disabled_concurrency_gate() -> None:
             rows_submitted=5,
             rows_accepted=3,
             rows_rejected=1,
+            buffered_groups=1,
+            stale_group_drops=1,
             completion_refill_attempts=7,
             completion_refill_rows_submitted=2,
             recoverable_errors=1,
@@ -67,7 +69,9 @@ def test_metric_values_omit_disabled_concurrency_gate() -> None:
     )
 
     assert metrics["producer/in_flight_samples"] == 8
-    assert metrics["producer/rows_completed_total"] == 4
+    assert metrics["producer/rows_completed_total"] == 5
+    assert metrics["producer/buffered_groups"] == 1
+    assert metrics["producer/stale_group_drops_total"] == 1
     assert metrics["producer/completion_refill_attempts_total"] == 7
     assert metrics["producer/trajectory_drops_total"] == 3
     assert metrics["producer/discard_errors_total"] == 2

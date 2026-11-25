@@ -29,6 +29,7 @@ in every metric record. Read these first:
 - `completions_per_prompt` (`G`)
 - `prompt_groups_per_step` (`P`)
 - `max_head_offpolicy_versions` (`O`)
+- `random_rollout_buffer`
 - `max_concurrency_rollout_sample` (`C`, optional)
 
 One optimizer batch requests `B = P × G` logical rollout results. Producer
@@ -76,7 +77,8 @@ For `metrics.jsonl`, parse every line and separate records by the presence of
    second admission gate. `O` bounds how much accepted plus in-flight work the
    producer may own when it submits a row. A long-tail rollout can finish after
    newer batches publish, so its realized offset may exceed `O`. Investigate a
-   rising tail, but do not classify `offset_max > O` alone as a violation.
+   rising tail. With `random_rollout_buffer=True` and `O > 0`, the producer
+   discards groups beyond `O` and trained groups must satisfy the submit-version cap.
 3. Confirm `producer/in_flight_samples <= C` whenever `C` is configured.
 4. Confirm producer totals are monotonic. Counter decreases usually mean two
    runs were concatenated or histories were sorted on the wrong axis.
@@ -89,13 +91,17 @@ The optimizer record exposes these rollout-quality metrics:
 
 | Metric | Meaning |
 |---|---|
-| `rollout/raw_reward` | Mean reward before `dynamic_filter_fn` |
+| `rollout/raw_reward` | Mean reward before dynamic and stale-group filtering |
 | `rollout/filtered_reward` | Mean reward on logical rollout results retained after filtering |
 | `rollout/raw_samples` | Successfully assembled logical rollout results before filtering |
 | `rollout/filtered_samples` | Logical rollout results retained after filtering |
 | `rollout/filter_ratio` | `1 - filtered_samples / raw_samples` |
 | `rollout/completion_tokens_mean` / `_max` | Completion length of trained sequences |
 | `rollout/truncated_ratio` | Trained sequences that hit `max_completion_tokens` |
+
+`producer/buffered_groups` counts completed groups awaiting random selection.
+`producer/stale_group_drops_total` counts expired groups discarded without training.
+Drops after the final optimizer batch appear in producer counters.
 
 These counts follow `RolloutRun` rewards, so a run containing multiple
 `RolloutSample` trajectories still contributes one sample. Trainer-facing

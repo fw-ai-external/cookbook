@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import threading
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from fireworks.training import sdk
 from training.examples.archive import vanilla_sampler
 from training.recipes.experiment import async_rl_loop_serverless as loop
 from training.utils.rl.rollout import RolloutRun, RolloutSample
+from training.utils.rl.rollout.setup import RolloutFn, RolloutSetup
 
 
 class _Future:
@@ -151,7 +153,9 @@ def test_serverless_defaults_are_the_320_group_k3_contract() -> None:
     assert cfg.max_seq_len == 524288
     assert cfg.max_completion_tokens == 8192
     assert cfg.step_offset == 0
-    assert cfg.resolved_rows_offset == 0
+    assert cfg.resolved_rows_offset is None
+    assert loop._start_cursor(cfg) == 0
+    assert loop._wandb_config(cfg, mode="test")["resolved_rows_offset"] == 0
     assert cfg.init_from_checkpoint is None
     assert cfg.adam_beta2 == 0.95
     assert cfg.adam_epsilon == 1e-12
@@ -174,6 +178,33 @@ def test_invalid_clip_fails_before_serverless_setup(monkeypatch) -> None:
             rollout_fn_factory=lambda _setup: None,
             rows=[],
         )
+
+
+def test_resume_step_without_row_cursor_fails_before_serverless_setup(monkeypatch) -> None:
+    def unexpected_service(*_args):
+        pytest.fail("invalid config must not provision a service")
+
+    monkeypatch.setattr(loop, "_make_service", unexpected_service)
+    monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="step_offset=2 requires resolved_rows_offset"):
+        loop.main(
+            loop.Config(init_from_checkpoint="state-1", step_offset=2),
+            rollout_fn_factory=lambda _setup: None,
+            rows=[],
+        )
+
+
+@pytest.mark.parametrize("cursor", [0, 3])
+def test_resume_accepts_explicit_zero_or_partial_cursor_in_completion_order(cursor: int) -> None:
+    cfg = loop.Config(
+        init_from_checkpoint="state-2",
+        step_offset=2,
+        prompt_groups_per_step=8,
+        max_head_offpolicy_versions=1,
+        resolved_rows_offset=cursor,
+    )
+    loop._validate_config(cfg)
+    assert loop._start_cursor(cfg) == cursor
 
 
 def test_snapshot_names_are_valid_and_stable() -> None:
@@ -447,6 +478,127 @@ def test_real_loop_runs_two_groups_and_one_optimizer_step(monkeypatch) -> None:
     assert service.closed
 
 
+@pytest.mark.parametrize(
+    "groups_per_step, shuffle, expected_groups, first_cursor",
+    [(3, False, [[1, 5, 6], [0, 2, 4], [3]], 0), (1, True, [[0], [1]], 1)],
+    ids=["partial-tail", "independent-of-shuffle"],
+)
+def test_random_buffer_trains_seeded_batches(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    groups_per_step: int,
+    shuffle: bool,
+    expected_groups: list[list[int]],
+    first_cursor: int,
+) -> None:
+    service = _Service()
+    _patch_runtime(monkeypatch, service)
+    caplog.set_level(logging.INFO, logger=loop.__name__)
+    row_count = sum(map(len, expected_groups))
+
+    def factory(_setup: RolloutSetup) -> RolloutFn:
+        async def rollout(row: dict[str, int], *, sample_index: int) -> RolloutRun:
+            return RolloutRun(
+                segments=[RolloutSample(
+                    tokens=[100 + row["id"], 10, 11],
+                    logprobs=[0.0, -0.1, -0.2],
+                    loss_mask=[0, 1, 1],
+                    reward=float(sample_index),
+                )]
+            )
+
+        return rollout
+
+    result = loop.main(
+        loop.Config(
+            completions_per_prompt=2,
+            prompt_groups_per_step=groups_per_step,
+            max_head_offpolicy_versions=2,
+            random_rollout_buffer=True,
+            shuffle=shuffle,
+            seed=0,
+            min_group_size=2,
+            max_rows=row_count,
+            dcp_save_interval=1,
+        ),
+        rows=[{"id": index} for index in range(row_count)],
+        rollout_fn_factory=factory,
+    )
+
+    actual = [
+        [datum.model_input.to_ints()[0] - 100 for datum in datums]
+        for datums, _, _ in service.training_client.forward_backward_calls
+    ]
+    assert actual == [[row for row in batch for _ in range(2)] for batch in expected_groups]
+    steps = len(expected_groups)
+    assert len(service.training_client.optim_calls) == result["steps"] == steps
+    assert service.training_client.saved == [f"async-rl-step-{index}" for index in range(steps + 1)]
+    assert result["accepted_groups"] == result["resolved_rows"] == row_count
+    assert len(result["periodic_training_checkpoints"]) == steps
+    assert f"checkpoint state-0 with step_offset=1 and resolved_rows_offset={first_cursor}" in caplog.text
+    assert f"checkpoint state-{steps - 1} with step_offset={steps} and resolved_rows_offset={row_count}" in caplog.text
+
+
+def test_final_checkpoint_reports_cursor_after_last_periodic_save(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = _Service()
+    _patch_runtime(monkeypatch, service)
+    caplog.set_level(logging.INFO, logger=loop.__name__)
+    metrics_records: list[dict] = []
+    monkeypatch.setattr(loop, "log_metrics", lambda metrics, **_kwargs: metrics_records.append(metrics))
+    save_state = service.training_client.save_state
+
+    def factory(_setup: RolloutSetup) -> RolloutFn:
+        event_loop = asyncio.get_running_loop()
+        release_head_row = asyncio.Event()
+
+        def save_then_release(name: str) -> _Future:
+            result = save_state(name)
+            event_loop.call_soon_threadsafe(release_head_row.set)
+            return result
+
+        monkeypatch.setattr(service.training_client, "save_state", save_then_release)
+
+        async def rollout(row: dict[str, int], *, sample_index: int) -> RolloutRun:
+            if row["id"] == 0:
+                await asyncio.wait_for(release_head_row.wait(), timeout=5)
+            return RolloutRun(
+                segments=[RolloutSample(
+                    tokens=[10, 11, 12],
+                    logprobs=[0.0, -0.1, -0.2],
+                    loss_mask=[0, 1, 1],
+                    reward=float(sample_index),
+                )]
+            )
+
+        return rollout
+
+    result = loop.main(
+        loop.Config(
+            completions_per_prompt=2,
+            prompt_groups_per_step=1,
+            min_group_size=2,
+            max_head_offpolicy_versions=1,
+            random_rollout_buffer=True,
+            dcp_save_interval=2,
+        ),
+        rows=[{"id": index} for index in range(3)],
+        rollout_fn_factory=factory,
+    )
+
+    assert result["steps"] == result["accepted_groups"] == 2
+    assert result["resolved_rows"] == 3
+    assert result["final_training_checkpoint"] == "state-0"
+    assert service.training_client.saved_states == ["async-rl-state-step-2"]
+    assert "checkpoint state-0 with step_offset=2 and resolved_rows_offset=0" in caplog.text
+    assert "checkpoint state-0 with step_offset=2 and resolved_rows_offset=3" in caplog.text
+    checkpoint_cursors = [
+        metrics["checkpoint/resolved_rows"] for metrics in metrics_records if "checkpoint/resolved_rows" in metrics
+    ]
+    assert checkpoint_cursors == [0, 3]
+
+
 def test_rollout_setup_model_follows_the_published_snapshot(monkeypatch) -> None:
     service = _Service()
     _patch_runtime(monkeypatch, service)
@@ -622,7 +774,10 @@ def test_train_step_uses_server_grpo_with_rollout_anchor(monkeypatch) -> None:
     assert optim[2] is True
 
 
-def test_resume_restores_optimizer_cursor_and_step(monkeypatch) -> None:
+@pytest.mark.parametrize("random_rollout_buffer, cursor", [(False, 2), (False, 1), (False, 0), (True, 0), (True, 3)])
+def test_resume_restores_optimizer_cursor_and_step(
+    monkeypatch: pytest.MonkeyPatch, random_rollout_buffer: bool, cursor: int
+) -> None:
     service = _Service()
     _patch_runtime(monkeypatch, service)
     seen_cursor_indices: list[int] = []
@@ -667,7 +822,9 @@ def test_resume_restores_optimizer_cursor_and_step(monkeypatch) -> None:
             max_incomplete_group_retries=0,
             init_from_checkpoint="checkpoint-step-1",
             step_offset=1,
-            resolved_rows_offset=2,
+            resolved_rows_offset=cursor,
+            random_rollout_buffer=random_rollout_buffer,
+            max_head_offpolicy_versions=int(random_rollout_buffer),
         ),
         rollout_fn_factory=factory,
         evaluation_fn=evaluate,
@@ -676,15 +833,13 @@ def test_resume_restores_optimizer_cursor_and_step(monkeypatch) -> None:
     )
 
     assert service.training_client.loaded_states == ["checkpoint-step-1"]
-    assert service.training_client.saved == [
-        "async-rl-step-1",
-        "async-rl-step-2",
-    ]
-    assert service.training_client.saved_states == ["async-rl-state-step-2"]
-    assert sorted(seen_cursor_indices) == [2, 2, 3, 3]
-    assert eval_steps == [1, 2]
-    assert result["steps"] == 2
-    assert result["accepted_groups"] == 4
+    final_step = 1 + (5 - cursor) // 2
+    assert service.training_client.saved == [f"async-rl-step-{index}" for index in range(1, final_step + 1)]
+    assert service.training_client.saved_states == [f"async-rl-state-step-{final_step}"]
+    assert sorted(seen_cursor_indices) == [index for index in range(cursor, 4) for _ in range(2)]
+    assert eval_steps == [1, final_step]
+    assert result["steps"] == final_step
+    assert result["accepted_groups"] == 2 + (4 - cursor)  # One prior step of two groups.
     assert result["resolved_rows"] == 4
     assert result["final_training_checkpoint"] == "state-0"
 
@@ -984,3 +1139,55 @@ def test_failing_progress_fn_never_stops_training(monkeypatch, caplog) -> None:
     assert result["steps"] == 2
     assert calls == ["session_starting"]
     assert "progress reporting is off" in caplog.text
+
+
+@pytest.mark.parametrize("interval", [0, 1], ids=["final", "periodic"])
+def test_interrupted_checkpoint_save_still_logs_resume_offsets(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, interval: int
+) -> None:
+    service = _Service()
+    _patch_runtime(monkeypatch, service)
+    caplog.set_level(logging.INFO, logger=loop.__name__)
+
+    async def exercise() -> None:
+        event_loop = asyncio.get_running_loop()
+        save_started = asyncio.Event()
+        release_save = threading.Event()
+        save_state = service.training_client.save_state
+
+        def blocked_save(name: str) -> _Future:
+            event_loop.call_soon_threadsafe(save_started.set)
+            assert release_save.wait(5)
+            return save_state(name)
+
+        monkeypatch.setattr(service.training_client, "save_state", blocked_save)
+
+        def factory(_setup: RolloutSetup) -> RolloutFn:
+            async def rollout(row: dict[str, int], *, sample_index: int) -> RolloutRun:
+                return RolloutRun(segments=[RolloutSample(
+                    tokens=[10, 11, 12], logprobs=[0.0, -0.1, -0.2],
+                    loss_mask=[0, 1, 1], reward=float(sample_index),
+                )])
+            return rollout
+
+        task = asyncio.create_task(loop.main.__wrapped__(
+            loop.Config(
+                completions_per_prompt=2, prompt_groups_per_step=1, min_group_size=2,
+                dcp_save_interval=interval,
+            ),
+            rows=[{"id": 0}], rollout_fn_factory=factory,
+        ))
+        try:
+            await asyncio.wait_for(save_started.wait(), 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release_save.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())
+    assert "checkpoint state-0 with step_offset=1 and resolved_rows_offset=1" in caplog.text
+    assert service.training_client.saved_states == ["async-rl-state-step-1"]
+    assert service.closed

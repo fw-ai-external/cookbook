@@ -448,7 +448,8 @@ def test_staleness_gate_blocks_refill_until_publish() -> None:
     _run(scenario())
 
 
-def test_five_ready_groups_coalesce_while_first_group_submits() -> None:
+@pytest.mark.parametrize("random_rollout_buffer", [False, True])
+def test_five_ready_groups_coalesce_while_first_group_submits(random_rollout_buffer: bool) -> None:
     async def scenario() -> None:
         second_release = asyncio.Event()
 
@@ -460,6 +461,7 @@ def test_five_ready_groups_coalesce_while_first_group_submits() -> None:
         coordinator = _coordinator(
             [_row(0), *[_row(i, run_factory=second_factory) for i in range(1, 6)]],
             prompt_groups_per_step=6,
+            random_rollout_buffer=random_rollout_buffer,
         )
         train_started = threading.Event()
         train_release = threading.Event()
@@ -855,7 +857,8 @@ def test_sdk_terminal_nonretryable_status_is_fatal() -> None:
     assert classification.disposition is ErrorDisposition.FATAL
 
 
-def test_unknown_rollout_error_is_fatal() -> None:
+@pytest.mark.parametrize("random_rollout_buffer", [False, True])
+def test_unknown_rollout_error_is_fatal(random_rollout_buffer: bool) -> None:
     async def scenario() -> None:
         async def broken(_sub_index: int) -> RolloutRun:
             raise RuntimeError("rollout contract bug")
@@ -863,10 +866,137 @@ def test_unknown_rollout_error_is_fatal() -> None:
         coordinator = _coordinator(
             [_row(0, run_factory=broken)],
             prompt_groups_per_step=1,
+            max_head_off_policy_versions=1,
+            random_rollout_buffer=random_rollout_buffer,
         )
         async with coordinator:
             with pytest.raises(RuntimeError, match="contract bug"):
                 await asyncio.wait_for(coordinator.next_batch(), timeout=1.0)
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize("finish_old_early", [False, True])
+def test_random_buffer_discards_expired_groups_and_releases_admission(finish_old_early: bool) -> None:
+    async def scenario() -> None:
+        starts = [asyncio.Event() for _ in range(5)]
+        releases = [asyncio.Event() for _ in range(5)]
+        resolved: dict[int, str] = {}
+
+        def make_row(index: int) -> RolloutRow:
+            async def factory(sub_index: int) -> RolloutRun:
+                starts[index].set()
+                await releases[index].wait()
+                return _rollout_run(float(index + sub_index))
+
+            def record_resolution(reason: str) -> None:
+                resolved[index] = reason
+
+            return _row(index, run_factory=factory, on_resolved=record_resolution)
+
+        coordinator = _coordinator(
+            (make_row(index) for index in range(5)),
+            completions_per_prompt=2,
+            prompt_groups_per_step=1,
+            max_head_off_policy_versions=1,
+            max_concurrent_rollouts=4,
+            random_rollout_buffer=True,
+            rollout_seed=1,
+        )
+
+        async def train_one(expected_row: int) -> None:
+            batch = await asyncio.wait_for(coordinator.next_batch(), timeout=1)
+            assert batch is not None and batch.sealed
+            groups = [group async for group in batch.groups()]
+            assert [group.source_token for group in groups] == [expected_row]
+            assert coordinator.published_version - groups[0].submit_version <= 1
+            coordinator.publish(batch)
+
+        async with coordinator:
+            releases[1].set()
+            if finish_old_early:
+                releases[0].set()
+                await _wait_until(lambda: coordinator.snapshot()["buffered_groups"] == 2)
+            await train_one(1)
+            assert not resolved
+            releases[2].set()
+            expected_buffered = 2 if finish_old_early else 1
+            await _wait_until(lambda: coordinator.snapshot()["buffered_groups"] == expected_buffered)
+            assert coordinator.snapshot()["stale_group_drops"] == 0  # Age == limit.
+            await train_one(2)
+
+            if not finish_old_early:
+                await asyncio.wait_for(starts[3].wait(), timeout=1)
+                assert not starts[4].is_set()
+                releases[0].set()
+            await asyncio.wait_for(starts[4].wait(), timeout=1)
+            assert resolved == {0: "stale", 1: "accepted", 2: "accepted"}
+            assert coordinator.snapshot()["stale_group_drops"] == 1
+            releases[3].set()
+            await train_one(3)
+            releases[4].set()
+            await train_one(4)
+            assert await coordinator.next_batch() is None
+            assert coordinator.resolved_rows == 5
+
+    _run(scenario())
+
+
+def test_completion_order_trains_completed_groups_past_version_budget() -> None:
+    """The default path limits admission by version but never expires a valid group."""
+
+    async def scenario() -> None:
+        starts = [asyncio.Event() for _ in range(5)]
+        releases = [asyncio.Event() for _ in range(5)]
+        resolved: dict[int, str] = {}
+
+        def make_row(index: int) -> RolloutRow:
+            async def factory(sub_index: int) -> RolloutRun:
+                starts[index].set()
+                await releases[index].wait()
+                return _rollout_run(float(index + sub_index))
+
+            def record_resolution(reason: str) -> None:
+                resolved[index] = reason
+
+            return _row(index, run_factory=factory, on_resolved=record_resolution)
+
+        coordinator = _coordinator(
+            (make_row(index) for index in range(5)),
+            completions_per_prompt=2,
+            prompt_groups_per_step=1,
+            max_head_off_policy_versions=1,
+            max_concurrent_rollouts=None,
+        )
+
+        async def train_one(expected_row: int) -> int:
+            batch = await asyncio.wait_for(coordinator.next_batch(), timeout=1)
+            assert batch is not None
+            groups = [group async for group in batch.groups()]
+            assert [group.source_token for group in groups] == [expected_row]
+            version_lag = coordinator.published_version - groups[0].submit_version
+            coordinator.publish(batch)
+            return version_lag
+
+        async with coordinator:
+            releases[1].set()
+            assert await train_one(1) == 0
+            releases[2].set()
+            assert await train_one(2) == 0
+            # Row 3 is admitted at version 2 while row 0 (version 0) is still out.
+            await asyncio.wait_for(starts[3].wait(), timeout=1)
+            assert not starts[4].is_set()
+            releases[0].set()
+            assert await train_one(0) == 2  # Lag exceeds O=1; still trained.
+            assert resolved == {0: "accepted", 1: "accepted", 2: "accepted"}
+            assert coordinator.snapshot()["stale_group_drops"] == 0
+            await asyncio.wait_for(starts[4].wait(), timeout=1)
+            releases[3].set()
+            await train_one(3)
+            releases[4].set()
+            await train_one(4)
+            assert await coordinator.next_batch() is None
+            assert coordinator.resolved_rows == 5
 
     _run(scenario())
 

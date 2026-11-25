@@ -31,6 +31,7 @@ _STEP_MEAN_GAUGES = {
 def producer_metric_values(snapshot: ProducerSnapshot) -> dict[str, int | float]:
     """Translate a producer snapshot into stable public metrics."""
 
+    buffered_groups = int(snapshot.get("buffered_groups") or 0)
     values: dict[str, int | float] = {
         "producer/published_version": int(snapshot["published_version"] or 0),
         "producer/in_flight_samples": int(snapshot["in_flight_samples"] or 0),
@@ -38,8 +39,11 @@ def producer_metric_values(snapshot: ProducerSnapshot) -> dict[str, int | float]
         "producer/staleness_capacity_samples": int(snapshot["staleness_capacity"] or 0),
         "producer/rows_submitted_total": int(snapshot["rows_submitted"] or 0),
         "producer/rows_completed_total": int(snapshot["rows_accepted"] or 0)
-        + int(snapshot["rows_rejected"] or 0),
+        + int(snapshot["rows_rejected"] or 0)
+        + buffered_groups,
         "producer/rows_rejected_total": int(snapshot["rows_rejected"] or 0),
+        "producer/buffered_groups": buffered_groups,
+        "producer/stale_group_drops_total": int(snapshot.get("stale_group_drops") or 0),
         "producer/completion_refill_attempts_total": int(
             snapshot["completion_refill_attempts"] or 0
         ),

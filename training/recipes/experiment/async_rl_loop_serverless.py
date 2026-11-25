@@ -127,6 +127,8 @@ class Config:
     weight_decay: float = DEFAULT_ADAM["weight_decay"]
 
     max_head_offpolicy_versions: int = 0
+    random_rollout_buffer: bool = field(default=False, kw_only=True)
+    """Sample each off-policy batch uniformly from ready prompt groups using ``seed``."""
     max_concurrency_rollout_sample: int | None = None
     min_group_size: int = 8
     max_incomplete_group_retries: int = 2
@@ -140,7 +142,12 @@ class Config:
     metrics_file: str | None = None
     init_from_checkpoint: str | None = None
     step_offset: int = 0
-    resolved_rows_offset: int = 0
+    resolved_rows_offset: int | None = None
+    """Contiguous resolved-row cursor from the checkpoint log.
+
+    Leave unset for a fresh run (the cursor starts at 0). A resume with
+    ``step_offset > 0`` must pass the logged value, including an explicit ``0``.
+    """
     dcp_save_interval: int = 0
     save_final_checkpoint: bool = True
     wandb: WandBConfig = field(default_factory=lambda: WandBConfig(project="serverless-rl-async"))
@@ -249,13 +256,16 @@ def _validate_config(cfg: Config) -> None:
         raise ValueError("max_head_offpolicy_versions must be >= 0")
     if cfg.step_offset < 0:
         raise ValueError("step_offset must be >= 0")
-    if cfg.resolved_rows_offset < 0:
+    if cfg.resolved_rows_offset is None:
+        if cfg.step_offset:
+            raise ValueError(
+                f"step_offset={cfg.step_offset} requires resolved_rows_offset from the same "
+                "checkpoint log; pass 0 explicitly if that log recorded 0"
+            )
+    elif cfg.resolved_rows_offset < 0:
         raise ValueError("resolved_rows_offset must be >= 0")
     if (cfg.step_offset or cfg.resolved_rows_offset) and not cfg.init_from_checkpoint:
         raise ValueError("serverless resume offsets require init_from_checkpoint")
-    minimum_resolved = cfg.step_offset * cfg.prompt_groups_per_step
-    if cfg.resolved_rows_offset < minimum_resolved:
-        raise ValueError("resolved_rows_offset cannot be smaller than the prompt groups " "represented by step_offset")
     if (
         cfg.max_concurrency_rollout_sample is not None
         and cfg.max_concurrency_rollout_sample < cfg.completions_per_prompt
@@ -275,6 +285,12 @@ def _validate_config(cfg: Config) -> None:
         raise ValueError("weight_decay must be >= 0")
     if cfg.dcp_save_interval < 0:
         raise ValueError("dcp_save_interval must be >= 0")
+
+
+def _start_cursor(cfg: Config) -> int:
+    """Row cursor for this invocation; an omitted offset is a fresh run."""
+
+    return 0 if cfg.resolved_rows_offset is None else cfg.resolved_rows_offset
 
 
 def _make_service(api_key: str, base_url: str) -> FiretitanServiceClient:
@@ -342,9 +358,11 @@ def _wandb_config(cfg: Config, *, mode: str) -> dict[str, Any]:
         "max_seq_len": cfg.max_seq_len,
         "max_completion_tokens": cfg.max_completion_tokens,
         "max_head_offpolicy_versions": cfg.max_head_offpolicy_versions,
+        "random_rollout_buffer": cfg.random_rollout_buffer,
+        "seed": cfg.seed,
         "max_concurrency_rollout_sample": cfg.max_concurrency_rollout_sample,
         "step_offset": cfg.step_offset,
-        "resolved_rows_offset": cfg.resolved_rows_offset,
+        "resolved_rows_offset": _start_cursor(cfg),
         "dcp_save_interval": cfg.dcp_save_interval,
         "eps_clip": cfg.eps_clip,
         "eps_clip_high": cfg.eps_clip_high,
@@ -502,8 +520,10 @@ async def main(
 ) -> dict[str, Any]:
     """Train with shared async scheduling and serverless weight publication.
 
-    Resume uses explicit step and contiguous row offsets. This experimental
-    recipe does not write the dedicated async recipe's recovery manifest.
+    Resume uses explicit step and contiguous row offsets: pass both
+    ``step_offset`` and ``resolved_rows_offset`` from the same checkpoint log.
+    This experimental recipe records only the contiguous row prefix, not the
+    dedicated async recipe's sparse resolved ranges or recovery manifest.
 
     ``progress_fn(event, **fields)``, when given, is called on the event loop
     at each phase boundary so a caller can show what the run is doing (see
@@ -515,6 +535,10 @@ async def main(
     ``evaluation_rollout_finished`` and ``evaluation_finished`` run beside the
     steps; ``checkpoint_saving`` precedes each DCP save. A failing
     ``progress_fn`` is disabled with one warning and never stops training.
+
+    The returned ``accepted_groups`` includes the groups accepted during this run plus
+    an estimate for prior steps (step offset times configured groups per step).
+    The returned ``steps`` and ``resolved_rows`` include the supplied resume offsets.
     """
 
     cfg = config
@@ -586,16 +610,17 @@ async def main(
             rows = list(rows)
         if not rows:
             raise ValueError("serverless async RL dataset is empty")
+        start_cursor = _start_cursor(cfg)
         row_loader = CursorDataLoader(
             rows,
-            start_cursor=cfg.resolved_rows_offset,
+            start_cursor=start_cursor,
             epochs=cfg.epochs,
             shuffle=cfg.shuffle,
             seed=cfg.seed,
         )
         remaining_rows = max(
             0,
-            row_loader.total_items - cfg.resolved_rows_offset,
+            row_loader.total_items - start_cursor,
         )
         total_steps = cfg.step_offset + math.ceil(remaining_rows / cfg.prompt_groups_per_step)
 
@@ -695,13 +720,32 @@ async def main(
                 name=_snapshot_name(cfg.snapshot_prefix, f"step-{step}"),
             )
 
-        def save_training_state(step: int) -> str:
+        def save_training_state(step: int, *, resolved_rows: int) -> str:
+            started = time.monotonic()
             saved = training_client.save_state(_snapshot_name(cfg.snapshot_prefix, f"state-step-{step}")).result()
             path = getattr(saved, "path", None)
             if not path:
                 raise RuntimeError(f"serverless DCP checkpoint at step {step} has no path")
-            logger.info("[step %d] saved serverless DCP checkpoint: %s", step, path)
-            return str(path)
+            path = str(path)
+            # run_blocking and run_in_thread join this worker when the caller stops.
+            record_checkpoint_resume(
+                path, step=step, resolved_rows=resolved_rows, save_time=time.monotonic() - started
+            )
+            return path
+
+        def record_checkpoint_resume(
+            path: str, *, step: int, resolved_rows: int, save_time: float | None = None
+        ) -> None:
+            logger.info(
+                "Serverless DCP checkpoint %s with step_offset=%d and resolved_rows_offset=%d",
+                path,
+                step,
+                resolved_rows,
+            )
+            metrics: dict[str, int | float] = {"rollout/step": step, "checkpoint/resolved_rows": resolved_rows}
+            if save_time is not None:
+                metrics["checkpoint/wall_time"] = save_time
+            log_metrics(metrics, step=step, metrics_file=cfg.metrics_file)
 
         async def evaluate_with_progress(step: int, evaluation_rollout: Any) -> Any:
             async def counted_rollout(*args: Any, **kwargs: Any) -> Any:
@@ -746,12 +790,14 @@ async def main(
                 completions_per_prompt=cfg.completions_per_prompt,
                 prompt_groups_per_step=cfg.prompt_groups_per_step,
                 max_head_off_policy_versions=cfg.max_head_offpolicy_versions,
+                random_rollout_buffer=cfg.random_rollout_buffer,
+                rollout_seed=cfg.seed,
                 max_concurrent_rollouts=cfg.max_concurrency_rollout_sample,
                 min_group_size=cfg.min_group_size,
                 max_incomplete_group_retries=(cfg.max_incomplete_group_retries),
                 dynamic_filter_fn=dynamic_filter_fn,
                 global_step=cfg.step_offset,
-                resolved_rows_offset=cfg.resolved_rows_offset,
+                resolved_rows_offset=start_cursor,
                 resolved_rows_fn=lambda: row_loader.data_consumed,
             )
             latest_snapshot = initial_snapshot
@@ -856,21 +902,14 @@ async def main(
                                 "checkpoint",
                                 category="checkpoint",
                                 attributes={"step": batch.batch_id},
-                            ) as checkpoint_span:
+                            ):
                                 checkpoint = await coordinator.run_blocking(
                                     "checkpoint",
                                     save_training_state,
                                     batch.batch_id,
+                                    resolved_rows=published.resolved_rows,
                                 )
                             periodic_checkpoints.append(checkpoint)
-                            log_metrics(
-                                {
-                                    "rollout/step": batch.batch_id,
-                                    "checkpoint/wall_time": checkpoint_span.elapsed,
-                                },
-                                step=batch.batch_id,
-                                metrics_file=cfg.metrics_file,
-                            )
                     await evaluations.join()
                     evaluations.start(coordinator.global_step, force=True)
                     await evaluations.join()
@@ -889,20 +928,21 @@ async def main(
         steps, final_stats, final_snapshot, periodic_checkpoints = await run_training()
         resolved_rows = int(final_stats["resolved_rows"])
         final_checkpoint = None
-        if cfg.save_final_checkpoint and (steps > cfg.step_offset or resolved_rows > cfg.resolved_rows_offset):
+        if cfg.save_final_checkpoint and (steps > cfg.step_offset or resolved_rows > start_cursor):
             if (
                 periodic_checkpoints
                 and cfg.dcp_save_interval > 0
                 and (steps - cfg.step_offset) % cfg.dcp_save_interval == 0
             ):
                 final_checkpoint = periodic_checkpoints[-1]
+                record_checkpoint_resume(final_checkpoint, step=steps, resolved_rows=resolved_rows)
             else:
                 notify("checkpoint_saving", step=steps)
-                final_checkpoint = await run_in_thread(save_training_state, steps)
+                final_checkpoint = await run_in_thread(save_training_state, steps, resolved_rows=resolved_rows)
         session, run = _session_and_run(service, training_client)
         return {
             "steps": steps,
-            "accepted_groups": (cfg.step_offset * cfg.prompt_groups_per_step + int(final_stats["total_accepted"])),
+            "accepted_groups": cfg.step_offset * cfg.prompt_groups_per_step + int(final_stats["total_accepted"]),
             "resolved_rows": resolved_rows,
             "training_session": session,
             "training_run": run,

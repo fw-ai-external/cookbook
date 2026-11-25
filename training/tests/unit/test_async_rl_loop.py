@@ -38,7 +38,7 @@ def test_backend_mode_preserves_legacy_positional_config() -> None:
     legacy_args = [
         getattr(expected, config_field.name)
         for config_field in fields(expected)
-        if config_field.init and config_field.name != "backend_managed_concurrency"
+        if config_field.init and not config_field.kw_only
     ]
     assert async_rl_loop.Config(*legacy_args) == expected
     opted_in = async_rl_loop.Config(*legacy_args, backend_managed_concurrency=True)
@@ -396,6 +396,8 @@ def test_main_injects_sampler_and_advantages_and_closes_before_service(
         return [2 * (reward - mean) for reward in rewards]
 
     def coordinator(**kwargs):
+        assert kwargs["random_rollout_buffer"] is True
+        assert kwargs["rollout_seed"] == 17
         advantages = kwargs["advantage_fn"]([1.0, 1.0, 0.0, 0.0])
         if advantage_mode == "mean_only":
             assert advantages == [1.0, 1.0, -1.0, -1.0]
@@ -409,6 +411,8 @@ def test_main_injects_sampler_and_advantages_and_closes_before_service(
     cfg = async_rl_loop.Config(
         log_path="/tmp/async_rl_test_logs",
         backend_managed_concurrency=backend_managed,
+        random_rollout_buffer=True,
+        seed=17,
         deployment=async_rl_loop.DeployConfig(tokenizer_model="Qwen/Qwen3-1.7B"),
     )
     error = (

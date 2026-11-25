@@ -127,6 +127,7 @@ def test_cli_defaults_map_to_serverless_recipe_config(tmp_path) -> None:
     assert cfg.weight_decay == 0.0
     assert cfg.shuffle is False
     assert cfg.metrics_file == str(tmp_path / "metrics.jsonl")
+    assert cfg.resolved_rows_offset is None
     assert args.eval_rows == 16
     assert args.evaluation_interval == 5
 

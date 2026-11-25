@@ -155,23 +155,26 @@ class OptimizerBatch:
         group: PromptGroup,
         submit_version: int,
         source_token: Hashable,
-    ) -> TrainingGroup:
+        ready_at: float | None = None,
+        ready_utc: float | None = None,
+    ) -> None:
         if self._sealed:
             raise RuntimeError(f"batch {self.batch_id} is already sealed")
         self._accepted_sequences.append(sequence)
         self._all_groups.append(group)
         self._all_versions.append(submit_version)
         self._completed_rewards.extend(group.rewards)
-        return TrainingGroup(
+        ready_group = TrainingGroup(
             batch_id=self.batch_id,
             index=self.realized_groups - 1,
             group=group,
             submit_version=submit_version,
             source_token=source_token,
+            ready_at=time.monotonic() if ready_at is None else ready_at,
+            ready_utc=time.time() if ready_utc is None else ready_utc,
         )
 
-    def _put_group(self, group: TrainingGroup) -> None:
-        self._queue.put_nowait(group)
+        self._queue.put_nowait(ready_group)
         self._ready_groups += 1
 
     def _record_filtered_rewards(self, rewards: tuple[float, ...]) -> None:
