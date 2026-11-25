@@ -228,7 +228,7 @@ the sampler after the service in its LIFO cleanup stack, so the sampler closes
 first even on an exception. Serverless keeps the equivalent ordering in its
 async sampling lifecycle.
 
-## Five scheduling knobs
+## Scheduling knobs
 
 Use these symbols when reasoning about capacity:
 
@@ -236,8 +236,13 @@ Use these symbols when reasoning about capacity:
 |---|---:|---|---|
 | `completions_per_prompt` | `G` | rollout calls per row | Logical GRPO group members requested for one dataset row |
 | `prompt_groups_per_step` | `P` | rows | Complete prompt groups in one optimizer batch |
-| `max_head_offpolicy_versions` | `O` | published versions | Admission headroom beyond the current policy version; `0` is fully on-policy |
+| `sampling_steps_ahead` | `O` | optimizer batches | Additional rollout admission headroom; `0` is fully on-policy |
 | `max_concurrency_rollout_sample` | `C` | rollout calls | Optional hard cap on in-flight rollout calls |
+
+When upgrading, rename `max_head_offpolicy_versions` in recipe configs and
+`max_head_off_policy_versions` in coordinator calls to `sampling_steps_ahead`.
+In CLI commands replace `--max-head-offpolicy-versions` with `--sampling-steps-ahead`.
+Historical W&B runs keep the original config key.
 
 The loss clips against the rollout logprobs. With `O > 0` sampling and training
 overlap, so those logprobs can come from an earlier policy. The default `O = 0`
@@ -289,7 +294,7 @@ is submitted only when both budgets can fit all `G` rollout calls:
 B = prompt_groups_per_step * completions_per_prompt
 
 staleness_capacity =
-    (published_version + max_head_offpolicy_versions + 1) * B
+    (published_version + sampling_steps_ahead + 1) * B
     - (accepted_samples_offset + accepted_samples + reserved_samples + buffered_groups * G)
 
 concurrency_capacity =
@@ -314,13 +319,15 @@ the admission budget must also cover it. A useful sizing check is:
 O >= ceil(C / B) - 1
 ```
 
-`async/version_offset_*` measures submit-version lag. The rollout backend can
-use different weight versions while generating a trajectory.
+For the default FIFO path, this is a capacity heuristic. `sampling_steps_ahead` controls admitted work,
+not a hard maximum on policy-version lag: a slow rollout can complete after
+newer rollouts have already trained, and is not discarded merely for its age.
+`async/version_offset_*` measures submit-version lag.
 
 ### Random rollout buffer
 
 Set `random_rollout_buffer=True` in either async recipe with
-`max_head_offpolicy_versions > 0`. Completed groups that pass the dynamic
+`sampling_steps_ahead > 0`. Completed groups that pass the dynamic
 filter retain their admission slots while buffered. When the trainer requests
 its next batch, it waits for a full batch of eligible groups and then uses
 `seed` to initialize a separate random stream and draw uniformly without

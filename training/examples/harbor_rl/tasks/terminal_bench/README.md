@@ -45,7 +45,8 @@ validated; the harness, Harbor environment, and
 sidecar endpoint remain unchanged.
 
 The training defaults are 8 completions per prompt, 8 prompt groups per
-optimizer step, an off-policy budget of 2 policy versions,
+optimizer step, `sampling_steps_ahead=2` (two extra optimizer batches of
+admission headroom),
 32,768 completion tokens per turn, a 196,608-token total context and
 exact-boundary retention limit, and 80 rows (10 optimizer steps). Override the
 total limit with `--max-seq-len`. Evaluation uses eight fixed held-out tasks at

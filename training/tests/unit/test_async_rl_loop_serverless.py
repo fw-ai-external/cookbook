@@ -146,7 +146,7 @@ def test_serverless_defaults_are_the_320_group_k3_contract() -> None:
     assert cfg.max_rows == 320
     assert cfg.completions_per_prompt == 8
     assert cfg.prompt_groups_per_step == 8
-    assert cfg.max_head_offpolicy_versions == 0
+    assert cfg.sampling_steps_ahead == 0
     assert cfg.max_concurrency_rollout_sample is None
     assert cfg.eps_clip == 0.2
     assert cfg.eps_clip_high is None
@@ -200,7 +200,7 @@ def test_resume_accepts_explicit_zero_or_partial_cursor_in_completion_order(curs
         init_from_checkpoint="state-2",
         step_offset=2,
         prompt_groups_per_step=8,
-        max_head_offpolicy_versions=1,
+        sampling_steps_ahead=1,
         resolved_rows_offset=cursor,
     )
     loop._validate_config(cfg)
@@ -513,7 +513,7 @@ def test_random_buffer_trains_seeded_batches(
         loop.Config(
             completions_per_prompt=2,
             prompt_groups_per_step=groups_per_step,
-            max_head_offpolicy_versions=2,
+            sampling_steps_ahead=2,
             random_rollout_buffer=True,
             shuffle=shuffle,
             seed=0,
@@ -579,7 +579,7 @@ def test_final_checkpoint_reports_cursor_after_last_periodic_save(
             completions_per_prompt=2,
             prompt_groups_per_step=1,
             min_group_size=2,
-            max_head_offpolicy_versions=1,
+            sampling_steps_ahead=1,
             random_rollout_buffer=True,
             dcp_save_interval=2,
         ),
@@ -824,7 +824,7 @@ def test_resume_restores_optimizer_cursor_and_step(
             step_offset=1,
             resolved_rows_offset=cursor,
             random_rollout_buffer=random_rollout_buffer,
-            max_head_offpolicy_versions=int(random_rollout_buffer),
+            sampling_steps_ahead=int(random_rollout_buffer),
         ),
         rollout_fn_factory=factory,
         evaluation_fn=evaluate,

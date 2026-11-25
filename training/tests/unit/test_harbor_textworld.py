@@ -201,7 +201,7 @@ def test_textworld_pi_recipe_uses_e2b_and_managed_server_grpo(tmp_path):
     assert config.completions_per_prompt == 8
     assert config.prompt_groups_per_step == 8
     assert config.epochs == 1
-    assert config.max_head_offpolicy_versions == 2
+    assert config.sampling_steps_ahead == 2
     assert config.eps_clip == 0.2
     assert config.grad_clip_norm == 0.0
     assert config.cleanup_on_exit is True
@@ -259,7 +259,7 @@ def test_textworld_full_sync_shape_and_batch_contract(tmp_path):
     assert args.max_rows == 96
     assert config.completions_per_prompt == 8
     assert config.prompt_groups_per_step == 16
-    assert config.max_head_offpolicy_versions == 0
+    assert config.sampling_steps_ahead == 0
     assert config.grad_clip_norm == 1.5
     assert config.trainer.training_shape_id == shape
     assert config.deployment.hot_load_transition_type == "SYNC"
@@ -282,7 +282,7 @@ def test_textworld_async_offpolicy_and_epoch_controls(tmp_path) -> None:
             str(tmp_path / "run"),
             "--shuffle-seed",
             "19",
-            "--max-head-offpolicy-versions",
+            "--sampling-steps-ahead",
             "8",
             "--epochs",
             "2",
@@ -295,7 +295,7 @@ def test_textworld_async_offpolicy_and_epoch_controls(tmp_path) -> None:
         row_count=256,
     )
 
-    assert config.max_head_offpolicy_versions == 8
+    assert config.sampling_steps_ahead == 8
     assert config.epochs == 2
     assert config.deployment.hot_load_transition_type is None
 

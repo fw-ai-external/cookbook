@@ -114,7 +114,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--adam-beta2", type=float, default=0.95)
     parser.add_argument("--adam-epsilon", type=float, default=1e-12)
     parser.add_argument("--weight-decay", type=float, default=0.0)
-    parser.add_argument("--max-head-offpolicy-versions", type=int, default=2)
+    parser.add_argument("--sampling-steps-ahead", type=int, default=2)
     parser.add_argument("--sample-timeout", type=float, default=2400.0)
     return parser.parse_args(argv)
 
@@ -133,7 +133,7 @@ def build_config(args: argparse.Namespace, *, run_dir: Path, run_name: str) -> C
         adam_beta2=args.adam_beta2,
         adam_epsilon=args.adam_epsilon,
         weight_decay=args.weight_decay,
-        max_head_offpolicy_versions=args.max_head_offpolicy_versions,
+        sampling_steps_ahead=args.sampling_steps_ahead,
         sample_timeout=args.sample_timeout,
         snapshot_prefix=run_name,
         metrics_file=str(run_dir / "metrics.jsonl"),

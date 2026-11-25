@@ -257,7 +257,7 @@ def test_recipe_startup_and_main_contract(monkeypatch, failure):
         "trainer_job_id": "trainer",
         "deployment_id": "deployment",
         "max_seq_len": 262144,
-        "max_head_offpolicy_versions": 10,
+        "sampling_steps_ahead": 10,
         "renderer_name": "fake",
         "max_completion_tokens": 2,
         "temperature": 1.0,
@@ -317,7 +317,7 @@ def test_recipe_startup_and_main_contract(monkeypatch, failure):
         signature.bind(*args, **kwargs)
         config = args[0]
         assert config.max_seq_len == 262144
-        assert config.max_head_offpolicy_versions == 10
+        assert config.sampling_steps_ahead == 10
         assert config.deployment.tokenizer_revision == "pinned-tokenizer-revision"
         assert config.deployment.deployment_shape == "accounts/test-account/deploymentShapes/test/versions/pinned"
         assert config.trainer.training_shape_id == "shape"

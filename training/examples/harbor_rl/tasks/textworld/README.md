@@ -134,18 +134,19 @@ and do not switch losses inside an existing run.
 
 ## Async off-policy sweeps
 
-Omit `--full-sync` and set the maximum rollout lead explicitly to study
+Omit `--full-sync` and set the rollout admission headroom explicitly to study
 staleness:
 
 ```bash
 uv run python -m training.examples.harbor_rl.tasks.textworld.train \
   ...same arguments as above... \
-  --max-head-offpolicy-versions 8 \
+  --sampling-steps-ahead 8 \
   --epochs 2
 ```
 
-`--max-head-offpolicy-versions` controls how many optimizer versions rollout
-production may run ahead of training. `--epochs 2` reuses the same frozen,
+`--sampling-steps-ahead` sets additional rollout admission headroom in optimizer
+batches. It does not cap a slow rollout's actual policy-version lag or discard
+it for its age. `--epochs 2` reuses the same frozen,
 shuffled task order for a second pass. Use a fresh run directory for every
 setting, and keep the seed and task manifest fixed when comparing values.
 

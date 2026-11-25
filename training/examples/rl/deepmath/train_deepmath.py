@@ -187,7 +187,7 @@ def parse_args() -> argparse.Namespace:
         "--lora-rank", type=int, default=0, help="0 = full-parameter, e.g. 64 for LoRA"
     )
     parser.add_argument(
-        "--max-head-offpolicy-versions",
+        "--sampling-steps-ahead",
         type=int,
         default=0,
         help="Rollout lead over training in policy versions; 0 is on-policy",
@@ -235,7 +235,7 @@ def main_cli() -> None:
         epochs=args.epochs,
         max_rows=args.max_rows,
         lora_rank=args.lora_rank,
-        max_head_offpolicy_versions=args.max_head_offpolicy_versions,
+        sampling_steps_ahead=args.sampling_steps_ahead,
         dcp_save_interval=20,
         weight_sync_timeout=600,
         cleanup_on_exit=not args.skip_cleanup,

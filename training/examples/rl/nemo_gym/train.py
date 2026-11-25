@@ -477,7 +477,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--trainer-job-id", default=None)
     p.add_argument("--deployment-id", default=None)
     p.add_argument("--max-seq-len", type=int, default=None)
-    p.add_argument("--max-head-offpolicy-versions", type=int, default=0)
+    p.add_argument("--sampling-steps-ahead", type=int, default=0)
     p.add_argument("--renderer-name", default="")
     p.add_argument(
         "--resources-server",
@@ -597,7 +597,7 @@ def run() -> None:
             epochs=args.epochs,
             max_rows=args.max_rows,
             max_seq_len=args.max_seq_len,
-            max_head_offpolicy_versions=args.max_head_offpolicy_versions,
+            sampling_steps_ahead=args.sampling_steps_ahead,
             lora_rank=args.lora_rank,
             prompt_groups_per_step=args.prompt_groups_per_step,
             max_concurrency_rollout_sample=args.max_concurrency_rollout_sample,

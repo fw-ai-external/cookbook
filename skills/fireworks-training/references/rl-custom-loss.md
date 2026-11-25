@@ -151,7 +151,7 @@ datums = objective.build_datums(batch, policy_loss)
 result.metrics.update(anchor_drift_metrics(batch))   # anchor_k1, anchor_k3
 ```
 
-Off-policy async (`max_head_offpolicy_versions > 0`) clips against the stale
+Off-policy async (`sampling_steps_ahead > 0`) clips against the stale
 sampling policy by default; recomputing gives the proximal snapshot that
 decoupled PPO uses.
 

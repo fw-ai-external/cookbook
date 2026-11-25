@@ -54,7 +54,7 @@ def test_parse_args_parses_core_fields(monkeypatch):
     assert args.policy_job_id == "job-1"
     assert args.deployment_id == "dep-1"
     assert args.skip_cleanup is True
-    assert args.max_head_offpolicy_versions == 0
+    assert args.sampling_steps_ahead == 0
 
 
 def test_parse_args_rejects_removed_deployment_extra_values(monkeypatch):

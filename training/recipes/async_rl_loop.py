@@ -150,8 +150,8 @@ class Config:
     ``DEFAULT_LORA_ALPHA``. Override when you need a different scaling factor."""
 
     prompt_groups_per_step: int = 1
-    max_head_offpolicy_versions: int = 0
-    """Staleness budget in weight-sync versions; ``0`` is fully on-policy.
+    sampling_steps_ahead: int = 0
+    """Extra rollout admission headroom in optimizer batches. Use ``0`` for on-policy scheduling.
     See ``skills/fireworks-training/references/rl-async.md`` (gate semantics)."""
     random_rollout_buffer: bool = field(default=False, kw_only=True)
     """Sample each off-policy batch uniformly from ready prompt groups using ``seed``."""
@@ -297,7 +297,7 @@ async def main(
             {
                 "completions_per_prompt": cfg.completions_per_prompt,
                 "prompt_groups_per_step": cfg.prompt_groups_per_step,
-                "max_head_offpolicy_versions": cfg.max_head_offpolicy_versions,
+                "sampling_steps_ahead": cfg.sampling_steps_ahead,
                 "random_rollout_buffer": cfg.random_rollout_buffer,
                 "max_concurrency_rollout_sample": cfg.max_concurrency_rollout_sample,
                 "max_completion_tokens": cfg.max_completion_tokens,
@@ -574,7 +574,7 @@ async def main(
                 advantage_fn=advantage_fn,
                 completions_per_prompt=cfg.completions_per_prompt,
                 prompt_groups_per_step=cfg.prompt_groups_per_step,
-                max_head_off_policy_versions=cfg.max_head_offpolicy_versions,
+                sampling_steps_ahead=cfg.sampling_steps_ahead,
                 random_rollout_buffer=cfg.random_rollout_buffer,
                 rollout_seed=cfg.seed,
                 max_concurrent_rollouts=cfg.max_concurrency_rollout_sample,

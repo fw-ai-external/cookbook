@@ -8,7 +8,7 @@ RL is the main consumer of hotload: the recipe publishes updated weights to the 
 `training/recipes/rl_loop.py` is always strict on-policy: it performs an
 initial hotload and another hotload after every optimizer step. It intentionally
 has no sync-cadence or conditional-initial-sync knob. Async off-policy admission
-is controlled by `max_head_offpolicy_versions`, not by delaying weight sync.
+is controlled by `sampling_steps_ahead`, not by delaying weight sync.
 `weight_sync_timeout` controls the hotload timeout.
 
 For the current user-facing lifecycle, see [Dedicated Training](https://docs.fireworks.ai/fine-tuning/training-api/dedicated.md). This file is the trainer-first debugging and recovery reference.
