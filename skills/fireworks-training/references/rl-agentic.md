@@ -117,7 +117,7 @@ await sidecar.start()
 endpoint = sidecar.create_trajectory()
 ```
 
-Use the trajectory endpoint with the agent's OpenAI-compatible harness.
+Configure the harness with `base_url=endpoint.openai_base_url` and `api_key=endpoint.api_key` for that trajectory.
 Keep Docker network access scoped to the agent container. Standard Harbor
 adapters work with local Docker and supported remote sandbox providers.
 

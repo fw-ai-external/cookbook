@@ -14,8 +14,7 @@ def test_promotion_deadline_is_end_of_nov_30_pacific():
 
 
 def test_serverless_names_include_a_promoted_model():
-    names = starter._names("acme", "router-v1")
-    assert names["serverless_model"] == "accounts/acme/models/muse-starter-sl-router-v1"
+    assert starter._serverless_model_id("router-v1") == "muse-starter-sl-router-v1"
     assert starter.parse_args(["launch", "--surface", "serverless", "--no-promote"]).no_promote
 
 
@@ -23,19 +22,13 @@ def test_muse_configuration_matches_skill():
     assert starter.BASE_MODEL == "accounts/fireworks/models/muse-glimmer-30b"
     assert starter.TOKENIZER_MODEL == "meta-models/Muse-Glimmer-30B"
     assert starter.RENDERER_NAME == "muse_glimmer"
-    assert starter.DEFAULT_DATASET == ""
 
 
 def test_defaults_are_a_small_first_run():
     args = starter.parse_args(["launch"])
-    assert args.surface == "managed"
+    assert args.surface == "serverless"
     assert args.epochs == 1
     assert args.lora_rank == 8
-
-
-def test_managed_launch_requires_a_user_dataset():
-    with pytest.raises(SystemExit, match="Pass --dataset"):
-        starter.cmd_launch_managed(starter.parse_args(["launch"]))
 
 
 def test_serverless_plan_prints_every_resolved_training_default(monkeypatch, capsys):
@@ -55,26 +48,6 @@ def test_serverless_plan_prints_every_resolved_training_default(monkeypatch, cap
     assert params["emit_grad_norm_metrics"] is True
     assert params["lora_alpha"] == starter.LORA_ALPHA
     assert params["lora_targets"] == starter.LORA_TARGETS
-
-
-def test_managed_launch_refuses_to_reuse_a_job_with_different_settings(monkeypatch, capsys):
-    args = starter.parse_args(["launch", "--run-id", "r1", "--lora-rank", "16", "--dataset", "user-data"])
-    existing = SimpleNamespace(
-        name="accounts/acme/supervisedFineTuningJobs/muse-starter-r1", state="JOB_STATE_COMPLETED",
-        base_model=starter.BASE_MODEL, dataset=f"accounts/acme/datasets/{args.dataset}",
-        output_model="accounts/acme/models/muse-starter-r1", epochs=args.epochs, lora_rank=8,
-        learning_rate=args.learning_rate, max_context_length=args.max_context_length,
-    )
-
-    def create(**kwargs):
-        raise AssertionError("must not create when the run ID exists")
-
-    jobs = SimpleNamespace(get=lambda job_id: existing, create=create)
-    monkeypatch.setattr(starter, "_connect", lambda: (SimpleNamespace(supervised_fine_tuning_jobs=jobs), "acme"))
-    assert starter.cmd_launch_managed(args) == 1
-    out = json.loads(capsys.readouterr().out)
-    assert out["reused"] is False
-    assert out["mismatched"]["lora_rank"] == {"existing": 8, "requested": 16}
 
 
 def test_serverless_prepare_splits_the_users_file(tmp_path):
@@ -109,23 +82,6 @@ def test_score_uses_json_keys_when_the_answer_is_json():
     assert not ok and fields == {"route": True, "note": False}
 
 
-def test_watch_does_not_count_queue_time_as_a_stall(monkeypatch):
-    states = iter(["JOB_STATE_PENDING"] * 3 + ["JOB_STATE_COMPLETED"])
-    clock = iter(range(0, 100_000, 3_600))
-
-    def get(job_id):
-        return SimpleNamespace(state=next(states), job_progress=SimpleNamespace(percent=0, epoch=0),
-                               status=None, name="j", output_model="m", evaluation_dataset="",
-                               metrics_file_signed_url=None, model_dump=lambda: {})
-
-    monkeypatch.setattr(starter, "_connect",
-                        lambda: (SimpleNamespace(supervised_fine_tuning_jobs=SimpleNamespace(get=get)), "acme"))
-    monkeypatch.setattr(starter.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(starter.time, "sleep", lambda s: None)
-    args = starter.parse_args(["watch", "--run-id", "r", "--no-progress-minutes", "30"])
-    assert starter.cmd_watch(args) == 0
-
-
 def test_parse_json_tolerates_prose():
     assert starter._parse_json('Sure: {"route": "big model"} done') == {"route": "big model"}
     assert starter._parse_json("no json") == {}
@@ -140,13 +96,7 @@ def test_missing_key_never_asks_for_chat(monkeypatch):
     assert "Never paste it into chat" in message
 
 
-def test_names_are_account_relative():
-    names = starter._names("acme", "router-v1")
-    assert names["job"] == "accounts/acme/supervisedFineTuningJobs/muse-starter-router-v1"
-    assert names["output_model"] == "accounts/acme/models/muse-starter-router-v1"
-
-
-def test_upload_validation_reports_bad_rows_without_dropping(tmp_path):
+def test_input_validation_reports_bad_rows_without_dropping(tmp_path):
     f = tmp_path / "t.jsonl"
     good = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "{}"}]}
     bad = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": ""}]}
@@ -162,46 +112,37 @@ def test_upload_validation_reports_bad_rows_without_dropping(tmp_path):
     ]
 
 
-def test_render_summary_covers_every_row_and_reports_fetch_errors(monkeypatch):
-    rows = [
-        {"renderer": "muse_glimmer", "train_on_what": "LAST_ASSISTANT_MESSAGE", "token_ids": [1] * 50,
-         "training_loss_weights": [0] * 40 + [1] * 10, "image_token_count": 600},
-        {"renderer": "muse_glimmer", "train_on_what": "LAST_ASSISTANT_MESSAGE", "token_ids": [1] * 90,
-         "training_loss_weights": [0] * 90, "image_token_count": 972},
-    ]
-    monkeypatch.setattr(starter, "_fetch_lines", lambda url: [json.dumps(r) for r in rows])
-    summary = starter._render_summary("signed")
-    assert summary["tokens_min_max"] == [50, 90]
-    assert summary["rows_with_no_trained_tokens"] == 1
-    assert summary["image_tokens_min_max"] == [600, 972]
-
-    def not_ready(url):
-        raise RuntimeError("404")
-
-    monkeypatch.setattr(starter, "_fetch_lines", not_ready)
-    assert "error" in starter._render_summary("signed")
+@pytest.mark.parametrize("argv", [["upload"], ["watch"], ["launch", "--surface", "managed"]])
+def test_retired_commands_fail_before_connecting(argv, monkeypatch):
+    def unexpected_connect():
+        pytest.fail("retired commands must fail before contacting Fireworks")
+    monkeypatch.setattr(starter, "_connect", unexpected_connect)
+    with pytest.raises(SystemExit) as exc:
+        starter.main(argv)
+    assert exc.value.code == 2
 
 
-def test_cleanup_reports_real_failures(monkeypatch, capsys):
+@pytest.mark.parametrize("status,expected", [(200, 0), (404, 0), (403, 1)])
+def test_cleanup_only_deletes_the_promoted_model(monkeypatch, capsys, status, expected):
     import fireworks
     import httpx
 
-    def resp(code):
-        return httpx.Response(code, request=httpx.Request("DELETE", "https://api.fireworks.ai/x"))
+    def delete(model_id):
+        assert model_id == "muse-starter-sl-r"
+        response = httpx.Response(status, request=httpx.Request("DELETE", "https://api.fireworks.ai/model"))
+        if status == 404:
+            raise fireworks.NotFoundError("not found", response=response, body=None)
+        if status == 403:
+            raise fireworks.PermissionDeniedError("denied", response=response, body=None)
 
-    def gone(*a, **k):
-        raise fireworks.NotFoundError("not found", response=resp(404), body=None)
-
-    def denied(*a, **k):
-        raise fireworks.PermissionDeniedError("denied", response=resp(403), body=None)
-
-    client = SimpleNamespace(models=SimpleNamespace(delete=gone),
-                             supervised_fine_tuning_jobs=SimpleNamespace(delete=denied))
+    client = SimpleNamespace(models=SimpleNamespace(delete=delete))
     monkeypatch.setattr(starter, "_connect", lambda: (client, "acme"))
-    assert starter.cmd_cleanup(starter.parse_args(["cleanup", "--run-id", "r"])) == 1
+    assert starter.cmd_cleanup(starter.parse_args(["cleanup", "--run-id", "r"])) == expected
     out = capsys.readouterr()
-    assert "does not exist" in out.out
-    assert "FAILED to delete job" in out.err
+    if status == 404:
+        assert "does not exist" in out.out
+    if status == 403:
+        assert "FAILED to delete model" in out.err
 
 
 RUN_REF = "acme/run-" + "0" * 32

@@ -108,7 +108,9 @@ a structurally established discard cause, not simply the last observed error.
 Free-form reasons are represented as `caller_supplied_reason`. These additive
 fields require an SDK release containing the changes; older versions omit them.
 
-Local parser/runtime and cookbook validation errors discard the **whole**
+A recognized malformed tool call at a normal stop can retain its turn when the sampled tokens and logprobs are complete. Check the artifact’s `malformed_tool_call` status when scoring it.
+
+Other local parser/runtime and cookbook validation errors discard the **whole**
 trajectory, including an earlier successful prefix. They are non-retryable and
 do not trip the infrastructure circuit breaker. Healthy trajectories continue.
 Older `tito_model_malformed_output`/502 errors also classify as local discard.
@@ -116,7 +118,7 @@ Check `producer/discard_errors_total`, accepted rows, and optimizer progress:
 persistent discards can leave no usable training samples.
 
 1. Find `trace_path`, `trajectory_id`, `call_id`, `logical_request_id`, renderer,
-   and phase in the error log/response. Parser errors carry `should_retry: false`
+   and phase in the error log/response. Parser discards carry `should_retry: false`
    and `discard_trajectory: true`; JSON responses also set `x-should-retry: false`.
 2. Open the path on its writer's machine. JSONL records the received request,
    prepared token IDs, raw completion before parsing, and terminal exception

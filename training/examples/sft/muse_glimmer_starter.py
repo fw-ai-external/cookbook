@@ -20,7 +20,7 @@ inspect it before launching::
     python -m examples.sft.muse_glimmer_starter prepare --file data.jsonl  # prints a fresh run id
     python -m examples.sft.muse_glimmer_starter launch --surface serverless --file data.jsonl --run-id <same id>
 
-``cleanup --run-id <id>`` deletes the managed job and its output model.
+``cleanup --run-id <id>`` deletes the promoted model for that run.
 ``plan`` is read-only. ``launch`` creates billable-surface resources and should
 run only after the user approves the printed plan. Run from ``training/`` with
 ``FIREWORKS_API_KEY`` exported or set in a gitignored ``.env``.
@@ -35,7 +35,6 @@ import random
 import re
 import shlex
 import sys
-import time
 import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -51,14 +50,6 @@ PROMOTION_DEADLINE = datetime(2026, 12, 1, tzinfo=timezone(timedelta(hours=-8)))
 PROMOTION_SOURCE = "https://docs.fireworks.ai/fine-tuning/models"
 LORA_ALPHA = 32
 LORA_TARGETS = {"train_mlp": True, "train_attn": True, "train_unembed": True}
-DEFAULT_DATASET = ""
-TERMINAL = {
-    "JOB_STATE_COMPLETED",
-    "JOB_STATE_FAILED",
-    "JOB_STATE_CANCELLED",
-    "JOB_STATE_EXPIRED",
-    "JOB_STATE_EARLY_STOPPED",
-}
 
 
 def _load_dotenv() -> None:
@@ -73,15 +64,6 @@ def _load_dotenv() -> None:
                     os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
         return
     dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True), override=False)
-
-
-def _fetch_lines(url: str) -> list[str]:
-    import certifi
-    import httpx
-
-    resp = httpx.get(url, timeout=30, verify=certifi.where())
-    resp.raise_for_status()
-    return resp.text.splitlines()
 
 
 def _now() -> datetime:
@@ -112,20 +94,12 @@ def _connect():
     return Fireworks(account_id=account, timeout=120), account
 
 
-def _names(account: str, run_id: str) -> dict:
-    job_id = f"muse-starter-{run_id}"
-    serverless_id = f"muse-starter-sl-{run_id}"[:63].rstrip("-")
-    return {
-        "job_id": job_id,
-        "job": f"accounts/{account}/supervisedFineTuningJobs/{job_id}",
-        "output_model": f"accounts/{account}/models/{job_id}",
-        "serverless_model_id": serverless_id,
-        "serverless_model": f"accounts/{account}/models/{serverless_id}",
-    }
+def _serverless_model_id(run_id: str) -> str:
+    return f"muse-starter-sl-{run_id}"[:63].rstrip("-")
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
-    client, account = _connect()
+    _, account = _connect()
     active = promotion_active()
     plan: dict = {
         "account": account,
@@ -138,74 +112,47 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "base_model": BASE_MODEL,
         "method": "LoRA SFT",
         "run_id": args.run_id,
-        "run_id_note": "pass --run-id to launch to use these resource names; IDs of deleted jobs must not be reused",
+        "run_id_note": "pass --run-id to launch to use the planned model ID",
         "surface": args.surface,
     }
-    if args.surface == "managed" and not args.dataset:
-        sys.exit("Pass --dataset with your own dataset ID, or use a downloaded example with --surface serverless.")
-    if args.surface == "managed":
-        try:
-            ds = client.datasets.get(args.dataset)
-            plan["dataset"] = {
-                "name": ds.name,
-                "state": ds.state,
-                "rows": int(ds.example_count or 0),
-                "format": ds.format,
-            }
-        except Exception as exc:  # noqa: BLE001 - report any lookup failure verbatim
-            plan["dataset"] = {"name": f"accounts/{account}/datasets/{args.dataset}", "error": str(exc)[:200]}
-        plan.update(
-            {
-                "evaluation": "eval_auto_carveout: the platform holds out a slice and reports eval loss; "
-                "the slice size is chosen by the platform and not reported by the API",
-                "parameters": {
-                    "lora_rank": args.lora_rank,
-                    "epochs": args.epochs,
-                    "learning_rate": args.learning_rate,
-                    "max_context_length": args.max_context_length,
+    plan.update(
+        {
+            "dataset": {
+                "file": args.file or "required: pass --file <chat.jsonl>",
+                "holdout_rows": args.n_eval,
+                "train_rows": args.n_train or "all remaining rows",
+            },
+            "evaluation": "exact match (and per-key accuracy for JSON answers), base vs tuned, same holdout, "
+            "in-session sampling",
+            "parameters": {
+                "lora_rank": args.lora_rank,
+                "epochs": args.epochs,
+                "batch_size": args.batch_size,
+                "learning_rate": args.learning_rate,
+                "max_seq_len": args.max_seq_len,
+                "max_eval_tokens": args.max_eval_tokens,
+                "seed": args.seed,
+                "dcp_save_interval": args.dcp_save_interval,
+                "lora_alpha": LORA_ALPHA,
+                "lora_targets": LORA_TARGETS,
+                "train_on": "last_assistant_turn",
+                "loss": "cross_entropy",
+                "optimizer": {
+                    "beta1": 0.9,
+                    "beta2": 0.999,
+                    "eps": 1e-8,
+                    "weight_decay": 0.0,
+                    "grad_clip_norm": 1.0,
                 },
-                "resources": _names(account, args.run_id),
-            }
-        )
-    else:
-        plan.update(
-            {
-                "dataset": {
-                    "file": args.file or "required: pass --file <chat.jsonl>",
-                    "holdout_rows": args.n_eval,
-                    "train_rows": args.n_train or "all remaining rows",
-                },
-                "evaluation": "exact match (and per-key accuracy for JSON answers), base vs tuned, same holdout, "
-                "in-session sampling",
-                "parameters": {
-                    "lora_rank": args.lora_rank,
-                    "epochs": args.epochs,
-                    "batch_size": args.batch_size,
-                    "learning_rate": args.learning_rate,
-                    "max_seq_len": args.max_seq_len,
-                    "max_eval_tokens": args.max_eval_tokens,
-                    "seed": args.seed,
-                    "dcp_save_interval": args.dcp_save_interval,
-                    "lora_alpha": LORA_ALPHA,
-                    "lora_targets": LORA_TARGETS,
-                    "train_on": "last_assistant_turn",
-                    "loss": "cross_entropy",
-                    "optimizer": {
-                        "beta1": 0.9,
-                        "beta2": 0.999,
-                        "eps": 1e-8,
-                        "weight_decay": 0.0,
-                        "grad_clip_norm": 1.0,
-                    },
-                    "emit_grad_norm_metrics": True,
-                },
-                "resources": {
-                    "promoted_model": None if args.no_promote else _names(account, args.run_id)["serverless_model"],
-                    "note": "the tuned sampler checkpoint is promoted to a LoRA model before the session "
-                    "closes; session checkpoints are unreachable after the session ends",
-                },
-            }
-        )
+                "emit_grad_norm_metrics": True,
+            },
+            "resources": {
+                "promoted_model": None if args.no_promote else f"accounts/{account}/models/{_serverless_model_id(args.run_id)}",
+                "note": "the tuned sampler checkpoint is promoted to a LoRA model before the session "
+                "closes; session checkpoints are unreachable after the session ends",
+            },
+        }
+    )
     plan["cost"] = {
         "training": "$0 (promotional)" if active else "paid: resolve the live rate at https://fireworks.ai/pricing",
         "excluded": "full-parameter SFT, RL, DPO, Dedicated, deployment, inference outside the run; in-session "
@@ -213,177 +160,6 @@ def cmd_plan(args: argparse.Namespace) -> int:
     }
     print(json.dumps(plan, indent=2))
     return 0
-
-
-def cmd_launch_managed(args: argparse.Namespace) -> int:
-    if not args.dataset:
-        sys.exit("Pass --dataset with your own dataset ID, or use a downloaded example with --surface serverless.")
-    client, account = _connect()
-    names = _names(account, args.run_id)
-    if not promotion_active() and not args.allow_paid:
-        sys.exit("The Muse Glimmer promotion has ended. Re-run with --allow-paid after approving the live rate.")
-    try:
-        existing = client.supervised_fine_tuning_jobs.get(names["job_id"])
-    except Exception:  # noqa: BLE001 - not found is the expected case
-        existing = None
-    if existing is not None:
-        wanted = {
-            "base_model": BASE_MODEL,
-            "dataset": f"accounts/{account}/datasets/{args.dataset}",
-            "output_model": names["output_model"],
-            "epochs": args.epochs,
-            "lora_rank": args.lora_rank,
-            "learning_rate": args.learning_rate,
-            "max_context_length": args.max_context_length,
-        }
-
-        def same(have, want) -> bool:
-            if isinstance(want, float) and isinstance(have, (int, float)):
-                return abs(have - want) <= 1e-9 + 1e-6 * abs(want)
-            return have == want
-
-        mismatched = {
-            k: {"existing": getattr(existing, k, None), "requested": v}
-            for k, v in wanted.items()
-            if not same(getattr(existing, k, None), v)
-        }
-        print(
-            json.dumps(
-                {"reused": not mismatched, "job": existing.name, "state": existing.state, "mismatched": mismatched},
-                indent=2,
-                default=str,
-            )
-        )
-        if mismatched:
-            print("This run ID belongs to a job with different settings; pass a new --run-id.", file=sys.stderr)
-        return 0 if not mismatched else 1
-    job = client.supervised_fine_tuning_jobs.create(
-        supervised_fine_tuning_job_id=names["job_id"],
-        dataset=f"accounts/{account}/datasets/{args.dataset}",
-        base_model=BASE_MODEL,
-        output_model=names["output_model"],
-        display_name=f"Muse Glimmer starter {args.run_id}",
-        epochs=args.epochs,
-        lora_rank=args.lora_rank,
-        learning_rate=args.learning_rate,
-        max_context_length=args.max_context_length,
-        eval_auto_carveout=True,
-    )
-    print(
-        json.dumps(
-            {"created": job.name, "state": job.state, "output_model": names["output_model"], "run_id": args.run_id},
-            indent=2,
-        )
-    )
-    return 0
-
-
-def _metrics_summary(signed_url: str | None) -> dict:
-    """Losses plus the resolved learning rate, steps, and tokens from metrics.jsonl."""
-    if not signed_url:
-        return {"error": "metrics file not available yet"}
-    try:
-        lines = _fetch_lines(signed_url)
-    except Exception as exc:  # noqa: BLE001 - report instead of hiding
-        return {"error": f"could not read metrics file: {str(exc)[:160]}"}
-    series: dict = {}
-    resolved: dict = {}
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        for key, value in row.items():
-            if "loss" in key and isinstance(value, (int, float)):
-                series.setdefault(key, []).append(value)
-        for key in ("train/lr", "train/step", "train/total_tokens"):
-            if key in row:
-                resolved[key] = row[key]
-    out = {k: {"first": v[0], "last": v[-1], "points": len(v)} for k, v in series.items()}
-    out["resolved"] = resolved
-    return out
-
-
-def _render_summary(signed_url: str | None, rows: int = 3) -> dict:
-    """What the platform actually rendered for training: masking, image tokens, one decoded row."""
-    if not signed_url:
-        return {}
-    try:
-        samples = [json.loads(line) for line in _fetch_lines(signed_url) if line.strip()]
-    except Exception as exc:  # noqa: BLE001
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-        return {"error": f"could not read render samples ({status or type(exc).__name__})"}
-    if not samples:
-        return {}
-    first = samples[0]
-
-    def span(values: list[int]) -> list[int]:
-        return [min(values), max(values)]
-
-    trained = [sum(1 for w in (s.get("training_loss_weights") or s.get("token_weights") or []) if w) for s in samples]
-    return {
-        "samples": len(samples),
-        "renderer": first.get("renderer"),
-        "train_on_what": sorted({str(s.get("train_on_what")) for s in samples}),
-        "tokens_min_max": span([len(s.get("token_ids") or s.get("decoded_tokens") or []) for s in samples]),
-        "trained_tokens_min_max": span(trained),
-        "rows_with_no_trained_tokens": sum(1 for t in trained if not t),
-        "image_tokens_min_max": span([int(s.get("image_token_count") or 0) for s in samples]),
-        "first_row_decoded_head": "".join(first.get("decoded_tokens") or [])[:400] if rows else "",
-    }
-
-
-def cmd_watch(args: argparse.Namespace) -> int:
-    if not (args.run_id or args.job_id):
-        sys.exit("Pass --run-id (printed by launch) or --job-id.")
-    client, account = _connect()
-    job_id = args.job_id or _names(account, args.run_id)["job_id"]
-    last_progress, last_change = None, time.monotonic()
-    rendered = False
-    while True:
-        job = client.supervised_fine_tuning_jobs.get(job_id)
-        progress = job.job_progress
-        percent = getattr(progress, "percent", None) if progress else None
-        epoch = getattr(progress, "epoch", None) if progress else None
-        message = getattr(job.status, "message", "") if job.status else ""
-        if message and "%" in message:  # the status message already carries percent and epoch
-            detail = message
-        else:
-            epoch_part = f" epoch={epoch}" if epoch else ""  # the API can report 0 even at 100%
-            detail = f"progress={percent}%{epoch_part} {message}".rstrip()
-        print(f"{_now().isoformat(timespec='seconds')} {job.state} {detail}", flush=True)
-        urls = job.model_dump()
-        if not rendered and urls.get("renderSamplesSignedUrl"):
-            summary = _render_summary(urls["renderSamplesSignedUrl"])
-            if summary.get("error"):
-                print(f"render samples not ready yet; will retry ({summary['error']})", flush=True)
-            elif summary:
-                print(json.dumps({"render_samples": summary}, indent=2), flush=True)
-                rendered = True
-        if job.state in TERMINAL:
-            report = {
-                "job": job.name,
-                "state": job.state,
-                "output_model": job.output_model,
-                "eval_split": (
-                    f"dataset {job.evaluation_dataset}"
-                    if job.evaluation_dataset
-                    else "auto carve-out; size chosen by the platform, not reported by the API"
-                ),
-                "metrics": _metrics_summary(job.metrics_file_signed_url),
-            }
-            if job.status and getattr(job.status, "message", None):
-                report["message"] = job.status.message
-            print(json.dumps(report, indent=2))
-            return 0 if job.state == "JOB_STATE_COMPLETED" else 1
-        if percent != last_progress or job.state != "JOB_STATE_RUNNING":
-            last_progress, last_change = percent, time.monotonic()
-        elif time.monotonic() - last_change > args.no_progress_minutes * 60:
-            print(f"No progress for {args.no_progress_minutes} minutes; route to debug with this job ID.")
-            return 2
-        if args.once:
-            return 0
-        time.sleep(args.interval)
 
 
 def _validate_chat_jsonl(path: Path) -> tuple[int, list[str]]:
@@ -406,62 +182,24 @@ def _validate_chat_jsonl(path: Path) -> tuple[int, list[str]]:
     return rows, problems
 
 
-def cmd_upload(args: argparse.Namespace) -> int:
-    if not args.file or not args.dataset:
-        sys.exit("Pass --file <chat.jsonl> and a new --dataset <id> for your data.")
-    path = Path(args.file)
-    rows, problems = _validate_chat_jsonl(path)
-    if problems:
-        print(json.dumps({"rows": rows, "problems": problems[:50]}, indent=2))
-        sys.exit("Fix or remove these rows in a copy of the file (with the user's approval), then upload the copy.")
-    client, account = _connect()
-    try:
-        ds = client.datasets.get(args.dataset)
-    except Exception:  # noqa: BLE001 - not found is the expected case
-        ds = None
-    if ds is not None and ds.state == "READY":
-        sys.exit(
-            f"Dataset {ds.name} already exists with {ds.example_count} rows; "
-            "upload to a new --dataset ID instead of reusing it."
-        )
-    if ds is None:
-        ds = client.datasets.create(
-            dataset_id=args.dataset, dataset={"displayName": args.dataset, "exampleCount": str(rows), "format": "CHAT"}
-        )
-    if ds.state != "READY":
-        with path.open("rb") as f:
-            client.datasets.upload(args.dataset, file=f)
-        for _ in range(60):
-            ds = client.datasets.get(args.dataset)
-            if ds.state == "READY":
-                break
-            time.sleep(5)
-    print(json.dumps({"dataset": ds.name, "state": ds.state, "rows": ds.example_count}, indent=2))
-    return 0 if ds.state == "READY" else 1
-
-
 def cmd_cleanup(args: argparse.Namespace) -> int:
     if not args.run_id:
         sys.exit("Pass the --run-id printed by launch.")
     import fireworks
 
     client, account = _connect()
-    names = _names(account, args.run_id)
-    failed = False
-    for label, delete in (
-        ("output_model", lambda: client.models.delete(names["job_id"])),
-        ("job", lambda: client.supervised_fine_tuning_jobs.delete(names["job_id"])),
-        ("serverless_model", lambda: client.models.delete(names["serverless_model_id"])),
-    ):
-        try:
-            delete()
-            print(f"deleted {label} {names[label]}")
-        except fireworks.NotFoundError:
-            print(f"skip {label}: {names[label]} does not exist")
-        except fireworks.APIStatusError as exc:
-            failed = True
-            print(f"FAILED to delete {label} {names[label]}: HTTP {exc.status_code} {exc.message}", file=sys.stderr)
-    return 1 if failed else 0
+    model_id = _serverless_model_id(args.run_id)
+    name = f"accounts/{account}/models/{model_id}"
+    try:
+        client.models.delete(model_id)
+    except fireworks.NotFoundError:
+        print(f"skip model: {name} does not exist")
+    except fireworks.APIStatusError as exc:
+        print(f"FAILED to delete model {name}: HTTP {exc.status_code} {exc.message}", file=sys.stderr)
+        return 1
+    else:
+        print(f"deleted model {name}")
+    return 0
 
 
 def _parse_json(text: str) -> dict:
@@ -899,7 +637,7 @@ def _promote_tuned(service, account: str, run_id: str) -> str | None:
         print("no promotable tuned checkpoint found; the adapter stays session-only", flush=True)
         return None
     target = max(rows, key=lambda r: r.get("createTime", ""))
-    model_id = _names(account, run_id)["serverless_model_id"]
+    model_id = _serverless_model_id(run_id)
     fw.promote_session_checkpoint(name=target["name"], output_model_id=model_id, base_model=BASE_MODEL)
     name = f"accounts/{account}/models/{model_id}"
     print(json.dumps({"promoted_model": name, "from_checkpoint": target["name"]}), flush=True)
@@ -909,25 +647,22 @@ def _promote_tuned(service, account: str, run_id: str) -> str | None:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
-    for name in ("plan", "prepare", "upload", "launch", "watch", "cleanup"):
+    for name in ("plan", "prepare", "launch", "cleanup"):
         s = sub.add_parser(name)
-        s.add_argument("--surface", choices=("managed", "serverless"), default="managed")
+        s.add_argument("--surface", choices=("serverless",), default="serverless")
         s.add_argument(
             "--run-id",
             default=None,
-            help="Names the job, models, and log dir. plan/prepare/launch generate a fresh one when omitted; "
-            "never reuse the ID of a deleted job.",
+            help="Names the model and log directory. Plan, prepare, and launch generate a fresh ID when omitted.",
         )
-        s.add_argument("--dataset", default=DEFAULT_DATASET, help="Account-relative ID of your own dataset (managed).")
         s.add_argument(
             "--file",
             default=None,
-            help="Local chat JSONL: uploaded as --dataset by upload; trained on by the serverless path.",
+            help="Local chat JSONL used for training and the holdout split.",
         )
         s.add_argument("--lora-rank", type=int, default=8)
         s.add_argument("--epochs", type=int, default=1)
         s.add_argument("--learning-rate", type=float, default=1e-4)
-        s.add_argument("--max-context-length", type=int, default=4096)
         s.add_argument("--batch-size", type=int, default=16)
         s.add_argument("--max-seq-len", type=int, default=2048)
         s.add_argument("--max-eval-tokens", type=int, default=2048)
@@ -954,16 +689,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             help="Serverless: continue a run from a checkpoint reference it printed, with the run's other flags. "
             "Restores the weights and optimizer state and skips the steps already done.",
         )
-        s.add_argument("--job-id", default=None, help="Watch an existing managed job.")
-        s.add_argument("--interval", type=int, default=60)
-        s.add_argument("--no-progress-minutes", type=int, default=30)
-        s.add_argument("--once", action="store_true", help="Poll once and exit.")
     args = p.parse_args(argv)
     if args.run_id is None and args.command in ("plan", "prepare", "launch"):
         args.run_id = f"r{_now():%Y%m%d-%H%M%S}"
-        serverless_without_file = (args.command == "prepare" or args.surface == "serverless") and not args.file
-        if args.command != "plan" and not serverless_without_file:
-            print(f"run id: {args.run_id} (pass --run-id {args.run_id} to watch and cleanup)", file=sys.stderr)
+        if args.command != "plan" and args.file:
+            print(f"run id: {args.run_id} (use the same ID for launch and cleanup)", file=sys.stderr)
     return args
 
 
@@ -974,14 +704,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_plan(args)
     if args.command == "prepare":
         return cmd_prepare(args)
-    if args.command == "upload":
-        return cmd_upload(args)
-    if args.command == "watch":
-        return cmd_watch(args)
     if args.command == "cleanup":
         return cmd_cleanup(args)
-    if args.surface == "managed":
-        return cmd_launch_managed(args)
     return cmd_launch_serverless(args)
 
 

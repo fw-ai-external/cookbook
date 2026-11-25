@@ -6,7 +6,7 @@ This is the standalone, cookbook-style version of the "merged base" flow. It
 turns an existing HF PEFT adapter into a deployable full ``HF_BASE_MODEL`` by:
 
   1. provisioning a short-lived service-mode LoRA trainer from the adapter's
-     *base* model (``--base-model``) at the adapter's rank (``--lora-rank``),
+     *base* model at the adapter's rank, read from adapter metadata unless supplied,
   2. explicitly loading the adapter weights into the LoRA session with
      ``load_adapter(<PEFT model resource>)`` — there is no shared base LoRA,
      every adapter is loaded explicitly,
@@ -44,10 +44,7 @@ Usage:
     export FIREWORKS_API_KEY=...
 
     python merge_lora_and_promote.py \
-        --base-model accounts/fireworks/models/qwen3-30b-a3b \
         --adapter-model accounts/<acct>/models/my-lora \
-        --lora-rank 8 \
-        --training-shape accounts/<acct>/trainingShapes/<shape>:<version> \
         --output-model-id my-merged-qwen3-8b
 """
 
@@ -85,9 +82,9 @@ load_dotenv()
 
 @dataclass(frozen=True)
 class MergeConfig:
-    base_model: str
+    base_model: str | None
     adapter: str
-    lora_rank: int
+    lora_rank: int | None
     training_shape: str
     output_model_id: str
     export_precision: str
@@ -116,9 +113,7 @@ def parse_args() -> MergeConfig:
     )
     parser.add_argument(
         "--base-model",
-        required=True,
-        help="The adapter's immediate base model resource "
-        "(e.g. accounts/fireworks/models/qwen3-8b). NOT the LoRA itself.",
+        help="The adapter's immediate base model. Defaults to the adapter's metadata.",
     )
     parser.add_argument(
         "--adapter-model",
@@ -131,8 +126,7 @@ def parse_args() -> MergeConfig:
     parser.add_argument(
         "--lora-rank",
         type=int,
-        required=True,
-        help="Adapter rank (peftDetails.r of the source LoRA).",
+        help="Adapter rank. Defaults to the adapter's metadata.",
     )
     parser.add_argument(
         "--output-model-id",
@@ -181,6 +175,8 @@ def parse_args() -> MergeConfig:
         "while it keeps running server-side, so we poll the model resource.",
     )
     args = parser.parse_args()
+    if args.lora_rank is not None and args.lora_rank <= 0:
+        parser.error("--lora-rank must be positive")
     return MergeConfig(
         base_model=args.base_model,
         adapter=args.adapter,
@@ -238,10 +234,14 @@ def _model_is_merged_base(model: dict | None) -> bool:
     )
 
 
-def _get_model(base_url: str, api_key: str, model_name: str) -> dict | None:
-    """Read-only GET of a model resource (stdlib only, no extra deps)."""
+def _get_model(base_url: str, api_key: str, model_name: str, *, read_mask: str) -> dict | None:
+    """Read model metadata with an explicit field mask.
+
+    An unmasked (or ``*``) read of a READY adapter can save backfilled
+    base-model metadata to the model. A field mask skips that write-back.
+    """
     req = urllib.request.Request(
-        f"{base_url}/v1/{model_name}",
+        f"{base_url}/v1/{model_name}?readMask={read_mask}",
         headers={"Authorization": f"Bearer {api_key}"},
     )
     try:
@@ -250,6 +250,23 @@ def _get_model(base_url: str, api_key: str, model_name: str) -> dict | None:
     except (urllib.error.URLError, urllib.error.HTTPError, ValueError) as e:
         logger.info("get model %s failed transiently: %s", model_name, str(e)[:200])
         return None
+
+
+def _resolve_base_and_rank(cfg: MergeConfig, base_url: str, api_key: str) -> tuple[str, int]:
+    if cfg.base_model is not None and cfg.lora_rank is not None:
+        return cfg.base_model, cfg.lora_rank
+
+    model = _get_model(base_url, api_key, cfg.adapter, read_mask="peftDetails.baseModel,peftDetails.r,public")
+    if model is None:
+        raise ValueError("Could not read the adapter model. Verify --adapter-model and your API access.")
+    peft = model.get("peftDetails") or {}
+    base_model = cfg.base_model if cfg.base_model is not None else peft.get("baseModel")
+    lora_rank = cfg.lora_rank if cfg.lora_rank is not None else peft.get("r")
+    if not isinstance(base_model, str) or not base_model.strip():
+        raise ValueError("The adapter has no base model metadata. Provide --base-model.")
+    if type(lora_rank) is not int or lora_rank <= 0:
+        raise ValueError("The adapter has no positive rank in its metadata. Provide --lora-rank.")
+    return base_model, lora_rank
 
 
 def _poll_model_until_ready(
@@ -263,7 +280,7 @@ def _poll_model_until_ready(
     deadline = time.time() + timeout_s
     last = None
     while time.time() < deadline:
-        model = _get_model(base_url, api_key, model_name)
+        model = _get_model(base_url, api_key, model_name, read_mask="state,kind,peftDetails.baseModel,peftDetails.r,public")
         last = model
         if _model_is_merged_base(model):
             return model
@@ -284,13 +301,14 @@ def main() -> None:
     api_key = os.environ["FIREWORKS_API_KEY"]
     base_url = os.environ.get("FIREWORKS_BASE_URL", "https://api.fireworks.ai")
 
+    base_model, lora_rank = _resolve_base_and_rank(cfg, base_url, api_key)
     fw_client = FireworksClient(api_key=api_key, base_url=base_url)
     trainer_mgr = TrainerJobManager(api_key=api_key, base_url=base_url)
     logger.info(
         "Merge+promote: base=%s adapter=%s rank=%d precision=%s -> %s",
-        cfg.base_model,
+        base_model,
         cfg.adapter,
-        cfg.lora_rank,
+        lora_rank,
         cfg.export_precision,
         cfg.output_model_id,
     )
@@ -300,9 +318,9 @@ def main() -> None:
         api_key=api_key,
         base_url=base_url,
         additional_headers=None,
-        base_model=cfg.base_model,
+        base_model=base_model,
         tokenizer_model=None,
-        max_lora_rank=cfg.lora_rank,
+        max_lora_rank=lora_rank,
         max_context_length=None,
         learning_rate=1e-5,  # unused: we never take an optimizer step
         trainer=TrainerConfig(
@@ -316,7 +334,7 @@ def main() -> None:
     try:
         # Provisioning is lazy: create the LoRA session first so the managed
         # trainer job exists before we read service.trainer_job_id.
-        policy = service.create_lora_training_client(cfg.base_model, rank=cfg.lora_rank)
+        policy = service.create_lora_training_client(base_model, rank=lora_rank)
         job_id = service.trainer_job_id
         logger.info("Trainer ready: %s", job_id)
 
@@ -345,7 +363,7 @@ def main() -> None:
             trainer_mgr.promote_checkpoint(
                 name=checkpoint["name"],
                 output_model_id=cfg.output_model_id,
-                base_model=cfg.base_model,
+                base_model=base_model,
             )
         except Exception as e:
             logger.warning(

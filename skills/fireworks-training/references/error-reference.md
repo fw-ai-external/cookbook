@@ -64,8 +64,7 @@ categories.
 
 For TITO rollout failures, use the separate local parsing and upstream transport
 codes described in [TITO failures](../../debug/references/tito-failures.md).
-Known parser failures discard only the affected trajectory and log a local
-trace pointer. They do not establish a backend incident, including the legacy
+A recognized malformed tool call with complete sampling evidence can retain a training turn. Harbor records the eligible action with reward zero. Other parser rejections discard the affected trajectory and log a local trace pointer. They do not establish a backend incident, including the legacy
 `tito_model_malformed_output` code that used HTTP 502.
 
 Use a registered `google.rpc.ErrorInfo` detail as the only source for an

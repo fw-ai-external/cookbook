@@ -41,6 +41,7 @@ import logging
 import os
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -249,7 +250,10 @@ class MultiLoraHotReloadEvaluator:
                 "deployment_shape is required (the shape owns accelerator type/count "
                 "and serving config, so raw REST does not need separate accelerator fields)."
             )
+        self._created_here = False
+        display_name = f"cookbook-eval-{uuid.uuid4().hex}"
         body: dict[str, Any] = {
+            "displayName": display_name,
             "baseModel": self.cfg.base_model,
             "deploymentShape": self.cfg.deployment_shape,
             "enableHotReloadLatestAddon": True,
@@ -262,24 +266,48 @@ class MultiLoraHotReloadEvaluator:
             body["maxReplicaCount"] = self.cfg.max_replica_count
 
         log.info("[create] POST /deployments?deploymentId=%s body=%s", self.cfg.deployment_id, json.dumps(body))
-        dep = self.cp.create_deployment(body, deployment_id=self.cfg.deployment_id)
-        log.info("[create] deployment=%s state=%s", dep.get("name"), dep.get("state"))
-        return dep
+        try:
+            try:
+                dep = self.cp.create_deployment(body, deployment_id=self.cfg.deployment_id)
+            except (httpx.HTTPError, ValueError) as error:
+                dep = self._read_back_created_deployment(display_name, error)
+                if dep is None:
+                    raise
+            self._created_here = True
+            log.info("[create] deployment=%s state=%s", dep.get("name"), dep.get("state"))
+            return dep
+        except KeyboardInterrupt as error:
+            # An interrupt can land during the POST or its recovery GET.
+            if not self._created_here:
+                self._created_here = self._read_back_created_deployment(display_name, error) is not None
+            raise
 
-        
-    def create_hot_reload_deployment(base_model, deployment_shape) -> dict[str, Any]:
-        body: dict[str, Any] = {
-            "baseModel": base_model,
-            "deploymentShape": deployment_shape,
-            "enableHotReloadLatestAddon": True,
-            "enableHotLoad": True,
-            "hotLoadBucketType": "FW_HOSTED",
-        }
-
-        log.info("[create] POST /deployments?deploymentId=%s body=%s", self.cfg.deployment_id, json.dumps(body))
-        dep = self.cp.create_deployment(body, deployment_id=self.cfg.deployment_id)
-        log.info("[create] deployment=%s state=%s", dep.get("name"), dep.get("state"))
-        return dep
+    def _read_back_created_deployment(self, display_name: str, create_error: BaseException) -> dict[str, Any] | None:
+        """Return only a deployment owned by this create attempt."""
+        try:
+            existing = self.cp.get_deployment(self.cfg.deployment_id)
+        except (httpx.HTTPError, ValueError) as exc:
+            if (
+                isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code == 404
+                and isinstance(create_error, httpx.HTTPStatusError)
+                and create_error.response.status_code in (400, 401, 403, 404, 409, 422)
+            ):
+                return None
+            existing = None
+        if not existing:
+            log.warning(
+                "Could not confirm whether %s was created. Check for display name %s before retrying.",
+                self.cfg.deployment_id, display_name,
+            )
+        elif existing.get("displayName") != display_name:
+            log.warning(
+                "Deployment ID %s belongs to another deployment. Choose a new --deployment-id.",
+                self.cfg.deployment_id,
+            )
+        else:
+            return existing
+        return None
 
     def wait_for_deployment_ready(self, deployment_id: str) -> dict[str, Any]:
         """Poll GetDeployment until READY.
@@ -464,10 +492,13 @@ class MultiLoraHotReloadEvaluator:
     # -- top-level -------------------------------------------------------------
 
     def run(self) -> list[LoRAEvalResult]:
+        if not self.cfg.deployment_id.strip() or "/" in self.cfg.deployment_id:
+            raise ValueError("deployment_id must be a non-empty short deployment ID")
         os.makedirs(self.cfg.results_dir, exist_ok=True)
         samples = self.load_eval_dataset()
 
         results: list[LoRAEvalResult] = []
+        self._created_here = False
         try:
             # Create + initial readiness wait live INSIDE the try/finally so
             # that a timeout or failure during initial bring-up still triggers
@@ -486,7 +517,6 @@ class MultiLoraHotReloadEvaluator:
                 try:
                     res.loaded_in_s = self.load_lora(lora)
                     res.deployment_state = "READY"
-                    # 
                     res.outputs = self.run_eval(lora, samples)
                 except Exception as e:
                     res.error = str(e)
@@ -494,7 +524,8 @@ class MultiLoraHotReloadEvaluator:
                 results.append(res)
                 self._write_lora_results(res)
         finally:
-            self.cleanup()
+            if self._created_here or not self.cfg.create_deployment:
+                self.cleanup()
         return results
 
     def _write_lora_results(self, res: LoRAEvalResult) -> None:

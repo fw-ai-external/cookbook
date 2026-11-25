@@ -24,7 +24,7 @@ built on the [Fireworks Python SDK](https://github.com/fw-ai-external/python-sdk
 - **Installing these skills:** follow the Install section of
   [`skills/GETTING-STARTED.md`](skills/GETTING-STARTED.md#install).
 - **A first fine-tune:** [`training/examples/muse_glimmer/`](training/examples/muse_glimmer/README.md)
-  runs a small SFT job on preloaded example data.
+  runs a small Serverless Training SFT job on public example data.
 - **Changing recipe or example code:** [`training/README.md`](training/README.md)
   explains the layout and where each kind of change belongs.
 
