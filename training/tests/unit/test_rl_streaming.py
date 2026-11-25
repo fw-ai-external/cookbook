@@ -139,7 +139,7 @@ def test_coalesced_request_metrics_count_every_group_ready_time():
 def test_async_ready_queue_propagates_failure_before_sending_queued_groups():
     async def scenario():
         batch = OptimizerBatch(batch_id=1, target_groups=2)
-        batch._put_group(batch._append_group(sequence=0, group=group(), submit_version=0, source_token=0))
+        batch._append_group(sequence=0, group=group(), submit_version=0, source_token=0)
         batch._fail(RuntimeError("rollout failed"))
         with pytest.raises(RuntimeError, match="rollout failed"):
             await anext(batch.ready_group_batches())
@@ -152,7 +152,7 @@ def test_async_groups_submit_without_waiting_for_earlier_training_results():
     async def scenario():
         first, second, release_training = asyncio.Event(), asyncio.Event(), asyncio.Event()
         batch = OptimizerBatch(batch_id=1, target_groups=2)
-        batch._put_group(batch._append_group(sequence=0, group=group(0), submit_version=0, source_token=0))
+        batch._append_group(sequence=0, group=group(0), submit_version=0, source_token=0)
         submissions = []
 
         async def consume():
@@ -170,7 +170,7 @@ def test_async_groups_submit_without_waiting_for_earlier_training_results():
         consumer = asyncio.create_task(consume())
         await asyncio.wait_for(first.wait(), 1)
         assert not consumer.done() and not submissions[0].waiter.done()
-        batch._put_group(batch._append_group(sequence=1, group=group(1), submit_version=0, source_token=1))
+        batch._append_group(sequence=1, group=group(1), submit_version=0, source_token=1)
         batch._seal()
         await asyncio.wait_for(second.wait(), 1)
         assert not submissions[0].waiter.done()
@@ -215,7 +215,7 @@ def test_failed_request_aborts_stalled_async_group_consumer():
     async def scenario():
         owner = asyncio.current_task()
         batch = OptimizerBatch(batch_id=1, target_groups=2)
-        batch._put_group(batch._append_group(sequence=0, group=group(), submit_version=0, source_token=0))
+        batch._append_group(sequence=0, group=group(), submit_version=0, source_token=0)
 
         async def result_async(timeout=None):
             raise RuntimeError("remote training failure")

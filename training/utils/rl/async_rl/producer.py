@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
+import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Hashable, Iterable
 from dataclasses import dataclass
 from typing import Any, TypeAlias
 
-from training.utils.rl.async_rl.batch import (
-    OptimizerBatch,
-    TrainingGroup,
-)
+from training.utils.rl.async_rl.batch import OptimizerBatch
 from training.utils.rl.async_rl.errors import (
     CircuitBreakerConfig,
     CircuitBreakerTripped,
@@ -20,6 +19,7 @@ from training.utils.rl.async_rl.errors import (
     RecoverableCircuitBreaker,
     RolloutErrorClassifier,
 )
+from training.utils.rl.losses import PromptGroup
 from training.utils.rl.rollout.group_assembler import (
     AdvantageFn,
     GroupAssembler,
@@ -93,6 +93,15 @@ class _Draw:
     submission_index: int
 
 
+@dataclass(frozen=True, slots=True)
+class _BufferedGroup:
+    sequence: int
+    group: PromptGroup
+    submit_version: int
+    ready_at: float
+    ready_utc: float
+
+
 @dataclass(slots=True)
 class _ProducerStats:
     rows_submitted: int = 0
@@ -102,6 +111,7 @@ class _ProducerStats:
     completion_refill_rows_submitted: int = 0
     sample_fails: int = 0
     filter_drops: int = 0
+    stale_group_drops: int = 0
     recoverable_errors: int = 0
     discard_errors: int = 0
     trajectory_drops: int = 0
@@ -115,7 +125,6 @@ class RolloutProducer:
         self,
         *,
         rows: Iterable[RolloutRow],
-        output: asyncio.Queue[OptimizerBatch | _ProducerFailed | _ProducerFinished],
         completions_per_prompt: int,
         prompt_groups_per_step: int,
         max_head_off_policy_versions: int,
@@ -130,6 +139,8 @@ class RolloutProducer:
         resolved_rows_fn: Callable[[], int] | None,
         error_classifier: RolloutErrorClassifier,
         circuit_breaker: CircuitBreakerConfig | None,
+        random_rollout_buffer: bool,
+        rollout_seed: int,
     ) -> None:
         _validate_producer_args(
             completions_per_prompt=completions_per_prompt,
@@ -141,11 +152,19 @@ class RolloutProducer:
             initial_version=initial_version,
         )
         self._rows = iter(rows)
-        self._output = output
+        self._output: asyncio.Queue[OptimizerBatch | _ProducerFailed | _ProducerFinished] = asyncio.Queue()
         self._cpp = completions_per_prompt
         self._groups_per_batch = prompt_groups_per_step
         self._samples_per_batch = completions_per_prompt * prompt_groups_per_step
         self._max_staleness = max_head_off_policy_versions
+        # Keep buffer selection independent of the dataloader shuffle stream.
+        self._buffer_rng = (
+            random.Random(f"rollout-buffer:{rollout_seed}")
+            if random_rollout_buffer and self._max_staleness > 0
+            else None
+        )
+        self._buffer: list[_BufferedGroup] = []
+        self._buffer_changed = asyncio.Event()
         self._max_concurrent = max_concurrent_rollouts
         self._dynamic_filter_fn = dynamic_filter_fn
         self._max_incomplete_group_retries = max_incomplete_group_retries
@@ -213,10 +232,54 @@ class RolloutProducer:
             return
         self._closing = True
         self._driver_wake.set()
+        self._buffer_changed.set()
         if self._driver_task is not None and not self._driver_task.done():
             self._driver_task.cancel()
         if self._driver_task is not None:
             await asyncio.gather(self._driver_task, return_exceptions=True)
+
+    async def next_batch(self) -> OptimizerBatch | None:
+        if self._buffer_rng is not None:
+            return await self._take_random_batch(self._buffer_rng)
+        item = await self._output.get()
+        if item is _PRODUCER_FINISHED:
+            return None
+        if isinstance(item, _ProducerFailed):
+            raise item.error
+        return item
+
+    async def _take_random_batch(self, rng: random.Random) -> OptimizerBatch | None:
+        while True:
+            self._buffer_changed.clear()
+            if self._failure is not None:
+                raise self._failure.error
+            if self._closing:
+                return None
+            if len(self._buffer) >= self._groups_per_batch or self._finished:
+                break
+            await self._buffer_changed.wait()
+
+        if not self._buffer:
+            return None
+        count = min(self._groups_per_batch, len(self._buffer))
+        indices = set(rng.sample(range(len(self._buffer)), count))
+        batch = self._batch_for_next_group()
+        remaining: list[_BufferedGroup] = []
+        for index, ready in enumerate(self._buffer):
+            if index in indices:
+                self._accept_group(
+                    batch,
+                    sequence=ready.sequence,
+                    group=ready.group,
+                    submit_version=ready.submit_version,
+                    ready_at=ready.ready_at,
+                    ready_utc=ready.ready_utc,
+                )
+            else:
+                remaining.append(ready)
+        self._buffer = remaining
+        self._seal_fill_batch()
+        return batch
 
     def publish(self, batch: OptimizerBatch) -> int:
         """Publish one hotloaded batch and make its accepted rows durable."""
@@ -243,6 +306,8 @@ class RolloutProducer:
         self._published_version = batch.batch_id
         self._next_publish_batch_id += 1
         del self._batches[batch.batch_id]
+        if self._buffer:
+            self._drop_stale_buffered_groups()
         self._driver_wake.set()
         return self.resolved_rows
 
@@ -252,6 +317,7 @@ class RolloutProducer:
             "published_version": self._published_version,
             "accepted_samples": self._accepted_samples,
             "reserved_samples": self._reserved_samples,
+            "buffered_groups": len(self._buffer),
             "in_flight_samples": len(self._in_flight),
             "admission_capacity": self._admission_capacity(),
             "staleness_capacity": max(0, self._staleness_capacity()),
@@ -270,6 +336,7 @@ class RolloutProducer:
             ),
             "sample_fails": self._stats.sample_fails,
             "filter_drops": self._stats.filter_drops,
+            "stale_group_drops": self._stats.stale_group_drops,
             "recoverable_errors": self._stats.recoverable_errors,
             "discard_errors": self._stats.discard_errors,
             "trajectory_drops": self._stats.trajectory_drops,
@@ -520,20 +587,69 @@ class RolloutProducer:
             )
             return
 
-        self._accepted_samples += self._cpp
-        self._stats.rows_accepted += 1
+        if self._buffer_rng is not None:
+            if self._is_stale(resolution.min_submit_version):
+                self._reject_row(sequence, reason="stale", completed_rewards=tuple(resolution.pg.rewards))
+                return
+            self._buffer.append(
+                _BufferedGroup(
+                    sequence=sequence,
+                    group=resolution.pg,
+                    submit_version=resolution.min_submit_version,
+                    ready_at=time.monotonic(),
+                    ready_utc=time.time(),
+                )
+            )
+            if len(self._buffer) == self._groups_per_batch:
+                self._buffer_changed.set()
+            return
+
         batch = self._batch_for_next_group()
-        entry.batch_id = batch.batch_id
-        source_token = entry.request.row_id
-        group = batch._append_group(
-            sequence=sequence,
-            group=resolution.pg,
-            submit_version=resolution.min_submit_version,
-            source_token=source_token,
-        )
-        self._emit_group(batch, group)
+        self._accept_group(batch, sequence=sequence, group=resolution.pg, submit_version=resolution.min_submit_version)
+        if not batch._exposed:
+            batch._exposed = True
+            self._output.put_nowait(batch)
         if batch.realized_groups == batch.target_groups:
             self._seal_fill_batch()
+
+    def _accept_group(
+        self,
+        batch: OptimizerBatch,
+        *,
+        sequence: int,
+        group: PromptGroup,
+        submit_version: int,
+        ready_at: float | None = None,
+        ready_utc: float | None = None,
+    ) -> None:
+        self._accepted_samples += self._cpp
+        self._stats.rows_accepted += 1
+        entry = self._pending_rows[sequence]
+        entry.batch_id = batch.batch_id
+        batch._append_group(
+            sequence=sequence,
+            group=group,
+            submit_version=submit_version,
+            source_token=entry.request.row_id,
+            ready_at=ready_at,
+            ready_utc=ready_utc,
+        )
+
+    def _is_stale(self, submit_version: int) -> bool:
+        return self._published_version - submit_version > self._max_staleness
+
+    def _drop_stale_buffered_groups(self) -> None:
+        fresh: list[_BufferedGroup] = []
+        for ready in self._buffer:
+            if self._is_stale(ready.submit_version):
+                self._reject_row(
+                    ready.sequence,
+                    reason="stale",
+                    completed_rewards=tuple(ready.group.rewards),
+                )
+            else:
+                fresh.append(ready)
+        self._buffer = fresh
 
     def _reject_row(
         self,
@@ -546,6 +662,8 @@ class RolloutProducer:
             self._stats.sample_fails += 1
         elif reason == "filter":
             self._stats.filter_drops += 1
+        elif reason == "stale":
+            self._stats.stale_group_drops += 1
         else:
             raise ValueError(f"unknown rollout rejection reason: {reason}")
         if self._fill_batch is None:
@@ -570,12 +688,6 @@ class RolloutProducer:
                 self._pending_completed_rewards.clear()
         return self._fill_batch
 
-    def _emit_group(self, batch: OptimizerBatch, group: TrainingGroup) -> None:
-        batch._put_group(group)
-        if not batch._exposed:
-            batch._exposed = True
-            self._output.put_nowait(batch)
-
     def _seal_fill_batch(self) -> None:
         batch = self._fill_batch
         if batch is None:
@@ -588,7 +700,10 @@ class RolloutProducer:
             return
         self._seal_fill_batch()
         self._finished = True
-        self._output.put_nowait(_PRODUCER_FINISHED)
+        if self._buffer_rng is None:
+            self._output.put_nowait(_PRODUCER_FINISHED)
+        else:
+            self._buffer_changed.set()
 
     def _commit_row(self, sequence: int, *, reason: str) -> None:
         request = self._pending_rows[sequence].request
@@ -623,7 +738,10 @@ class RolloutProducer:
         self._failure = _ProducerFailed(error, affects_batch_id)
         if self._fill_batch is not None and self._fill_batch._exposed:
             self._fill_batch._fail(error)
-        self._output.put_nowait(self._failure)
+        if self._buffer_rng is None:
+            self._output.put_nowait(self._failure)
+        else:
+            self._buffer_changed.set()
         logger.error(
             "Async RL rollout producer failed: batch=%d error_type=%s",
             affects_batch_id,
@@ -645,6 +763,7 @@ class RolloutProducer:
             self._accepted_samples_offset
             + self._accepted_samples
             + self._reserved_samples
+            + len(self._buffer) * self._cpp
         )
         return (
             self._published_version + self._max_staleness + 1
@@ -661,7 +780,9 @@ class RolloutProducer:
         return max(0, staleness if concurrency is None else min(staleness, concurrency))
 
     def _waiting_for_publish(self) -> bool:
-        return any(batch.sealed for batch in self._batches.values())
+        return len(self._buffer) >= self._groups_per_batch or any(
+            batch.sealed for batch in self._batches.values()
+        )
 
     def _stall_message(self) -> str:
         return (

@@ -194,7 +194,7 @@ The scheduler is split by one owner per concern:
 
 | Component | Owns |
 |---|---|
-| `RolloutProducer` | In-flight rollout tasks, completion-triggered refill, row-atomic admission, group assembly, failure policy, and the durable row cursor |
+| `RolloutProducer` | In-flight rollout tasks, completion-triggered refill, admission, group assembly and selection, stale eviction, failure policy, and the durable row cursor |
 | `OptimizerBatch` | One optimizer batch, accepted rows and the async queue of immediately ready `TrainingGroup`s |
 | `AsyncRLCoordinator` | The producer/batch handoff, one serialized trainer worker, failure boundaries, and publication |
 | `OverlappedEvaluation` | One version-scoped evaluation task, interval/deduplication, joining, and cancellation |
@@ -239,11 +239,10 @@ Use these symbols when reasoning about capacity:
 | `max_head_offpolicy_versions` | `O` | published versions | Admission headroom beyond the current policy version; `0` is fully on-policy |
 | `max_concurrency_rollout_sample` | `C` | rollout calls | Optional hard cap on in-flight rollout calls |
 
-The loss clips against the rollout logprobs. With `O > 0` those come from a
-policy up to `O` versions stale, so PPO clips against the behavior policy rather
-than a proximal snapshot (AReaL's decoupled PPO). The default `O = 0` keeps the
-two nearly identical; for off-policy runs a fork can recompute the anchor and
-add truncated IS ([`rl-custom-loss.md`](rl-custom-loss.md#recompute-the-anchor)).
+The loss clips against the rollout logprobs. With `O > 0` sampling and training
+overlap, so those logprobs can come from an earlier policy. The default `O = 0`
+keeps behavior and current policy close. For off-policy runs, a fork can
+recompute the anchor and add truncated IS ([`rl-custom-loss.md`](rl-custom-loss.md#recompute-the-anchor)).
 
 Router Replay (R3) is a numerics-alignment setting, not a scheduling knob, and
 has no `Config` field. For an MoE base model both RL recipes add
@@ -291,7 +290,7 @@ B = prompt_groups_per_step * completions_per_prompt
 
 staleness_capacity =
     (published_version + max_head_offpolicy_versions + 1) * B
-    - (accepted_samples_offset + accepted_samples + reserved_samples)
+    - (accepted_samples_offset + accepted_samples + reserved_samples + buffered_groups * G)
 
 concurrency_capacity =
     max_concurrency_rollout_sample - in_flight_samples  # infinite when unset
@@ -301,6 +300,7 @@ admit one row iff min(staleness_capacity, concurrency_capacity) >= G
 
 All calls from one row receive the same submit version. Accepted samples remain
 accounted for, and each publication adds one batch of staleness capacity.
+`buffered_groups` is zero in completion-order mode.
 
 `O=0` is the fully on-policy setting: every optimizer batch trains groups from
 its current published policy version. It does not disable overlap inside that
@@ -314,8 +314,55 @@ the admission budget must also cover it. A useful sizing check is:
 O >= ceil(C / B) - 1
 ```
 
-This is a capacity heuristic, not a claim about the exact model version that
-generated every token. `async/version_offset_*` measures submit-version lag.
+`async/version_offset_*` measures submit-version lag. The rollout backend can
+use different weight versions while generating a trajectory.
+
+### Random rollout buffer
+
+Set `random_rollout_buffer=True` in either async recipe with
+`max_head_offpolicy_versions > 0`. Completed groups that pass the dynamic
+filter retain their admission slots while buffered. When the trainer requests
+its next batch, it waits for a full batch of eligible groups and then uses
+`seed` to initialize a separate random stream and draw uniformly without
+replacement from the groups ready at that moment. At dataset exhaustion, it
+also trains a partial batch if any eligible
+groups remain. Batches have different membership only when the pool has more
+groups than the trainer takes. With `O=0`, the completion-order path still
+streams ready groups directly.
+
+In this mode, a group expires when the current published version minus its
+oldest submit version exceeds `O`. Expiration releases its admission slots
+and resolves the row without training on it. The producer keeps generating
+while the trainer works on an earlier batch. A new batch starts
+forward/backward after its full selection is ready.
+
+### Choosing completion order or the random buffer
+
+`O` means different things in the two modes:
+
+| | Completion order (default) | `random_rollout_buffer=True`, `O > 0` |
+|---|---|---|
+| `O` limits admission | Yes | Yes |
+| `O` caps submit-version lag for trained groups | No | Yes |
+| Version expiry discards valid groups | No | When submit-version lag exceeds `O` |
+| `producer/stale_group_drops_total` | Stays 0 | Counts expired groups |
+
+In completion order, `O` is only an admission budget: a row is submitted only
+when it fits, but a slow group that finishes after newer batches publish still
+trains, so `async/version_offset_*` can exceed `O`. The random buffer also
+applies `O` as an expiry threshold on the oldest submit version in the group.
+Queueing, retries, multi-turn requests, and hotload can make the weights that
+served a turn differ from its submit version.
+
+Use completion order (the default) when every valid completed group must
+train. Use the random buffer only when a submit-version cap matters more than data
+retention. Slow groups are more likely to exceed the lag cap, and groups can
+also expire while waiting in the buffer. If rollout duration correlates with
+prompt difficulty or output length, this can bias the training sample. Divide
+`producer/stale_group_drops_total` by `producer/rows_completed_total` to measure
+the share of completed rows rejected for staleness. The learning-rate schedule
+uses the estimated step count before expiry. If groups expire, training can
+finish before the schedule reaches its final learning rate.
 
 ## Completion-driven refill
 
@@ -324,7 +371,7 @@ retired rollout task. For a completion-triggered refill:
 
 1. retire the completed task;
 2. resolve its row when all `G` draws have settled;
-3. emit the complete training group immediately;
+3. emit the complete training group immediately, or enqueue it for random selection;
 4. immediately retry row admission;
 5. submit as many complete rows as both budgets allow.
 
@@ -336,10 +383,11 @@ concurrency gate is full, the next rollout completion reopens capacity.
 
 For each optimizer batch:
 
-1. The first ready group exposes the `OptimizerBatch` to the recipe.
-2. The loop yields each fully assembled, accepted group immediately.
-3. Each group immediately submits a server-side GRPO forward/backward request;
-   earlier requests may still be pending. No half-formed group is submitted.
+1. The first ready group exposes the `OptimizerBatch` in completion-order mode.
+   Random mode exposes the batch once its groups have been selected.
+2. The loop sends the complete groups currently ready in the batch together.
+3. Requests submit server-side GRPO forward/backward while earlier requests
+   may still be pending.
 4. After every submitted request succeeds, the recipe performs one optimizer
    step using the accumulated loss-token normalization. A backward or producer
    failure prevents that optimizer submission; requests are joined before shutdown using
@@ -404,19 +452,38 @@ do not diverge.
 
 ## Durability and resume
 
-Rejected rows become durable when their draws settle. Accepted rows become
-durable only after the optimizer step, hotload, and publication succeed. A
-crash during an unfinished batch therefore does not silently advance the
-dataset cursor past uncommitted training data.
+Rejected rows resolve when rejected. Accepted rows resolve only after the
+optimizer step, hotload, and publication succeed. Dedicated checkpoint recovery records sparse resolved
+rows. For experimental Serverless, retain the completed checkpoint and its
+matching log entry. The entry provides the step and contiguous dataset cursor
+needed to resume.
 
-`dcp_save_interval=0` disables resumable checkpoints. Set a positive interval
-when resume is required. A serverless bare checkpoint name resumes trainer
-state and the dataset cursor for the current run; a dedicated explicit full
-resume uses `<current_job_id>:<checkpoint>`. Dedicated bare/cross-job references
-restore trainer weights and optimizer state but reset the recipe step and
-cursor. Serverless cross-run references also restore matching committed client
-state when the same `log_path` is retained; versioned manifests reject missing
-cursor entries. See [checkpoint recovery](sdk-checkpoints.md#cross-run-resume).
+Rows can resolve out of order in both selection modes, so the contiguous prefix of
+resolved rows can lag published batches. The two recipes save different
+resume cursors:
+
+- The dedicated recipe saves the contiguous cursor and the sparse resolved
+  ranges beyond it. Resume skips those ranges, so rows already trained or
+  rejected do not run again.
+- The experimental Serverless recipe saves only the contiguous cursor.
+  Resume regenerates every row from that cursor, so a row resolved after
+  the first unresolved row can train again.
+
+Both recipes restart the buffer RNG from `seed`.
+
+`dcp_save_interval` controls periodic resumable checkpoints. Dedicated full
+resume uses `<current_job_id>:<checkpoint>` and restores the saved dataset
+cursor. Dedicated bare or cross-job references restore trainer weights and
+optimizer state and start a new dataset cursor. For the experimental serverless
+recipe, set `init_from_checkpoint`, `step_offset`, and `resolved_rows_offset`
+from its latest checkpoint log for that path. A nonzero `step_offset` without
+`resolved_rows_offset` raises; pass the logged value even when it is `0`. Any
+logged cursor is valid, including one smaller than
+`step_offset × prompt_groups_per_step`. Leave both unset for a fresh run. A
+save already in progress prints its resume offsets if it completes during
+graceful shutdown. The returned `accepted_groups` adds the groups accepted in this run
+to `step_offset × prompt_groups_per_step`, an estimate for prior steps.
+See [checkpoint recovery](sdk-checkpoints.md#cross-run-resume).
 
 ## Metrics and tuning
 

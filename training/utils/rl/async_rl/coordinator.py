@@ -22,9 +22,6 @@ from training.utils.rl.async_rl.errors import (
 from training.utils.rl.async_rl.producer import (
     RolloutProducer,
     RolloutRow,
-    _ProducerFailed,
-    _ProducerFinished,
-    _PRODUCER_FINISHED,
 )
 from training.utils.rl.rollout.group_assembler import AdvantageFn
 
@@ -61,8 +58,9 @@ class AsyncRLCoordinator:
         resolved_rows_fn: Callable[[], int] | None = None,
         error_classifier: RolloutErrorClassifier = classify_rollout_error,
         circuit_breaker: CircuitBreakerConfig | None = None,
+        random_rollout_buffer: bool = False,
+        rollout_seed: int = 0,
     ) -> None:
-        self._output: asyncio.Queue[OptimizerBatch | _ProducerFailed | _ProducerFinished] = asyncio.Queue()
         self._active_operation: str | None = None
         self._active_batch: OptimizerBatch | None = None
         self._started = False
@@ -71,7 +69,6 @@ class AsyncRLCoordinator:
         self._executor: ThreadPoolExecutor | None = None
         self._producer = RolloutProducer(
             rows=rows,
-            output=self._output,
             completions_per_prompt=completions_per_prompt,
             prompt_groups_per_step=prompt_groups_per_step,
             max_head_off_policy_versions=max_head_off_policy_versions,
@@ -86,6 +83,8 @@ class AsyncRLCoordinator:
             resolved_rows_fn=resolved_rows_fn,
             error_classifier=error_classifier,
             circuit_breaker=circuit_breaker,
+            random_rollout_buffer=random_rollout_buffer,
+            rollout_seed=rollout_seed,
         )
 
     @property
@@ -117,13 +116,8 @@ class AsyncRLCoordinator:
             raise RuntimeError(
                 f"batch {self._active_batch.batch_id} must publish before next_batch"
             )
-        item = await self._output.get()
-        if item is _PRODUCER_FINISHED:
-            return None
-        if isinstance(item, _ProducerFailed):
-            raise item.error
-        self._active_batch = item
-        return item
+        self._active_batch = await self._producer.next_batch()
+        return self._active_batch
 
     async def run_blocking(
         self,

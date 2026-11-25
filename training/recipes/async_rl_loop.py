@@ -153,6 +153,8 @@ class Config:
     max_head_offpolicy_versions: int = 0
     """Staleness budget in weight-sync versions; ``0`` is fully on-policy.
     See ``skills/fireworks-training/references/rl-async.md`` (gate semantics)."""
+    random_rollout_buffer: bool = field(default=False, kw_only=True)
+    """Sample each off-policy batch uniformly from ready prompt groups using ``seed``."""
     max_concurrency_rollout_sample: int | None = None
     """In-flight LLM-call cap (same unit as ``deployment.max_batch_size``);
     must be ``>= completions_per_prompt`` or the gate stalls."""
@@ -296,6 +298,7 @@ async def main(
                 "completions_per_prompt": cfg.completions_per_prompt,
                 "prompt_groups_per_step": cfg.prompt_groups_per_step,
                 "max_head_offpolicy_versions": cfg.max_head_offpolicy_versions,
+                "random_rollout_buffer": cfg.random_rollout_buffer,
                 "max_concurrency_rollout_sample": cfg.max_concurrency_rollout_sample,
                 "max_completion_tokens": cfg.max_completion_tokens,
                 "temperature": cfg.temperature,
@@ -572,6 +575,8 @@ async def main(
                 completions_per_prompt=cfg.completions_per_prompt,
                 prompt_groups_per_step=cfg.prompt_groups_per_step,
                 max_head_off_policy_versions=cfg.max_head_offpolicy_versions,
+                random_rollout_buffer=cfg.random_rollout_buffer,
+                rollout_seed=cfg.seed,
                 max_concurrent_rollouts=cfg.max_concurrency_rollout_sample,
                 min_group_size=cfg.min_group_size,
                 max_incomplete_group_retries=cfg.max_incomplete_group_retries,

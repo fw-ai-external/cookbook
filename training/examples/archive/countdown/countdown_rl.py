@@ -162,7 +162,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dcp-save-interval", type=int, default=0)
     parser.add_argument("--init-from-checkpoint", default=None, help="Training-state path from result.json.")
     parser.add_argument("--step-offset", type=int, default=0)
-    parser.add_argument("--resolved-rows-offset", type=int, default=0)
+    parser.add_argument(
+        "--resolved-rows-offset",
+        type=int,
+        default=None,
+        help="Required with --step-offset; use the value logged with the checkpoint (0 is valid).",
+    )
     parser.add_argument("--run-dir", default=f"./countdown_serverless_{int(time.time())}")
     parser.add_argument("--wandb-entity", default=None)
     parser.add_argument("--wandb-project", default="serverless-rl-countdown")
