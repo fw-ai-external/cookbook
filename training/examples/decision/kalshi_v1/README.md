@@ -186,7 +186,7 @@ text, and packs independent question branches sharing one context. The serving
 route must support your model and its saved decision temperatures.
 
 Use the [Fireworks quickstart](https://docs.fireworks.ai/getting-started/quickstart) to connect your account. Send the following
-JSON body to `POST https://api.fireworks.ai/inference/v1/systemone`.
+JSON body to `POST https://api.fireworks.ai/inference/v1/systemone` with your Fireworks bearer authorization and the `application/json` content type.
 
 ```json
 {

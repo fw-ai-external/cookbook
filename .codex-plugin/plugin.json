@@ -14,7 +14,7 @@
   "interface": {
     "displayName": "Fireworks Training",
     "shortDescription": "Plan, run, and debug Fireworks training.",
-    "longDescription": "Use research, configure, debug, and migrate-tinker skills for Fireworks fine-tuning and custom Training API workflows.",
+    "longDescription": "Use research, configure, debug, and migrate-tinker skills for SFT, DPO, ORPO, and RL on the Fireworks Training API.",
     "developerName": "Fireworks AI",
     "category": "Developer Tools",
     "capabilities": ["Training", "Evaluation", "Deployment"],

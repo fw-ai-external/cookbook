@@ -95,3 +95,47 @@ def test_parse_args_rejects_gcs_adapter_model(monkeypatch):
 
     with pytest.raises(SystemExit):
         merge_tool.parse_args()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected", "lookup"),
+    [
+        ([], ("accounts/a/models/base", 8), True),
+        (["--lora-rank", "16"], ("accounts/a/models/base", 16), True),
+        (
+            ["--base-model", "accounts/a/models/override", "--lora-rank", "16"],
+            ("accounts/a/models/override", 16),
+            False,
+        ),
+    ],
+)
+def test_resolve_base_and_rank(
+    monkeypatch: pytest.MonkeyPatch, overrides: list[str], expected: tuple[str, int], lookup: bool
+) -> None:
+    adapter = "accounts/a/models/lora"
+    monkeypatch.setattr(
+        merge_tool.sys,
+        "argv",
+        [
+            "merge_lora_and_promote.py",
+            "--adapter-model",
+            adapter,
+            "--output-model-id",
+            "merged",
+            *overrides,
+        ],
+    )
+    seen = []
+
+    def get_model(base_url: str, api_key: str, name: str, *, read_mask: str) -> dict:
+        assert read_mask == "peftDetails.baseModel,peftDetails.r,public"
+        seen.append(name)
+        return {"peftDetails": {"baseModel": "accounts/a/models/base", "r": 8}}
+
+    monkeypatch.setattr(merge_tool, "_get_model", get_model)
+    cfg = merge_tool.parse_args()
+    assert (
+        merge_tool._resolve_base_and_rank(cfg, "https://example.invalid", "")
+        == expected
+    )
+    assert seen == ([adapter] if lookup else [])

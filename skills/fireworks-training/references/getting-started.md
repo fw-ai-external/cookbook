@@ -6,9 +6,7 @@ The fastest path from a dataset to a deployed fine-tuned model: authenticate, pi
 
 ## 1. Connect your account
 
-Follow the [Fireworks quickstart](https://docs.fireworks.ai/getting-started/quickstart) to set up access and select the
-account to use for training. The examples assume you have a configured
-`client` and the selected `account`.
+Follow the [Fireworks quickstart](https://docs.fireworks.ai/getting-started/quickstart) to set up access. Select the training account explicitly with `client = Fireworks(account_id=account)`, where `account` is your training account ID. Verify access with `client.accounts.get()`.
 
 ## 1. Training vs serving: which resource is which
 

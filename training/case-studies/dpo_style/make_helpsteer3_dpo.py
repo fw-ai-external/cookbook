@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build managed-DPO preference JSONL from nvidia/HelpSteer3 (bucket #2: "write the way we write").
+"""Build DPO preference JSONL from nvidia/HelpSteer3 (bucket #2: "write the way we write").
 
 CLI mirror of the inlined logic in dpo_helpsteer3.ipynb.
 
@@ -8,13 +8,13 @@ candidate responses, and an `overall_preference` score in [-3, 3]:
 
     -3..-1 => response1 is better,  +1..+3 => response2 is better,  0 => tie.
 
-We emit the Fireworks **managed DPO** schema:
+We emit the Fireworks DPO preference schema, which the Training API DPO recipes also read:
 
     {"input": {"messages": [...]},
      "preferred_output":     [{"role": "assistant", "content": <preferred>}],
      "non_preferred_output": [{"role": "assistant", "content": <other>}]}
 
-Managed DPO is single-turn, so we keep only prompts with no prior assistant turns.
+This example selects single-turn prompts with no prior assistant turns.
 
 Usage:
     python make_helpsteer3_dpo.py                       # english, 2000 train / 200 holdout
@@ -33,7 +33,7 @@ def to_managed_row(ex: dict) -> dict | None:
     context = ex.get("context") or []
     if not isinstance(context, list) or not context:
         return None
-    # Managed DPO is single-turn: skip prompts that already contain assistant turns.
+    # Keep this example single-turn.
     if any(m.get("role") == "assistant" for m in context):
         return None
     if pref < 0:

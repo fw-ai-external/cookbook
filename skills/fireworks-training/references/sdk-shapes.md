@@ -18,7 +18,7 @@ run creates a deployment:
 | --- | --- |
 | Trainer only (SFT, DPO, ORPO, embedding) | Works: backend trainer creation picks a validated shape. |
 | Creates a new dedicated rollout deployment (RL or distillation) | Works when `deployment.deployment_shape` explicitly supplies a compatible shape. Otherwise set a training shape whose validated profile links one. |
-| Reattaches to an existing `deployment.deployment_id` | Works: the deployment already has its shape. |
+| Reattaches to an existing `deployment.deployment_id` | Uses the existing deployment. Read its shape from the deployment resource when the run configuration omits it. |
 
 For a new dedicated rollout deployment, prefer the validated trainer and
 deployment shape pair. Set its training shape:
@@ -35,7 +35,7 @@ assumes a configured `TrainerJobManager` named `mgr`:
 from training.utils import auto_select_training_shape
 
 shape_id = auto_select_training_shape(
-    mgr, base_model="accounts/fireworks/models/qwen3-4b", lora_rank=0, public_only=True
+    mgr, base_model="accounts/fireworks/models/qwen3-4b", lora_rank=0, max_seq_len=8192, public_only=True
 )
 profile = mgr.resolve_training_profile(shape_id)
 if not profile.deployment_shape_version:

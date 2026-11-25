@@ -47,12 +47,12 @@ Turn an existing HF PEFT/LoRA adapter into a deployable full `HF_BASE_MODEL`. Pr
 
 ```bash
 python training/examples/tools/merge_lora_and_promote.py \
-    --base-model accounts/fireworks/models/qwen3-8b \
     --adapter-model accounts/<acct>/models/my-lora \
-    --lora-rank 8 \
-    --training-shape accounts/<acct>/trainingShapes/<shape>:<version> \
     --output-model-id my-merged-qwen3-8b
 ```
+
+The tool reads the adapter's base model and rank from its model metadata. You can
+specify `--base-model` or `--lora-rank` explicitly.
 
 Key points:
 - **Do not** use `warmStartFrom` to merge a LoRA. RLOR `warmStartFrom` of a PEFT addon is not effective — the control plane downloads the adapter but the trainer session never loads it. The gateway rejects service-mode `warmStartFrom` of a LoRA addon. There is no shared base LoRA; every adapter is loaded explicitly.

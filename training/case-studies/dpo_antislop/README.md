@@ -109,7 +109,7 @@ reward with two changes: the base model is GLM 5.3 Flash, and the splits are dis
 | --- | --- | --- |
 | `briefs` | Reads the Fireworks blog sitemap, freezes the first 2,500 characters of each article, and makes a tweet brief and a LinkedIn brief per article. Newest 20 articles are the test set, the next 6 are validation, the rest train. Writes `pack/antislop_briefs.jsonl`. | nothing |
 | `drafts` | 8 drafts per training brief from the base model through the public inference API, temperature 1.0, low reasoning effort. | Fireworks account access |
-| `score` | Per draft: a sanity gate, the AI-text detector's human probability (with its version), and a four-axis LLM judge (`deepseek-v4p1-flash`: faithful, coherent, on_format, natural). A failed scorer call is recorded as a failure, never as a zero. | Fireworks and GPTZero access |
+| `score` | Per draft: a sanity gate, the AI-text detector's human probability (with its version), and a four-axis LLM judge (`deepseek-v4p1-flash`: faithful, coherent, on_format, natural). A failed scorer call is recorded as a failure, never as a zero. | Fireworks access and `GPT_ZERO_API_KEY` for the detector |
 | `pairs` | Default mode `gated-detector`: a draft can be *chosen* only if it meets the exact format spec and the judge rates it faithful, coherent and on-format (>= 0.8 each); eligible drafts are ranked by the detector score alone, and the best is paired with the worst (margin >= 0.1, at most 3 pairs per brief). `ANTISLOP_REWARD_MODE=hybrid` reproduces HumanSound's 0.5/0.5 blend instead. Writes `pack/antislop_pairs.jsonl` and `pack/manifest.json` (counts, settings, detector versions, hashes). Scores stay out of the public pack. | the score file |
 
 ```bash

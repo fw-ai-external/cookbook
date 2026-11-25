@@ -142,12 +142,12 @@ When asked to resume:
    | Managed SFT (no new jobs, read only) | `client.supervised_fine_tuning_jobs.get(<JOB_ID>)` | `firectl sftj get <JOB_ID> -o json` |
    | Managed DPO / ORPO (no new jobs, read only) | `client.dpo_jobs.get(<JOB_ID>)` | `firectl dpo-job get <JOB_ID> -o json` |
    | Managed RFT (removed, read only) | — | `firectl rftj get <JOB_ID> -o json` |
-   | Dedicated trainer checkpoints | `client.list_checkpoints(<TRAINER_JOB_ID>)` | `firectl rlor-trainer-job list-checkpoints <TRAINER_JOB_ID>` |
+   | Dedicated trainer checkpoints | `training_client.list_checkpoints(<TRAINER_JOB_ID>)` | `firectl rlor-trainer-job list-checkpoints <TRAINER_JOB_ID>` |
    | Dedicated trainer job | — | `firectl rlor-trainer-job get <TRAINER_JOB_ID> -o json` |
    | Deployment | `client.deployments.get(<DEPLOYMENT_ID>)` | `firectl deployment get <DEPLOYMENT_ID> -o json` |
    | Output model | `client.models.get(<OUTPUT_MODEL_ID>)` | `firectl model get <OUTPUT_MODEL_ID> -o json` |
 
-   `FireworksClient` is `fireworks.training.sdk.FireworksClient`. When a
+   Use a `fireworks.training.sdk.FireworksClient` as `training_client` for the dedicated checkpoint lookup. Verify its `account_id` matches the manifest. When a
    resource has no SDK read and `firectl` is not installed, ask the user to run
    the `firectl` command and paste the output.
 4. Reconcile the manifest with Fireworks state and update it.
@@ -174,7 +174,7 @@ On resume:
 
 1. Confirm the same cookbook commit and SDK version are available.
 2. Read the recorded RLOR trainer with `firectl rlor-trainer-job get` (read-only; ask the user to run it if `firectl` is not installed).
-3. List its checkpoints with `client.list_checkpoints(<TRAINER_JOB_ID>)` or `firectl rlor-trainer-job list-checkpoints`.
+3. List its checkpoints with `training_client.list_checkpoints(<TRAINER_JOB_ID>)` or `firectl rlor-trainer-job list-checkpoints`.
 4. Read every rollout or evaluation deployment and the promoted model, if present.
 5. Reconcile the last checkpoint, optimizer step, deployment attachment, and promotion state with the manifest.
 6. Use the recipe's documented reconnect path only when it supports reconnecting to that trainer. Do not start the recipe from the beginning.

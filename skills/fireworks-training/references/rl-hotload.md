@@ -53,7 +53,7 @@ or promote a model.
    the deployment is ready to serve and the intended weights are loaded.
 4. Publish once. For FILE, record the exact sampler snapshot returned and
    check the deployment reports that snapshot. For RDMA, record the version
-   returned by `weight_sync()`. Sample only after publication completes.
+   returned by `weight_sync()`. After publication, send a small sampling request through the rollout route before admitting the first group.
 5. When migrating a deployment-owned run, restore its durable checkpoint to
    a trainer-first run and create the rollout deployment against that trainer.
    Preserve the previous resources until the restored run publishes and samples.

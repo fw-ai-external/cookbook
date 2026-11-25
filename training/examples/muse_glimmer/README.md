@@ -56,6 +56,10 @@ python -m examples.sft.muse_glimmer_starter plan --surface serverless --file pro
 python -m examples.sft.muse_glimmer_starter launch --surface serverless --file prompt-router.jsonl --run-id $RUN
 ```
 
+The starter uses the Serverless Training API. Follow the
+[Managed Training migration guide](https://docs.fireworks.ai/fine-tuning/migrate-from-managed-training)
+for an existing Managed job.
+
 Inspect the rendered example before launching. The script rejects rows longer
 than `--max-seq-len` (2,048) and runs one epoch of cross-entropy training. It
 writes metrics, base and tuned predictions, and a comparison summary to
