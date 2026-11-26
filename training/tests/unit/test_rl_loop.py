@@ -7,10 +7,12 @@ import os
 import pkgutil
 import signal
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import training.recipes.rl_loop as module
@@ -19,6 +21,8 @@ from fireworks.training.sdk.routing import RoutingReferences
 from fireworks.training.sdk.sampling import SampledCompletion
 from training.renderer import get_text_content
 from training.renderer.base import Message, Renderer
+from training.tests.unit.test_checkpoints import _make as make_checkpoints
+from training.utils.checkpoints import TrainingCheckpoints
 from training.utils.dataloader import CursorState
 from training.utils.errors import UserConfigError
 from training.utils.rl.algorithm import server_reinforce
@@ -375,6 +379,7 @@ def _run_loop(
     logged: list[tuple[int, dict[str, Any]]] | None = None,
     group_for_row=None,
     checkpoint_fn=None,
+    checkpoint_factory: Callable[..., TrainingCheckpoints] | None = None,
     reinforce: server_reinforce.ReinforceConfig | None = None,
     sample_kwargs: dict[str, Any] | None = None,
     **main_kwargs: Any,
@@ -435,7 +440,7 @@ def _run_loop(
     monkeypatch.setattr(
         module, "ReconnectableClient", SimpleNamespace(from_training_client=lambda client, **_kwargs: client)
     )
-    monkeypatch.setattr(module, "TrainingCheckpoints", _Checkpoints)
+    monkeypatch.setattr(module, "TrainingCheckpoints", checkpoint_factory or _Checkpoints)
     monkeypatch.setattr(module, "rollout_to_prompt_group", to_group)
     monkeypatch.setattr(
         module,
@@ -496,6 +501,40 @@ class _Policy:
         assert kwargs["grad_accumulation_normalization"] == module.grpo.NORMALIZATION
         self.events.append("optim")
         return SimpleNamespace(metrics={"grad_norm": 3.0, "trainer/optim_step_duration_s:sum": 0.1})
+
+
+def test_failed_second_checkpoint_resumes_first_optimizer_step(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    checkpoint, client, fw = make_checkpoints(str(tmp_path))
+    save_state = client.save_state.side_effect
+
+    def fail_second_save(name: str) -> MagicMock:
+        if name == "step-2":
+            raise TimeoutError("DCP write interrupted")
+        return save_state(name)
+
+    client.save_state.side_effect = fail_second_save
+    events: list[str] = []
+    policy = _Policy(events)
+    updates = iter([1.0, 2.0])
+
+    def optim_step(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(metrics={"step_id:last": next(updates)})
+
+    monkeypatch.setattr(policy, "optim_step", optim_step)
+    with pytest.raises(TimeoutError, match="DCP write interrupted"):
+        _run_loop(
+            monkeypatch,
+            policy=policy,
+            events=events,
+            rows=[{"id": 0}, {"id": 1}],
+            dcp_save_interval=1,
+            checkpoint_factory=lambda *_args, **_kwargs: checkpoint,
+        )
+
+    restarted, _, _ = make_checkpoints(str(tmp_path), fw_rows=fw._rows)
+    resumed = restarted.resume()
+    assert resumed is not None
+    assert (resumed.step, resumed.data_consumed) == (1, 1)
 
 
 def test_main_collects_trains_and_hotloads_before_next_batch(monkeypatch) -> None:

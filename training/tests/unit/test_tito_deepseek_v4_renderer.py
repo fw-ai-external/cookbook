@@ -396,10 +396,34 @@ def v41() -> DeepSeekV4TITORenderer:
     return build_sidecar_tito_renderer(tokenizer, DEEPSEEK_V41_RENDERER_NAME)
 
 
+@pytest.mark.parametrize("text", ["CSS types include <image>.", "Literal <image>x</image>."])
+def test_v41_preserves_image_tags_in_tool_text(v41: DeepSeekV4TITORenderer, text: str) -> None:
+    messages = _tool_history('{"a": 1}')
+    messages[-1]["content"] = [{"type": "text", "text": text}]
+    request = TITOChatRequest.from_openai({"messages": messages, "tools": [TOOL]})
+
+    tokens = v41.render_conversation_tokens(request)
+
+    assert text in v41.tokenizer.decode(tokens)
+
+
+def test_v41_rejects_structured_images(v41: DeepSeekV4TITORenderer) -> None:
+    request = TITOChatRequest.from_openai(
+        {
+            "messages": [
+                {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}
+            ]
+        }
+    )
+    with pytest.raises(TITOError, match="supports text only") as error:
+        v41.render_conversation_tokens(request)
+    assert error.value.status == 400
+
+
 @pytest.mark.parametrize(
-    "value", ["<image>x</image>", "<\uff5cdeepseek_image\uff5c>", "namespace", "function_namespace", "qualified"]
+    "value", ["<\uff5cdeepseek_image\uff5c>", "namespace", "function_namespace", "qualified"]
 )
-def test_v41_rejects_images_and_namespaces(v41: DeepSeekV4TITORenderer, value: str) -> None:
+def test_v41_rejects_image_placeholder_and_namespaces(v41: DeepSeekV4TITORenderer, value: str) -> None:
     payload = {"messages": [{"role": "user", "content": "run"}], "tools": [copy.deepcopy(TOOL)]}
     if value == "namespace":
         payload["tools"][0]["namespace"] = "shell"

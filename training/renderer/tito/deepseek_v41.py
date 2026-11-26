@@ -41,7 +41,9 @@ class DeepSeekV41TITORenderer(DeepSeekV4TITORenderer):
         for message in messages:
             for field in ("content", "reasoning_content"):
                 text = message.get(field) or ""
-                if any(marker in text for marker in (self._encoder.IMAGE_PLACEHOLDER, "<image>", "</image>")):
+                # Structured image parts are rejected by the base renderer.
+                # Literal angle-bracket tags are text; reserve the model's image token.
+                if self._encoder.IMAGE_PLACEHOLDER in text:
                     raise TITOError("tito_invalid_request", 400, "DeepSeek V4.1 TITO supports text only")
             for item in (*message.get("tools", ()), *message.get("tool_calls", ())):
                 function = item.get("function") or {}

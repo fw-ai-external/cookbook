@@ -494,6 +494,7 @@ async def main(
                         grad_accumulation_normalization=objective.NORMALIZATION,
                         emit_grad_norm_metrics=True,
                     )
+                checkpoint.last_optimizer_result = optim_result
                 step = next_step
 
                 # 3. Publish this policy before the next rollout batch.
