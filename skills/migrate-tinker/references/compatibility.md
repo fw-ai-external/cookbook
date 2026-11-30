@@ -83,9 +83,9 @@ Use keyword arguments when porting client creation. The positional argument
 after `train_unembed` is `user_metadata` in Tinker, but Fireworks inserts
 `alpha` there. A positional metadata dictionary can bind to the wrong field.
 
-| Tinker call or option | Fireworks 1.2.30 boundary |
+| Tinker call or option | Fireworks boundary (current source) |
 |---|---|
-| `create_lora_training_client(..., optimizer=...)` | Newer optimizer-selection argument is absent. Resolve a supported optimizer setup explicitly. |
+| `create_lora_training_client(..., optimizer=...)` | Direct/serverless model creation defaults to AdamW when `optimizer` is omitted (or `sdk.AdamOptimizerConfig()` is supplied); use `sdk.AdamParams` on each step. To opt into DiMuon, pass `optimizer=sdk.DimuonOptimizerConfig()` and use `sdk.DimuonParams`. Managed model clients inherit the trainer selection. |
 | `save_state(..., user_metadata=...)` | Argument is absent; keep application checkpoint metadata separately. |
 | `sample(..., topk_sample_logprobs=..., target_prompt_logprobs=..., prompt_alt_tokens_k=..., prompt_logprobs_last_n=...)` | Newer arguments are absent from the native signature. |
 | `compute_logprobs(..., prompt_logprobs_last_n=...)` | Native signature accepts the prompt only. |
@@ -93,6 +93,18 @@ after `train_unembed` is `user_metadata` in Tinker, but Fireworks inserts
 | `save_weights_and_get_sampling_client()` | Combined operation is absent; use explicit publication below. |
 | `copy_weights`, `save_weights_external`, console-URL helpers | Newer methods are absent; use supported Fireworks lifecycle/checkpoint operations. |
 | Tinker REST metadata, archive download, publication, deletion, TTL, project assignment | Do not pass these through. Use the documented Fireworks control plane where an equivalent exists. |
+
+For dedicated training, select the optimizer at **trainer creation** with
+`from_firetitan_config(..., optimizer=sdk.DimuonOptimizerConfig())` or `optimizer=sdk.AdamOptimizerConfig()`.
+Omitting it defaults to AdamW. The same compatible LoRA shape supports both;
+the choice is fixed for each trainer, not for the shared shape. Managed model
+clients inherit the trainer choice, and explicit model configs must match.
+This requires a control plane supporting the public trainer-job `training_config.optimizer`
+field; it is not an arbitrary superuser `extra_args` override.
+
+`optim_step(optim_params=...)` accepts `AdamParams` or `DimuonParams`. Positional
+calls and the legacy `adam_params=` keyword remain supported; do not supply
+both keywords.
 
 Training methods retain future-style behavior. A synchronous remote operation
 typically finishes with `.result()`. For training `_async` methods, the first

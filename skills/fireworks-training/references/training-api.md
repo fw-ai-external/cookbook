@@ -272,3 +272,20 @@ returns compact file and span references that the trainer reads directly.
 - **Dedicated RL only: set an explicit deployment shape for the rollout.** RFT provisions a rollout/sampling deployment, and the accelerator is owned by the *deployment shape*. With only a base model and `training_shape=auto`, creation fails: `ValueError: Cannot create a managed deployment without a deployment shape`. Pass a `deployment_shape` (or a `training_shape_id` whose shape references one) — e.g. via the recipe's `--training-shape`. The RFT preflight should check this before launch. (Observed live on qwen3-4b, 2026-07-15.)
 - Use `forward_backward_custom` only for a genuinely custom objective; otherwise the built-in path is cheaper.
 - Loss must be differentiable w.r.t. `logprobs_list`; the metrics dict is logging-only.
+
+### DiMuon on a dedicated shape
+
+Use the [DiMuon example](../../../training/examples/dimuon/README.md) for a
+one-step numerical smoke test. Configure a managed service with `max_lora_rank`
+and `optimizer=sdk.DimuonOptimizerConfig()`. The same compatible LoRA shape supports both families:
+`optimizer=sdk.AdamOptimizerConfig()` or omitted trainer selection launches AdamW. The choice is
+fixed at trainer creation, and managed model clients inherit it. An explicit
+`optimizer=sdk.DimuonOptimizerConfig()` on model creation must match.
+Each DiMuon update uses `sdk.DimuonParams(learning_rate=..., beta1=...)`; the SDK
+sends `optimizer_params` instead of `adam_params`. Never pass Adam-only
+beta2/eps/weight_decay to DiMuon. Keep all LoRA categories enabled; DoRA and
+projection heads are unsupported. Shared recipes remain Adam-only.
+Both managed `max_lora_rank` and eager `lora_rank` provisioning support optimizer
+selection. Resume with a checkpoint from the selected family; the service
+resume helpers preserve the managed pin; full-state serverless resume uses recorded checkpoint identity. This requires the
+public trainer-job `training_config.optimizer` field in the control plane.

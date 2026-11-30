@@ -45,6 +45,9 @@ forked recipe; anything two recipes need in `utils/`.
 Dataset checks shared with preflight validation belong in `datasets/`, which
 stays independent of the renderer registry and training runtime.
 
+For a dedicated DiMuon LoRA trainer, see the [DiMuon example](examples/dimuon/README.md),
+which exercises explicit optimizer selection and checks one update numerically.
+
 ## Recipes
 
 | Recipe | File | What it does |
