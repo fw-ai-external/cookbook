@@ -446,6 +446,7 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
     from training.renderer import TrainOnWhat, get_text_content
     from training.utils.serverless import (
         close_serverless_session,
+        create_serverless_lora_training_client,
         enable_serverless_supervised_409_retry,
         serverless_base_url,
     )
@@ -504,8 +505,8 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         stack.callback(service.close)
         enable_serverless_supervised_409_retry(service)
         log = stack.enter_context((run_dir / "metrics.jsonl").open("a"))
-        training_client = service.create_lora_training_client(
-            base_model=BASE_MODEL, rank=args.lora_rank, alpha=LORA_ALPHA, **LORA_TARGETS
+        training_client = create_serverless_lora_training_client(
+            service, base_model=BASE_MODEL, rank=args.lora_rank, alpha=LORA_ALPHA, **LORA_TARGETS
         )
         print(
             f"session={getattr(service, 'training_session_id', None)} run={getattr(training_client, 'run_id', None)}",
