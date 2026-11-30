@@ -19,7 +19,7 @@ Managed fine-tuning (SFT, DPO, ORPO, RFT) no longer accepts jobs:
 
 | Name | What it is | Use when | What it creates | Cost |
 | --- | --- | --- | --- | --- |
-| **Serverless Training** (Training API) | Your Python loop on a shared, always-on pooled trainer. LoRA SFT, DPO, RL, distillation, custom loops. GA. | Your own loop, in-session base-vs-tuned evaluation, RL | A session (closes with your script); a model only if you promote a checkpoint | Per token; in-session sampling is its own line |
+| **Serverless Training** (Training API) | Your Python loop on a shared, always-on pooled trainer. LoRA SFT, DPO, RL, distillation, custom loops. GA. | Your own loop, in-session base-vs-tuned evaluation, RL | A session that lasts until explicit deletion or idle expiry, plus a model if you promote a checkpoint | Per token; in-session sampling is its own line |
 | **Dedicated Training** (Training API) | Your loop on a provisioned trainer, plus provisioned deployments for rollouts or evaluation. [Request access](https://fireworks.ai/contact-training). | ORPO, full-parameter, a model outside the serverless pool, sustained runs, explicit resume or deployment control | Trainer job + any deployments; you delete them | Per GPU-hour while running |
 
 **Serving** a model:

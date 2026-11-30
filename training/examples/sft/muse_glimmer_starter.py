@@ -36,6 +36,7 @@ import re
 import shlex
 import sys
 import warnings
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -148,8 +149,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
             },
             "resources": {
                 "promoted_model": None if args.no_promote else f"accounts/{account}/models/{_serverless_model_id(args.run_id)}",
-                "note": "the tuned sampler checkpoint is promoted to a LoRA model before the session "
-                "closes; session checkpoints are unreachable after the session ends",
+                "note": (
+                    "The session stays open until idle expiry."
+                    if args.no_promote
+                    else "The starter deletes the session after successful promotion. Otherwise it expires when idle."
+                ),
             },
         }
     )
@@ -373,8 +377,8 @@ def _resume(training_client, checkpoint: str, progress: _Progress, log) -> None:
         training_client.load_state_with_optimizer(checkpoint).result()
     except Exception:
         print(
-            f"Loading {checkpoint} failed. If its training session has expired, its checkpoints can't be "
-            "loaded; launch again without --init-from-checkpoint to start over.",
+            f"Loading {checkpoint} failed. Check whether the checkpoint is still available, or "
+            "launch again without --init-from-checkpoint to start over.",
             file=sys.stderr,
             flush=True,
         )
@@ -436,10 +440,12 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
     if args.init_from_checkpoint:
         progress = _Progress(_checkpoint_step(args.init_from_checkpoint), args.init_from_checkpoint)
     _, account = _connect()
+    # lazy: only launch needs the training SDK and renderer.
     from fireworks.training import sdk
     from fireworks.training.sdk import FiretitanServiceClient
     from training.renderer import TrainOnWhat, get_text_content
     from training.utils.serverless import (
+        close_serverless_session,
         enable_serverless_supervised_409_retry,
         serverless_base_url,
     )
@@ -487,9 +493,17 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         api_key=os.environ["FIREWORKS_API_KEY"],
         base_url=serverless_base_url(os.environ.get("FIREWORKS_BASE_URL", "https://api.fireworks.ai")),
     )
-    enable_serverless_supervised_409_retry(service)
-    log = (run_dir / "metrics.jsonl").open("a")
-    try:
+
+    def release_session() -> None:
+        try:
+            close_serverless_session(service)
+        except Exception:
+            print("Could not release the training slot. It may remain in use until idle expiry.", file=sys.stderr)
+
+    with ExitStack() as stack:
+        stack.callback(service.close)
+        enable_serverless_supervised_409_retry(service)
+        log = stack.enter_context((run_dir / "metrics.jsonl").open("a"))
         training_client = service.create_lora_training_client(
             base_model=BASE_MODEL, rank=args.lora_rank, alpha=LORA_ALPHA, **LORA_TARGETS
         )
@@ -578,6 +592,8 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         except BaseException:
             print(_stopped_message(args, progress), file=sys.stderr, flush=True)
             raise
+        if promoted:
+            stack.callback(release_session)
         summary = {
             "steps": step,
             "resumed_from": args.init_from_checkpoint,
@@ -609,19 +625,11 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
             f"{sampled_tokens} sampled tokens, billed separately at published per-token rates",
             flush=True,
         )
-    finally:
-        log.close()
-        service.close()
-        print(
-            "Serverless session closed; no deployment was created. Its training slot frees when the "
-            "session expires, so a new run started right away may wait or get a 429.",
-            flush=True,
-        )
     return 0
 
 
 def _promote_tuned(service, account: str, run_id: str) -> str | None:
-    """Promote the tuned sampler checkpoint to a LoRA model before the session (and its checkpoints) go away."""
+    """Promote the tuned sampler checkpoint to a LoRA model."""
     from fireworks.training.sdk import FireworksClient
 
     fw = FireworksClient(

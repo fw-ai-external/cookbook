@@ -1,6 +1,7 @@
 import json
 import shlex
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -35,7 +36,9 @@ def test_serverless_plan_prints_every_resolved_training_default(monkeypatch, cap
     monkeypatch.setattr(starter, "_connect", lambda: (SimpleNamespace(), "acme"))
     args = starter.parse_args(["plan", "--surface", "serverless"])
     assert starter.cmd_plan(args) == 0
-    params = json.loads(capsys.readouterr().out)["parameters"]
+    plan = json.loads(capsys.readouterr().out)
+    assert "deletes the session after successful promotion" in plan["resources"]["note"]
+    params = plan["parameters"]
     assert params["train_on"] == "last_assistant_turn"
     assert params["loss"] == "cross_entropy"
     assert params["optimizer"] == {
@@ -293,8 +296,10 @@ class _FakeRenderer:
 class _FakeService:
     training_session_id = "session-1"
 
-    def __init__(self, trainer):
+    def __init__(self, trainer: _FakeTrainer, *, fail_delete: bool = False) -> None:
         self.trainer = trainer
+        self.exit_events: list[str] = []
+        self.fail_delete = fail_delete
 
     def create_lora_training_client(self, **kwargs):
         return self.trainer
@@ -303,11 +308,33 @@ class _FakeService:
         reply = SimpleNamespace(sequences=[SimpleNamespace(tokens=[7])])
         return SimpleNamespace(sample=lambda **kwargs: _done(reply))
 
-    def close(self):
-        pass
+    def delete_training_session(self) -> None:
+        self.exit_events.append("delete")
+        if self.fail_delete:
+            raise RuntimeError("internal cleanup details")
+
+    def close(self) -> None:
+        self.exit_events.append("close")
 
 
-def test_a_stopped_run_prints_a_command_that_resumes_it(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("no_promote", "promoted_model", "fail_delete", "exit_events"),
+    [
+        (True, None, False, ["close"]),
+        (False, None, False, ["promote", "close"]),
+        (False, "accounts/acme/models/muse-starter-sl-r1", False, ["promote", "delete", "close"]),
+        (False, "accounts/acme/models/muse-starter-sl-r1", True, ["promote", "delete", "close"]),
+    ],
+)
+def test_a_stopped_run_prints_a_command_that_resumes_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_promote: bool,
+    promoted_model: str | None,
+    fail_delete: bool,
+    exit_events: list[str],
+) -> None:
     import fireworks.training.sdk as sdk
     import training.utils.serverless as serverless
 
@@ -319,8 +346,15 @@ def test_a_stopped_run_prints_a_command_that_resumes_it(tmp_path, monkeypatch, c
     monkeypatch.setenv("FIREWORKS_API_KEY", "unused")
     third_run = "acme/run-" + "2" * 32
     runs = [_FakeTrainer(fail_on_call=3), _FakeTrainer(NEXT_RUN_REF, fail_on_call=1), _FakeTrainer(third_run)]
-    pending = list(runs)
-    monkeypatch.setattr(sdk, "FiretitanServiceClient", lambda **kwargs: _FakeService(pending.pop(0)))
+    services = [_FakeService(runs[0]), _FakeService(runs[1]), _FakeService(runs[2], fail_delete=fail_delete)]
+    pending = iter(services)
+    monkeypatch.setattr(sdk, "FiretitanServiceClient", lambda **kwargs: next(pending))
+
+    def promote_tuned(service: _FakeService, _account: str, _run_id: str) -> str | None:
+        service.exit_events.append("promote")
+        return promoted_model
+
+    monkeypatch.setattr(starter, "_promote_tuned", promote_tuned)
 
     def stopped_command(args):
         with pytest.raises(RuntimeError, match="trainer went away"):
@@ -328,14 +362,20 @@ def test_a_stopped_run_prints_a_command_that_resumes_it(tmp_path, monkeypatch, c
         return capsys.readouterr().err.strip().splitlines()[-1]
 
     # The first run stops in step 3 and points at its step-2 checkpoint.
-    first = stopped_command(_launch_args("--no-promote", "--allow-paid"))
+    first = stopped_command(_launch_args("--allow-paid"))
     assert f"--init-from-checkpoint {RUN_REF}/starter-step-2" in first
     # The resumed run saves that state again in its own session, so when it stops it points there.
     second = stopped_command(starter.parse_args(shlex.split(first)[3:]))
     assert f"--init-from-checkpoint {NEXT_RUN_REF}/starter-step-2" in second
     assert runs[1].events == ["sampler:starter-base", f"load:{RUN_REF}/starter-step-2", "save_state:starter-step-2"]
 
-    assert starter.cmd_launch_serverless(starter.parse_args(shlex.split(second)[3:])) == 0
+    args = starter.parse_args(shlex.split(second)[3:])
+    args.no_promote = no_promote
+    assert starter.cmd_launch_serverless(args) == 0
+    assert [service.exit_events for service in services] == [["close"], ["close"], exit_events]
+    stderr = capsys.readouterr().err
+    assert ("Could not release the training slot." in stderr) is fail_delete
+    assert "internal cleanup details" not in stderr
     # The base snapshot comes from the fresh adapter, before the checkpoint loads.
     assert runs[2].events == [
         "sampler:starter-base",

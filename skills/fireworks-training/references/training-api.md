@@ -121,8 +121,7 @@ those rows separately. Use the same `max_tokens`, temperature, and stop
 sequences for base and tuned, and read a few raw outputs before reporting a
 surprising number.
 
-To keep the tuned adapter after the session, promote its sampler checkpoint
-before closing; session checkpoints are unreachable once the session ends:
+Promote the sampler checkpoint to keep the tuned adapter as a model.
 
 ```python
 # fw is a configured FireworksClient.
@@ -139,11 +138,11 @@ same model may queue or be rejected. More in
 [`execution-notes.md`](execution-notes.md).
 
 To release the slot immediately, call `service.delete_training_session()`
-before `service.close()`, after promoting anything you want to keep. The
-`sft_loop` / `dpo_loop` `close_session_on_exit=True` option does this at
-teardown, including when the run fails. Either way the session's checkpoints
-can no longer be resumed or promoted, so leave it off for runs that a later
-process may resume.
+before `service.close()`, after promoting anything you want to keep. The Muse
+starter does this after a successful promotion. In `sft_loop` and `dpo_loop`,
+`close_session_on_exit=True` deletes the session at teardown, including on
+failure. Checkpoint retention is separate from session lifetime. See
+[`sdk-checkpoints.md`](sdk-checkpoints.md) for recovery guidance.
 
 ## Core SDK primitives
 
