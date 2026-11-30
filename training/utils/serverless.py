@@ -12,8 +12,17 @@ path so the training loop is identical from there on.
 from __future__ import annotations
 
 import logging
+import sys
+from http import HTTPStatus
+from typing import Any
 
-from fireworks.training.sdk import FireworksClient, FiretitanServiceClient
+from fireworks.training.sdk import (
+    APIStatusError,
+    FiretitanServiceClient,
+    FiretitanTrainingClient,
+    FireworksClient,
+    RequestFailedError,
+)
 
 from training.utils.checkpoints import TrainingCheckpoints
 from training.utils.client import DEFAULT_TIMEOUT_S, ReconnectableClient
@@ -92,6 +101,31 @@ def close_serverless_session(service: FiretitanServiceClient) -> None:
         close_session()
 
 
+def create_serverless_lora_training_client(
+    service: FiretitanServiceClient, *, base_model: str, rank: int, **kwargs: Any
+) -> FiretitanTrainingClient:
+    """Print a fixed launch hint before re-raising the SDK error."""
+    try:
+        return service.create_lora_training_client(base_model=base_model, rank=rank, **kwargs)
+    except APIStatusError as exc:
+        if exc.status_code == HTTPStatus.PRECONDITION_FAILED:
+            print(
+                "Serverless training could not start. Check that the model supports serverless training or retry later.",
+                file=sys.stderr,
+                flush=True,
+            )
+        elif exc.status_code == HTTPStatus.TOO_MANY_REQUESTS:
+            print("Serverless training limit reached. Wait for capacity and retry.", file=sys.stderr, flush=True)
+        raise
+    except RequestFailedError:
+        print(
+            "Serverless model setup failed. Check that the model and LoRA rank are supported or retry later.",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise
+
+
 def setup_serverless_training(
     cfg,
     *,
@@ -152,8 +186,9 @@ def setup_serverless_training(
     enable_serverless_supervised_409_retry(service)
     if runtime is not None:
         runtime.check_active()
-    training_client = service.create_lora_training_client(
-        cfg.base_model,
+    training_client = create_serverless_lora_training_client(
+        service,
+        base_model=cfg.base_model,
         rank=cfg.lora_rank,
         alpha=getattr(cfg, "lora_alpha", 32),
     )

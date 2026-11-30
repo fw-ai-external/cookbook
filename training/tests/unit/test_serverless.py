@@ -6,7 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
+from fireworks.training.sdk import APIStatusError, RequestFailedError
+from fireworks.training.sdk.types import RequestErrorCategory
 
 from training.utils import serverless as serverless_utils
 
@@ -123,6 +126,50 @@ def test_enable_supervised_retry_uses_optional_sdk_hook():
     serverless_utils.enable_serverless_supervised_409_retry(service)
 
     hook.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("status_code", "line"),
+    [
+        (
+            412,
+            "Serverless training could not start. Check that the model supports serverless training or retry later.",
+        ),
+        (429, "Serverless training limit reached. Wait for capacity and retry."),
+        (502, None),
+    ],
+    ids=["precondition", "run-limit", "unrelated"],
+)
+def test_serverless_launch_prints_fixed_gateway_hint(
+    capsys: pytest.CaptureFixture[str], status_code: int, line: str | None
+) -> None:
+    response = httpx.Response(status_code, request=httpx.Request("POST", "https://example.test"))
+    body = {"error": {"message": "private upstream diagnostic"}}
+    error = APIStatusError("SDK diagnostic", response=response, body=body)
+    service = SimpleNamespace(create_lora_training_client=MagicMock(side_effect=error))
+
+    with pytest.raises(APIStatusError) as raised:
+        serverless_utils.create_serverless_lora_training_client(service, base_model="model", rank=8)
+
+    assert raised.value is error
+    assert capsys.readouterr().err == (f"{line}\n" if line else "")
+
+
+def test_serverless_launch_prints_fixed_trainer_hint(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    error = RequestFailedError(
+        "private trainer diagnostic", request_id="request-1", category=RequestErrorCategory.Unknown
+    )
+    service = SimpleNamespace(create_lora_training_client=MagicMock(side_effect=error))
+
+    with pytest.raises(RequestFailedError) as raised:
+        serverless_utils.create_serverless_lora_training_client(service, base_model="model", rank=64)
+
+    assert raised.value is error
+    assert capsys.readouterr().err == (
+        "Serverless model setup failed. Check that the model and LoRA rank are supported or retry later.\n"
+    )
 
 
 @pytest.mark.parametrize("fail_setup", [False, True])
