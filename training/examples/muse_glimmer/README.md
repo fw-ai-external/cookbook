@@ -77,9 +77,8 @@ Ctrl-C, it prints a `launch` command that continues from the newest checkpoint
 with `--init-from-checkpoint <reference>`; after any other stop, rerun the
 same `launch` with that flag and the newest printed reference. The resumed run
 restores the weights and optimizer state, skips the steps already done, and
-evaluates the base model again for the comparison. Resume right away: a
-training session expires soon after its run stops, and its checkpoints can't be
-loaded after that.
+evaluates the base model again for the comparison. Keep the checkpoint reference
+and verify the checkpoint is still available before resuming into a new session.
 
 ## Your chat data
 
@@ -115,9 +114,10 @@ the same plan review and approval as any other paid training run.
 python -m examples.sft.muse_glimmer_starter cleanup --run-id $RUN
 ```
 
-This deletes the saved serverless model if it exists. Serverless Training
-sessions close when the script exits. Deleting a model or deploying a tuned
-model is a separate action; deployments are billed per GPU-hour.
+This deletes the saved serverless model if it exists. The starter releases the
+training slot on exit after a successful promotion. Otherwise the session
+expires when idle. Checkpoint retention is separate from session expiry.
+Deployments are billed per GPU-hour.
 
 ## With a coding agent
 
