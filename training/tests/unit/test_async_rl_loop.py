@@ -396,6 +396,7 @@ def test_main_injects_sampler_and_advantages_and_closes_before_service(
         return [2 * (reward - mean) for reward in rewards]
 
     def coordinator(**kwargs):
+        assert kwargs["rollout_buffer_selector"] is selector
         assert kwargs["random_rollout_buffer"] is True
         assert kwargs["rollout_seed"] == 17
         advantages = kwargs["advantage_fn"]([1.0, 1.0, 0.0, 0.0])
@@ -413,6 +414,7 @@ def test_main_injects_sampler_and_advantages_and_closes_before_service(
         backend_managed_concurrency=backend_managed,
         random_rollout_buffer=True,
         seed=17,
+        sampling_steps_ahead=1,
         deployment=async_rl_loop.DeployConfig(tokenizer_model="Qwen/Qwen3-1.7B"),
     )
     error = (
@@ -420,7 +422,11 @@ def test_main_injects_sampler_and_advantages_and_closes_before_service(
         if advantage_mode == "rollout_setup"
         else _StopAfterCoordinatorSetup
     )
+    def selector(_candidates, _context):
+        pytest.fail("the test stops at coordinator construction")
+
     options = {"advantage_fn": mean_only} if advantage_mode == "mean_only" else {}
+    options["rollout_buffer_selector"] = selector
     with pytest.raises(error):
         async_rl_loop.main(
             cfg,
@@ -902,3 +908,21 @@ def test_dataset_mismatch_is_rejected_before_restore_and_weight_sync(monkeypatch
         with pytest.raises(UserConfigError, match="dataset progress does not match"):
             run()
         assert events == []  # neither restore nor weight sync happened
+
+
+@pytest.mark.parametrize("selector, steps, error", [
+    (lambda _candidates, _context: [], 0, ValueError),
+    (False, 1, TypeError),
+    (asyncio.sleep, 1, TypeError),
+])
+def test_invalid_buffer_selector_fails_before_recipe_setup(monkeypatch, tmp_path, selector, steps, error):
+    def unexpected_setup(*_args, **_kwargs):
+        pytest.fail("invalid rollout selector reached client or rollout setup")
+
+    monkeypatch.setattr(async_rl_loop, "build_service_client", unexpected_setup)
+    with pytest.raises(error, match="rollout_buffer_selector"):
+        async_rl_loop.main(
+            async_rl_loop.Config(log_path=str(tmp_path), sampling_steps_ahead=steps),
+            rollout_fn_factory=unexpected_setup,
+            rollout_buffer_selector=selector,
+        )

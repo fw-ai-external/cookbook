@@ -61,9 +61,11 @@ from training.utils.rl.async_rl import (
     AsyncRLCoordinator,
     AsyncRLTelemetry,
     OverlappedEvaluation,
+    RolloutBufferSelector,
     RolloutRow,
     TrainingGroup,
 )
+from training.utils.rl.async_rl.selection import _validate_selector
 from training.utils.rl.heldout import RolloutEvaluationFn, evaluation_rollout_fn
 from training.utils.rl.heldout import run_evaluation as evaluate_rollouts
 from training.utils.rl.losses import combine_prompt_groups
@@ -507,6 +509,7 @@ async def main(
     *,
     rollout_fn_factory: RolloutFnFactory,
     dynamic_filter_fn: DynamicFilterFn | None = None,
+    rollout_buffer_selector: RolloutBufferSelector | None = None,
     evaluation_fn: RolloutEvaluationFn | None = None,
     evaluation_interval: int = 1,
     rows: list[dict[str, Any]] | None = None,
@@ -534,6 +537,7 @@ async def main(
     """
 
     cfg = config
+    _validate_selector(rollout_buffer_selector, cfg.sampling_steps_ahead)
     _validate_config(cfg)
     policy_loss = objective.GRPOConfig(eps_clip=cfg.eps_clip, eps_clip_high=cfg.eps_clip_high)
     if evaluation_interval < 1:
@@ -791,6 +795,7 @@ async def main(
                 prompt_groups_per_step=cfg.prompt_groups_per_step,
                 sampling_steps_ahead=cfg.sampling_steps_ahead,
                 random_rollout_buffer=cfg.random_rollout_buffer,
+                rollout_buffer_selector=rollout_buffer_selector,
                 rollout_seed=cfg.seed,
                 max_concurrent_rollouts=cfg.max_concurrency_rollout_sample,
                 min_group_size=cfg.min_group_size,

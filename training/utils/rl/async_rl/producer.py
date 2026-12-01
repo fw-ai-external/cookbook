@@ -9,7 +9,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Hashable, Iterable
 from dataclasses import dataclass
-from typing import Any, TypeAlias
+from typing import Any, TypeAlias, cast
 
 from training.utils.rl.async_rl.batch import OptimizerBatch
 from training.utils.rl.async_rl.errors import (
@@ -18,6 +18,14 @@ from training.utils.rl.async_rl.errors import (
     ErrorDisposition,
     RecoverableCircuitBreaker,
     RolloutErrorClassifier,
+)
+from training.utils.rl.async_rl.selection import (
+    RolloutBufferCandidate,
+    RolloutBufferSelector,
+    RolloutSelectionContext,
+    _random_indices,
+    _validate_indices,
+    _validate_selector,
 )
 from training.utils.rl.losses import PromptGroup
 from training.utils.rl.rollout.group_assembler import (
@@ -100,6 +108,7 @@ class _BufferedGroup:
     submit_version: int
     ready_at: float
     ready_utc: float
+    selection_metadata: RolloutBufferCandidate | None = None
 
 
 @dataclass(slots=True)
@@ -141,6 +150,7 @@ class RolloutProducer:
         circuit_breaker: CircuitBreakerConfig | None,
         random_rollout_buffer: bool,
         rollout_seed: int,
+        rollout_buffer_selector: RolloutBufferSelector | None = None,
     ) -> None:
         _validate_producer_args(
             completions_per_prompt=completions_per_prompt,
@@ -151,6 +161,7 @@ class RolloutProducer:
             max_incomplete_group_retries=max_incomplete_group_retries,
             initial_version=initial_version,
         )
+        _validate_selector(rollout_buffer_selector, sampling_steps_ahead)
         self._rows = iter(rows)
         self._output: asyncio.Queue[OptimizerBatch | _ProducerFailed | _ProducerFinished] = asyncio.Queue()
         self._cpp = completions_per_prompt
@@ -158,9 +169,10 @@ class RolloutProducer:
         self._samples_per_batch = completions_per_prompt * prompt_groups_per_step
         self._max_staleness = sampling_steps_ahead
         # Keep buffer selection independent of the dataloader shuffle stream.
+        self._buffer_selector = rollout_buffer_selector
         self._buffer_rng = (
             random.Random(f"rollout-buffer:{rollout_seed}")
-            if random_rollout_buffer and self._max_staleness > 0
+            if self._max_staleness > 0 and (random_rollout_buffer or rollout_buffer_selector is not None)
             else None
         )
         self._buffer: list[_BufferedGroup] = []
@@ -240,7 +252,7 @@ class RolloutProducer:
 
     async def next_batch(self) -> OptimizerBatch | None:
         if self._buffer_rng is not None:
-            return await self._take_random_batch(self._buffer_rng)
+            return await self._take_buffered_batch(self._buffer_rng)
         item = await self._output.get()
         if item is _PRODUCER_FINISHED:
             return None
@@ -248,7 +260,7 @@ class RolloutProducer:
             raise item.error
         return item
 
-    async def _take_random_batch(self, rng: random.Random) -> OptimizerBatch | None:
+    async def _take_buffered_batch(self, rng: random.Random) -> OptimizerBatch | None:
         while True:
             self._buffer_changed.clear()
             if self._failure is not None:
@@ -262,22 +274,31 @@ class RolloutProducer:
         if not self._buffer:
             return None
         count = min(self._groups_per_batch, len(self._buffer))
-        indices = set(rng.sample(range(len(self._buffer)), count))
+        context = RolloutSelectionContext(count, self._published_version, rng)
+        if self._buffer_selector is None:
+            indices = _random_indices(len(self._buffer), context)
+        else:
+            # This path populates metadata when each group becomes ready.
+            candidates = cast(
+                tuple[RolloutBufferCandidate, ...],
+                tuple(ready.selection_metadata for ready in self._buffer),
+            )
+            indices = _validate_indices(
+                self._buffer_selector(candidates, context), size=len(candidates), count=count
+            )
+        selected = set(indices)
         batch = self._batch_for_next_group()
-        remaining: list[_BufferedGroup] = []
-        for index, ready in enumerate(self._buffer):
-            if index in indices:
-                self._accept_group(
-                    batch,
-                    sequence=ready.sequence,
-                    group=ready.group,
-                    submit_version=ready.submit_version,
-                    ready_at=ready.ready_at,
-                    ready_utc=ready.ready_utc,
-                )
-            else:
-                remaining.append(ready)
-        self._buffer = remaining
+        for index in indices:
+            ready = self._buffer[index]
+            self._accept_group(
+                batch,
+                sequence=ready.sequence,
+                group=ready.group,
+                submit_version=ready.submit_version,
+                ready_at=ready.ready_at,
+                ready_utc=ready.ready_utc,
+            )
+        self._buffer = [ready for index, ready in enumerate(self._buffer) if index not in selected]
         self._seal_fill_batch()
         return batch
 
@@ -591,13 +612,26 @@ class RolloutProducer:
             if self._is_stale(resolution.min_submit_version):
                 self._reject_row(sequence, reason="stale", completed_rewards=tuple(resolution.pg.rewards))
                 return
+            ready_at = time.monotonic()
+            ready_utc = time.time()
+            selection_metadata = None
+            if self._buffer_selector is not None:
+                selection_metadata = RolloutBufferCandidate(
+                    submit_version=resolution.min_submit_version,
+                    completion_lens=tuple(resolution.pg.completion_lens),
+                    training_tokens=sum(
+                        datum.model_input.length for datum in resolution.pg.data
+                    ),
+                    ready_at=ready_at,
+                )
             self._buffer.append(
                 _BufferedGroup(
                     sequence=sequence,
                     group=resolution.pg,
                     submit_version=resolution.min_submit_version,
-                    ready_at=time.monotonic(),
-                    ready_utc=time.time(),
+                    ready_at=ready_at,
+                    ready_utc=ready_utc,
+                    selection_metadata=selection_metadata,
                 )
             )
             if len(self._buffer) == self._groups_per_batch:

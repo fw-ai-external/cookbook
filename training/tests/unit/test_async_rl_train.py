@@ -942,6 +942,82 @@ def test_random_buffer_discards_expired_groups_and_releases_admission(finish_old
     _run(scenario())
 
 
+def test_custom_buffer_orders_by_length_and_advances_only_contiguous_cursor() -> None:
+    async def scenario() -> None:
+        resolved: list[int] = []
+        retained = []
+
+        def make_row(index: int) -> RolloutRow:
+            async def rollout(_sample_index: int) -> RolloutRun:
+                size = 6 - index
+                return RolloutRun(segments=[RolloutSample(
+                    tokens=list(range(size)),
+                    logprobs=[0.0] * size,
+                    loss_mask=[0] + [1] * (size - 1),
+                    reward=float(index),
+                )])
+
+            return _row(
+                index, run_factory=rollout,
+                on_resolved=lambda reason: resolved.append(index),
+            )
+
+        def shortest_first(candidates, context):
+            retained.append(candidates)
+            assert all(0 <= context.current_version - row.submit_version <= 3 for row in candidates)
+            assert all(row.completion_lens and row.training_tokens > 0 for row in candidates)
+            return sorted(range(len(candidates)), key=lambda index: candidates[index].training_tokens)[:context.count]
+
+        coordinator = _coordinator(
+            [make_row(index) for index in range(5)],
+            sampling_steps_ahead=3,
+            rollout_buffer_selector=shortest_first,
+        )
+        async with coordinator:
+            await _wait_until(lambda: coordinator.snapshot()["buffered_groups"] == 5)
+            for expected, cursor in [([4, 3], 0), ([2, 1], 0), ([0], 5)]:
+                batch = await asyncio.wait_for(coordinator.next_batch(), timeout=1)
+                assert batch is not None and batch.sealed
+                assert [group.source_token async for group in batch.groups()] == expected
+                assert coordinator.publish(batch).resolved_rows == cursor
+            assert await coordinator.next_batch() is None
+        assert resolved == list(range(5))
+        assert len(retained[0]) == 5
+        assert retained[0][0] is retained[1][0] is retained[2][0]
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize("result", [[0], [0, 0], [0, True], [0, 2], [-1, 1], iter([0, 1]), None, RuntimeError("callback failed")])
+def test_invalid_buffer_selection_leaves_all_ready_groups_untouched(result) -> None:
+    async def scenario() -> None:
+        def select(_candidates, _context):
+            if isinstance(result, RuntimeError):
+                raise result
+            return result
+
+        coordinator = _coordinator(
+            [_row(0), _row(1)],
+            sampling_steps_ahead=1,
+            rollout_buffer_selector=select,
+        )
+        async with coordinator:
+            await _wait_until(lambda: coordinator.snapshot()["buffered_groups"] == 2)
+            if isinstance(result, RuntimeError):
+                with pytest.raises(RuntimeError, match="callback failed") as error:
+                    await asyncio.wait_for(coordinator.next_batch(), timeout=1)
+                assert error.value is result
+            else:
+                with pytest.raises((TypeError, ValueError), match="rollout_buffer_selector"):
+                    await asyncio.wait_for(coordinator.next_batch(), timeout=1)
+            snapshot = coordinator.snapshot()
+            assert snapshot["rows_accepted"] == 0
+            assert snapshot["buffered_groups"] == 2
+            assert coordinator.resolved_rows == 0
+
+    _run(scenario())
+
+
 def test_completion_order_trains_completed_groups_past_version_budget() -> None:
     """The default path limits admission by version but never expires a valid group."""
 

@@ -496,6 +496,12 @@ def test_random_buffer_trains_seeded_batches(
     expected_groups: list[list[int]],
     first_cursor: int,
 ) -> None:
+    def unexpected_candidate(**_kwargs):
+        pytest.fail("the default random selector built a candidate snapshot")
+
+    monkeypatch.setattr(
+        "training.utils.rl.async_rl.producer.RolloutBufferCandidate", unexpected_candidate
+    )
     service = _Service()
     _patch_runtime(monkeypatch, service)
     caplog.set_level(logging.INFO, logger=loop.__name__)
@@ -542,6 +548,59 @@ def test_random_buffer_trains_seeded_batches(
     assert len(result["periodic_training_checkpoints"]) == steps
     assert f"checkpoint state-0 at recipe step 1 with row prefix {first_cursor}" in caplog.text
     assert f"checkpoint state-{steps - 1} at recipe step {steps} with row prefix {row_count}" in caplog.text
+
+
+@pytest.mark.parametrize("selector, steps, error", [
+    (lambda _candidates, _context: [], 0, ValueError),
+    (False, 1, TypeError),
+    (asyncio.sleep, 1, TypeError),
+])
+def test_invalid_buffer_selector_fails_before_service_creation(monkeypatch, selector, steps, error):
+    def unexpected_service(*_args, **_kwargs):
+        pytest.fail("invalid rollout selector reached client or rollout setup")
+
+    monkeypatch.setattr(loop, "_make_service", unexpected_service)
+    with pytest.raises(error, match="rollout_buffer_selector"):
+        loop.main(
+            loop.Config(sampling_steps_ahead=steps),
+            rollout_fn_factory=unexpected_service,
+            rollout_buffer_selector=selector,
+        )
+
+
+def test_serverless_custom_selector_trains_in_returned_order(monkeypatch) -> None:
+    service = _Service()
+    _patch_runtime(monkeypatch, service)
+
+    def factory(_setup):
+        async def rollout(row, *, sample_index):
+            return RolloutRun(segments=[RolloutSample(
+                tokens=[100 + row["id"], 10, 11],
+                logprobs=[0.0, -0.1, -0.2],
+                loss_mask=[0, 1, 1],
+                reward=float(sample_index),
+            )])
+
+        return rollout
+
+    result = loop.main(
+        loop.Config(
+            completions_per_prompt=2,
+            prompt_groups_per_step=2,
+            sampling_steps_ahead=1,
+            shuffle=False,
+            min_group_size=2,
+            max_rows=2,
+        ),
+        rows=[{"id": 0}, {"id": 1}],
+        rollout_fn_factory=factory,
+        rollout_buffer_selector=lambda _candidates, _context: [1, 0],
+    )
+
+    datums, _, _ = service.training_client.forward_backward_calls[0]
+    assert [datum.model_input.to_ints()[0] for datum in datums] == [101, 101, 100, 100]
+    assert result["steps"] == 1
+    assert result["accepted_groups"] == result["resolved_rows"] == 2
 
 
 def test_final_checkpoint_reports_cursor_after_last_periodic_save(
