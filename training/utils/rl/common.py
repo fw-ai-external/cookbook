@@ -329,10 +329,10 @@ def run_loss_loop(
         pi_detached = resp_pi.detach()
 
         anchor_log_diff = pi_detached[active] - resp_anchor[active]
-        total_anchor_kl += (torch.exp(anchor_log_diff) - anchor_log_diff - 1.0).mean().item()
+        total_anchor_kl += (torch.expm1(anchor_log_diff) - anchor_log_diff).mean().item()
         if resp_ref is not None:
             ref_log_diff = resp_ref[active] - pi_detached[active]
-            total_ref_kl += (torch.exp(ref_log_diff) - ref_log_diff - 1.0).mean().item()
+            total_ref_kl += (torch.expm1(ref_log_diff) - ref_log_diff).mean().item()
             total_kl += ((pi_detached - resp_ref) * resp_mask).sum().item()
             ref_num_samples += 1
         behavior_num_samples += 1
@@ -553,7 +553,7 @@ def inference_drift_metrics(batch: Any, result: Any) -> Dict[str, float]:
         )
         diff = resp_pi[active] - resp_raw[active]
         total_k1 += diff.mean().item()
-        total_k3 += (torch.exp(diff) - diff - 1.0).mean().item()
+        total_k3 += (torch.expm1(diff) - diff).mean().item()
         compared_samples += 1
         compared_tokens += active_tokens
     if not expected_tokens:
@@ -604,7 +604,7 @@ def policy_ratio_metrics(
         source="anchor_logprobs",
     ):
         log_ratio = torch.clamp(pair.policy - pair.reference, -SAFETY_CLAMP, SAFETY_CLAMP)
-        kl_sum += (torch.exp(log_ratio) - log_ratio - 1.0).mean().item()
+        kl_sum += (torch.expm1(log_ratio) - log_ratio).mean().item()
         ratio = torch.exp(log_ratio.mean() if sequence_level else log_ratio)
         ratio_sum += ratio.mean().item()
         if outside_trust_region is not None:

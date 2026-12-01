@@ -120,6 +120,27 @@ explicitly select `top_sampling` on compatible SDK and trainer versions.
 A positive `sampler_kl_coeff` requires score centering and applies to response
 tokens independently of TIS/MIS weighting.
 
+The sampler KL term estimates KL(sampler || policy). Two options control it, and
+each requires a positive `sampler_kl_coeff`:
+
+- `sampler_kl_estimator`: `"k1"` (default, `log q - log p`) or `"k3"`
+  (`r - 1 - log r` with `r = p / q`; nonnegative per token, lower variance).
+  - k3 is unbiased only when `E_q[p / q] = 1`. That holds when the policy is scored over the
+    sampler's support, so `"k3"` requires `target_logprob_support="sampling_support"`.
+  - With top-p or top-k rollouts and full-vocabulary scoring, `E_q[p / q]` is the
+    policy mass on the sampled support. The gradient then also pushes that mass and can
+    reverse a logit's direction. The trainer refuses that combination; use
+    `"k1"` there.
+- `sampler_kl_mc_draws`: average the term over the emitted token and the extra
+  sampling draws. It requires extra-sampling score centering
+  (`ExtraSamplingSC`).
+
+The recipes' capability preflight does not establish support for these two
+options: a trainer that predates them refuses the unknown keys when the first step is
+submitted. Only the Python trainer path admits them for now. A trainer-coordinator
+deployment refuses them (`reinforce v1 does not support sampler_kl_estimator`) until its
+admission adds them.
+
 - `top_sampling_kwargs(k)` records a bounded probability head for `top_sampling`.
 - `extra_sampling_kwargs(k)` records stochastic draws for `extra_sampling`.
 - Add `replay_mask_kwargs(top_p=...)` independently to record the complete

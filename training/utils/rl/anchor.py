@@ -55,7 +55,7 @@ def anchor_drift_metrics(batch: PolicyBatch) -> Dict[str, float]:
     ):
         diff = pair.policy - pair.reference
         k1 += diff.mean().item()
-        k3 += (torch.exp(diff) - diff - 1.0).mean().item()
+        k3 += (torch.expm1(diff) - diff).mean().item()
         responses += 1
     if not responses:
         return {}

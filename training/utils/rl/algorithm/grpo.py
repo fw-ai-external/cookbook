@@ -125,7 +125,7 @@ def make_loss_fn(batch: PolicyBatch, config: GRPOConfig):
         }
         if ctx.resp_ref is not None and config.kl_beta:
             ref_log_ratio = ctx.resp_ref - ctx.resp_pi
-            kl_penalty = config.kl_beta * (torch.exp(ref_log_ratio) - ref_log_ratio - 1.0)
+            kl_penalty = config.kl_beta * (torch.expm1(ref_log_ratio) - ref_log_ratio)
             per_token_loss = per_token_loss + kl_penalty
             extra["kl_term"] = (kl_penalty * ctx.resp_mask).sum().item()
         return per_token_loss * ctx.resp_mask, extra

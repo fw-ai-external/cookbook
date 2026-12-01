@@ -67,7 +67,7 @@ class TestGRPOMetrics:
         _, metrics = fn([], [pi])
 
         ref_log_diff = torch.tensor(ref_vals) - torch.tensor(pi_vals)
-        expected_ref_kl = (torch.exp(ref_log_diff) - ref_log_diff - 1.0).mean().item()
+        expected_ref_kl = (torch.expm1(ref_log_diff) - ref_log_diff).mean().item()
         assert metrics["mean_kl"] == pytest.approx(
             (torch.tensor(pi_vals) - torch.tensor(ref_vals)).mean().item()
         )
@@ -109,7 +109,7 @@ class TestGRPOMetrics:
         loss.backward()
 
         ref_log_ratio = torch.tensor(ref_vals) - torch.tensor(pi_vals)
-        expected_per_token_kl = torch.exp(ref_log_ratio) - ref_log_ratio - 1.0
+        expected_per_token_kl = torch.expm1(ref_log_ratio) - ref_log_ratio
         expected_grad = beta * (1.0 - torch.exp(ref_log_ratio))
         assert pi.grad is not None
         assert pi.grad.tolist() == pytest.approx(expected_grad.tolist())
