@@ -726,6 +726,45 @@ async def test_single_turn_renderer_rollout_multimodal_uses_sample_with_vision(n
     assert run.segments[0].tokens[-2:] == [99, 100]
 
 
+def test_multimodal_extra_draw_references_survive_expanded_image_positions():
+    from fireworks.training.sdk.routing import RoutingReferences
+    from training.utils.rl.sampling_support import attach_sample_extra_references
+
+    references = RoutingReferences.from_dict(
+        {
+            "format": "parquet_v1",
+            "length": 2,
+            "files": [{"path": "extra.parquet", "format": "parquet_v1", "row_count": 9}],
+            "spans": [{"input_token_start": 0, "file_index": 0, "file_row_start": 7, "count": 2}],
+        }
+    )
+    run = sampled_completion_to_rollout_run(
+        SampledCompletion(
+            text="answer",
+            full_tokens=[10, 11, 12, 30, 40],
+            prompt_len=3,
+            inference_logprobs=[-0.3, -0.4],
+            sampling_logprobs=[-0.31, -0.41],
+            sample_extra_references=references,
+        ),
+        reward=1.0,
+        prompt_model_input=_multimodal_prompt(),
+    )
+    assert run is not None
+    group = rollout_to_prompt_group(Rollout(runs=[run]), advantage_fn=lambda rewards: rewards)
+    assert group is not None
+    (datum,) = attach_sample_extra_references(
+        build_policy_datums(combine_prompt_groups([group])),
+        group.sample_extra_references,
+    )
+    aligned = RoutingReferences.from_dict(datum.model_input.sample_extra_references)
+    assert len(aligned) == datum.model_input.length == 8
+    assert aligned.files == references.files
+    covered = [s for s in aligned.spans if "file_index" in s]
+    assert covered == [{"input_token_start": 6, "file_index": 0, "file_row_start": 7, "count": 2}]
+    assert datum.loss_fn_inputs["response_mask"].data == [0] * 6 + [1, 1]
+
+
 def test_multimodal_sampling_support_survives_expanded_image_positions():
     from fireworks.training.sdk.routing import RoutingReferences
     from training.utils.rl.sampling_support import attach_top_sampling_references

@@ -99,7 +99,14 @@ The trainer reports how many tokens TIS clipped or MIS masked; steps log them as
 Use the built-in `reinforce` loss with one sampled target per position, raw advantages,
 sampling logprobs and a response mask. Bind the sampler to the same training client.
 The sampler writes replay artifacts to the trainer's shared store and returns
-compact references. Use temperature 1. Extra-sampling SC requires text datums.
+compact references. Use temperature 1. Extra-sampling SC and `sampler_kl_coeff`
+accept image datums: build `sample_extra_references` over the wire targets, where
+each image reserves its `expected_tokens` positions as gaps like the prompt
+(`attach_sample_extra_references` does this for multimodal rollouts), and the
+trainer moves the rows to expanded coordinates, including synthesized
+begin/end-of-image tokens. Deployments behind the trainer coordinator still
+require text datums for score centering, and sampling replay
+(`target_logprob_support="sampling_support"`) stays text-only.
 The trainer must advertise built-in REINFORCE and support for the chosen
 score-centering estimator. Complete-support replay also requires
 `supports_target_logprob_support`. Trainer recomputed anchors score the full
