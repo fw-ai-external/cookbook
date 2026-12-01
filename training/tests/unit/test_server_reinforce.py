@@ -51,9 +51,7 @@ def test_cli_estimator_arguments_are_exclusive():
 
 @pytest.mark.parametrize("weighting", ["none", "tis", "mis"])
 def test_config_has_independent_weighting_and_kl(weighting):
-    config = objective.ReinforceConfig(
-        objective.ExtraSamplingSC(4), weighting=weighting, sampler_kl_coeff=0.03
-    )
+    config = objective.ReinforceConfig(objective.ExtraSamplingSC(4), weighting=weighting, sampler_kl_coeff=0.03)
     assert objective.loss_fn_config(config) == {
         "score_centering": True,
         "score_centering_estimator": "extra_sampling",
@@ -93,13 +91,9 @@ def test_completion_to_datum_keeps_prefix_alignment_and_zero_advantage_mask():
         ),
     )
     run = sampled_completion_to_rollout_run(completion, reward=0.0)
-    group = rollout_to_prompt_group(
-        Rollout(runs=[run]), advantage_fn=lambda rewards: rewards
-    )
+    group = rollout_to_prompt_group(Rollout(runs=[run]), advantage_fn=lambda rewards: rewards)
     batch = combine_prompt_groups([group])
-    config = objective.ReinforceConfig(
-        objective.ExtraSamplingSC(2), sampler_kl_coeff=0.01
-    )
+    config = objective.ReinforceConfig(objective.ExtraSamplingSC(2), sampler_kl_coeff=0.01)
     datum = objective.build_datums(batch, config)[0]
     references = RoutingReferences.from_dict(datum.model_input.sample_extra_references)
     assert len(references) == 4
@@ -116,9 +110,7 @@ def test_completion_to_datum_keeps_prefix_alignment_and_zero_advantage_mask():
     assert "sample_extra_token_ids" not in datum.loss_fn_inputs
     assert datum.loss_fn_inputs["response_mask"].data == [0, 0, 1, 1]
     assert datum.loss_fn_inputs["advantages"].data == [0.0, 0.0, 0.0, 0.0]
-    assert datum.loss_fn_inputs["logprobs"].data == pytest.approx(
-        [0.0, 0.0, -0.2, -0.4]
-    )
+    assert datum.loss_fn_inputs["logprobs"].data == pytest.approx([0.0, 0.0, -0.2, -0.4])
 
 
 def test_top_sampling_is_explicit_and_plain_reinforce_keeps_sc_disabled():
@@ -163,14 +155,10 @@ def test_reinforce_cli_selects_weighted_sc_with_kl_and_replay(estimator):
     assert request["score_centering"] is True
     assert request["weighting"] == "mis" and request["sampler_kl_coeff"] == 0.01
     assert request["target_logprob_support"] == "sampling_support"
-    assert (
-        "anchor_logprob_source" not in request and "clip_low_threshold" not in request
-    )
+    assert "anchor_logprob_source" not in request and "clip_low_threshold" not in request
     sampling = objective.sampling_kwargs(config)
     assert sampling["sampling_mask"] == "parquet_v1"
-    assert ("sample_extra_tokens" in sampling) == (
-        estimator == "extra_sampling"
-    )
+    assert ("sample_extra_tokens" in sampling) == (estimator == "extra_sampling")
 
 
 @pytest.mark.parametrize(
@@ -200,17 +188,13 @@ def test_cli_offers_no_score_centering_alias_for_ratio_losses(loss_fn):
 
 
 def test_trainer_support_is_checked_with_the_submitted_loss_config():
-    config = objective.ReinforceConfig(
-        score_centering=objective.ExtraSamplingSC(4), sampler_kl_coeff=0.01
-    )
+    config = objective.ReinforceConfig(score_centering=objective.ExtraSamplingSC(4), sampler_kl_coeff=0.01)
     calls = []
 
     class Trainer:
         def validate_loss_capabilities(self, loss_fn, loss_fn_config):
             calls.append((loss_fn, loss_fn_config))
-            raise ValueError(
-                "Trainer does not advertise extra sampling score centering; upgrade the trainer"
-            )
+            raise ValueError("Trainer does not advertise extra sampling score centering; upgrade the trainer")
 
     with pytest.raises(ValueError, match="extra sampling score centering"):
         objective.check_trainer_support(Trainer(), config)
@@ -226,24 +210,17 @@ def test_recommended_extra_sampling_captures_only_sixteen_draws():
         "sample_extra_tokens": 16,
         "sample_extra_format": "parquet_v1",
     }
-    assert (
-        objective.loss_fn_config(config)["score_centering_estimator"]
-        == "extra_sampling"
-    )
+    assert objective.loss_fn_config(config)["score_centering_estimator"] == "extra_sampling"
     assert objective.ExtraSamplingSC(8).num_samples == 8
 
 
 def test_unspecified_cli_estimator_uses_extra_sampling_when_sc_is_requested():
     parser = argparse.ArgumentParser()
     objective.add_cli_args(parser)
-    config = objective.from_cli_args(
-        parser.parse_args(["--loss-fn", "reinforce", "--sc-num-samples", "16"])
-    )
+    config = objective.from_cli_args(parser.parse_args(["--loss-fn", "reinforce", "--sc-num-samples", "16"]))
     assert isinstance(config.score_centering, objective.ExtraSamplingSC)
     with pytest.raises(ValueError, match="requires top_sampling"):
-        objective.from_cli_args(
-            parser.parse_args(["--loss-fn", "reinforce", "--sc-top-sampling-size", "128"])
-        )
+        objective.from_cli_args(parser.parse_args(["--loss-fn", "reinforce", "--sc-top-sampling-size", "128"]))
 
 
 @pytest.mark.parametrize("estimator", ["top_sampling", "extra_sampling"])
@@ -267,11 +244,14 @@ def test_cli_rejects_mixed_sc_sizes(estimator):
         )
 
 
-@pytest.mark.parametrize("arguments", [
-    ["--score-centering-estimator", "mc"],
-    ["--score-centering-estimator", "topk"],
-    ["--sc-head-size", "128"],
-])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--score-centering-estimator", "mc"],
+        ["--score-centering-estimator", "topk"],
+        ["--sc-head-size", "128"],
+    ],
+)
 def test_cli_rejects_legacy_sc_names(arguments: list[str]) -> None:
     parser = argparse.ArgumentParser()
     objective.add_cli_args(parser)
@@ -300,3 +280,59 @@ def test_cli_rejects_two_explicit_estimators():
     )
     with pytest.raises(ValueError, match="mutually exclusive"):
         objective.from_cli_args(args)
+
+
+def test_cli_selects_k3_sampler_kl_pooled_over_extra_draws():
+    parser = argparse.ArgumentParser()
+    objective.add_cli_args(parser)
+    config = objective.from_cli_args(
+        parser.parse_args(
+            [
+                "--loss-fn",
+                "reinforce",
+                "--score-centering-estimator",
+                "extra_sampling",
+                "--sampler-kl-coeff",
+                ".01",
+                "--sampler-kl-estimator",
+                "k3",
+                "--sampler-kl-mc-draws",
+                "--target-logprob-support",
+                "sampling_support",
+            ]
+        )
+    )
+    request = objective.loss_fn_config(config)
+    assert request["sampler_kl_estimator"] == "k3" and request["sampler_kl_mc_draws"] is True
+
+
+def test_default_sampler_kl_request_is_unchanged():
+    request = objective.loss_fn_config(objective.ReinforceConfig(objective.ExtraSamplingSC(4), sampler_kl_coeff=0.03))
+    assert "sampler_kl_estimator" not in request and "sampler_kl_mc_draws" not in request
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"sampler_kl_coeff": 0.01, "sampler_kl_estimator": "k2"}, "must be k1 or k3"),
+        ({"sampler_kl_estimator": "k3"}, "require a positive sampler_kl_coeff"),
+        ({"sampler_kl_mc_draws": True}, "require a positive sampler_kl_coeff"),
+        ({"sampler_kl_coeff": 0.01, "sampler_kl_estimator": "k3"}, "requires target_logprob_support=sampling_support"),
+    ],
+)
+def test_invalid_sampler_kl_estimator_options_fail_locally(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        objective.ReinforceConfig(objective.ExtraSamplingSC(4), **kwargs)
+
+
+def test_sampler_kl_mc_draws_requires_extra_sampling():
+    with pytest.raises(ValueError, match="requires extra sampling score centering"):
+        objective.ReinforceConfig(objective.TopSamplingSC(), sampler_kl_coeff=0.01, sampler_kl_mc_draws=True)
+
+
+@pytest.mark.parametrize("flag", [["--sampler-kl-estimator", "k3"], ["--sampler-kl-mc-draws"]])
+def test_grpo_rejects_sampler_kl_estimator_options(flag):
+    parser = argparse.ArgumentParser()
+    objective.add_cli_args(parser)
+    with pytest.raises(ValueError, match="require --loss-fn reinforce"):
+        objective.from_cli_args(parser.parse_args(["--loss-fn", "grpo", *flag]))

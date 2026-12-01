@@ -417,7 +417,7 @@ class TestServerGRPOMetrics:
         assert metrics["ppo_ratio_mean"] == pytest.approx(expected_ratios.mean().item())
         assert metrics["ppo_clip_frac"] == 0.0
         log_ratio = torch.tensor([0.1, 0.0])
-        assert metrics["ppo_kl"] == pytest.approx((torch.exp(log_ratio) - log_ratio - 1.0).mean().item())
+        assert metrics["ppo_kl"] == pytest.approx((torch.expm1(log_ratio) - log_ratio).mean().item())
         assert metrics["active_tokens"] == 2
         assert metrics["total_resp_tokens"] == 2
         # Sampler/trainer drift is a separate call, not part of the objective metrics.
@@ -426,7 +426,7 @@ class TestServerGRPOMetrics:
         drift = inference_drift_metrics(batch, result)
         assert drift["inference_k1"] == pytest.approx(0.15)
         expected_diff = torch.tensor([0.2, 0.1])
-        assert drift["inference_k3"] == pytest.approx((torch.exp(expected_diff) - expected_diff - 1.0).mean().item())
+        assert drift["inference_k3"] == pytest.approx((torch.expm1(expected_diff) - expected_diff).mean().item())
         assert drift["raw_inference_logprob_coverage"] == 1.0
 
     def test_anchor_override_and_clip_fraction(self):

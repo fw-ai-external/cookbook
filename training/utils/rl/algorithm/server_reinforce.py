@@ -57,6 +57,10 @@ class ReinforceConfig:
     weight_high: float | None = None
     sampler_kl_coeff: float = 0.0
     target_logprob_support: str = "full_vocabulary"
+    # Per-sample estimator of KL(sampler || policy): "k1" (log q - log p) or "k3" (r - 1 - log r).
+    sampler_kl_estimator: str = "k1"
+    # Average the sampler KL over the emitted token and the extra sampling draws.
+    sampler_kl_mc_draws: bool = False
 
     def __post_init__(self) -> None:
         if self.weighting not in ("none", "tis", "mis"):
@@ -71,6 +75,19 @@ class ReinforceConfig:
             raise ValueError("sampler_kl_coeff must be finite and nonnegative")
         if self.sampler_kl_coeff and self.score_centering is None:
             raise ValueError("sampler_kl_coeff requires score centering")
+        if self.sampler_kl_estimator not in ("k1", "k3"):
+            raise ValueError("sampler_kl_estimator must be k1 or k3")
+        if (self.sampler_kl_estimator != "k1" or self.sampler_kl_mc_draws) and not self.sampler_kl_coeff:
+            raise ValueError("sampler_kl_estimator=k3 and sampler_kl_mc_draws require a positive sampler_kl_coeff")
+        if self.sampler_kl_mc_draws and not isinstance(self.score_centering, ExtraSamplingSC):
+            raise ValueError("sampler_kl_mc_draws requires extra sampling score centering")
+        if self.sampler_kl_estimator == "k3" and self.target_logprob_support != "sampling_support":
+            # k3 = r - 1 - log r assumes E_q[r] = 1. A top-p/top-k sampler covers only part of the vocabulary, so
+            # full-vocabulary scoring gives E_q[r] = P(support) and biases the gradient; k1 has no such term.
+            raise ValueError(
+                "sampler_kl_estimator=k3 requires target_logprob_support=sampling_support; with full-vocabulary "
+                "scoring k3 is biased under top-p/top-k rollouts, use k1"
+            )
         low, high = self.weight_bounds
         if (
             any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in (low, high))
@@ -101,6 +118,10 @@ def loss_fn_config(config: ReinforceConfig) -> dict[str, Any]:
         result["score_centering_estimator"] = "top_sampling"
     if config.sampler_kl_coeff:
         result["sampler_kl_coeff"] = config.sampler_kl_coeff
+    if config.sampler_kl_estimator != "k1":
+        result["sampler_kl_estimator"] = config.sampler_kl_estimator
+    if config.sampler_kl_mc_draws:
+        result["sampler_kl_mc_draws"] = True
     if config.weight_low is not None:
         result["weight_low"] = config.weight_low
     if config.weight_high is not None:
@@ -203,6 +224,17 @@ def add_cli_args(parser: argparse.ArgumentParser) -> None:
         help="Sampler KL coefficient for score-centered REINFORCE",
     )
     parser.add_argument(
+        "--sampler-kl-estimator",
+        choices=("k1", "k3"),
+        default="k1",
+        help="Per-sample sampler KL estimator: k1 = log q - log p, k3 = r - 1 - log r (nonnegative)",
+    )
+    parser.add_argument(
+        "--sampler-kl-mc-draws",
+        action="store_true",
+        help="Average the sampler KL over the emitted token and the extra sampling draws (lower variance)",
+    )
+    parser.add_argument(
         "--target-logprob-support",
         choices=("full_vocabulary", "sampling_support"),
         default="full_vocabulary",
@@ -230,6 +262,8 @@ def from_cli_args(args: argparse.Namespace) -> ReinforceConfig | None:
             head is not None,
             weighting != "none",
             bool(beta),
+            args.sampler_kl_estimator != "k1",
+            args.sampler_kl_mc_draws,
             low is not None,
             high is not None,
             support != "full_vocabulary",
@@ -261,4 +295,6 @@ def from_cli_args(args: argparse.Namespace) -> ReinforceConfig | None:
         weight_high=high,
         sampler_kl_coeff=beta,
         target_logprob_support=support,
+        sampler_kl_estimator=args.sampler_kl_estimator,
+        sampler_kl_mc_draws=args.sampler_kl_mc_draws,
     )

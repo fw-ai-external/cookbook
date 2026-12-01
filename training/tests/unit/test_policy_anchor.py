@@ -106,5 +106,5 @@ def test_misaligned_snapshot_fails_before_training(outputs):
 def test_anchor_drift_metrics_compare_the_anchor_with_rollout_logprobs():
     metrics = anchor_drift_metrics(batch([0.0, math.log(0.1)], [0.0, math.log(0.2)]))
     diff = math.log(2.0)
-    assert metrics == pytest.approx({"anchor_k1": diff, "anchor_k3": math.exp(diff) - diff - 1.0})
+    assert metrics == pytest.approx({"anchor_k1": diff, "anchor_k3": math.expm1(diff) - diff})
     assert anchor_drift_metrics(batch([0.0, math.log(0.1)])) == {"anchor_k1": 0.0, "anchor_k3": 0.0}
