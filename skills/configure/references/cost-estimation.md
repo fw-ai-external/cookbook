@@ -20,7 +20,7 @@ Shape and catalog context (not rates):
 ## Temporary Muse Glimmer SFT promotion
 
 Source: <https://docs.fireworks.ai/fine-tuning/models>. For jobs started
-before `2026-12-01T00:00:00-08:00`, this training line for
+before `2026-12-08T00:00:00-08:00`, this training line for
 `accounts/fireworks/models/muse-glimmer-30b` is promotional `$0`:
 
 | Covered | Surface |
@@ -31,8 +31,8 @@ It does not cover full-parameter SFT, RL, DPO, Managed RFT, Dedicated trainers, 
 inference outside the training run, other models, or jobs started at or after
 the deadline. Put excluded operations on separate cost lines; label in-session
 evaluation sampling as a separate line unless the account shows it covered.
-State the promotion deadline unambiguously as `2026-12-01T00:00:00-08:00` or
-"through Nov 30 Pacific". Never quote a deployment or inference rate unless
+State the promotion deadline unambiguously as `2026-12-08T00:00:00-08:00` or
+"through Dec 7 Pacific". Never quote a deployment or inference rate unless
 fetched in this transcript; otherwise say `separately priced`.
 
 If the current UTC time is at or after the deadline, ignore this section and

@@ -1,9 +1,9 @@
 # Muse Glimmer mini cookbook
 
 Fine-tune Muse Glimmer 30B on a public Hugging Face example or your own data.
-Muse Glimmer 30B LoRA SFT is free on Serverless Training until November 30,
+Muse Glimmer 30B LoRA SFT is free on Serverless Training until December 7,
 2026 ([source](https://docs.fireworks.ai/fine-tuning/models)). The promotion
-covers jobs started before `2026-12-01T00:00:00-08:00`; full-parameter SFT, RL,
+covers jobs started before `2026-12-08T00:00:00-08:00`; full-parameter SFT, RL,
 deployments, inference, DPO, and Dedicated trainers are not covered. The starter
 refuses to launch after the deadline unless you pass `--allow-paid`.
 

@@ -9,9 +9,9 @@ import pytest
 from training.examples.sft import muse_glimmer_starter as starter
 
 
-def test_promotion_deadline_is_end_of_nov_30_pacific():
-    assert starter.promotion_active(datetime(2026, 12, 1, 7, 59, tzinfo=timezone.utc))
-    assert not starter.promotion_active(datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc))
+def test_promotion_deadline_is_end_of_dec_7_pacific():
+    assert starter.promotion_active(datetime(2026, 12, 8, 7, 59, tzinfo=timezone.utc))
+    assert not starter.promotion_active(datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc))
 
 
 def test_serverless_names_include_a_promoted_model():
