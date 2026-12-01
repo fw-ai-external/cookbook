@@ -2,7 +2,7 @@
 """Muse Glimmer starter: a first SFT job on a public Hugging Face example or your data.
 
 Muse Glimmer 30B LoRA SFT is promotional ``$0`` on the Serverless
-Training API for jobs started before ``2026-12-01T00:00:00-08:00``.
+Training API for jobs started before ``2026-12-08T00:00:00-08:00``.
 Source: https://docs.fireworks.ai/fine-tuning/models. RL, DPO, deployments,
 inference, and Dedicated resources are not covered.
 
@@ -46,8 +46,8 @@ warnings.filterwarnings("ignore", message="Core Pydantic V1 functionality")
 BASE_MODEL = "accounts/fireworks/models/muse-glimmer-30b"
 TOKENIZER_MODEL = "meta-models/Muse-Glimmer-30B"
 RENDERER_NAME = "muse_glimmer"
-# End of Nov 30 Pacific; DST ends Nov 1, so Dec 1 00:00 is PST (UTC-8).
-PROMOTION_DEADLINE = datetime(2026, 12, 1, tzinfo=timezone(timedelta(hours=-8)))
+# End of Dec 7 Pacific; DST ends Nov 1, so Dec 8 00:00 is PST (UTC-8).
+PROMOTION_DEADLINE = datetime(2026, 12, 8, tzinfo=timezone(timedelta(hours=-8)))
 PROMOTION_SOURCE = "https://docs.fireworks.ai/fine-tuning/models"
 LORA_ALPHA = 32
 LORA_TARGETS = {"train_mlp": True, "train_attn": True, "train_unembed": True}

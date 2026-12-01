@@ -73,8 +73,8 @@ and monitors the job. Built-in starters (see
 |---|---|---|
 | Code-first SFT with a base-vs-tuned comparison | your own chat JSONL or a public Hugging Face example | Serverless Training API |
 
-Muse Glimmer 30B LoRA SFT is free for jobs started before `2026-12-01T00:00:00-08:00`
-(Nov 30) on the Serverless Training API
+Muse Glimmer 30B LoRA SFT is free for jobs started before `2026-12-08T00:00:00-08:00`
+(Dec 7) on the Serverless Training API
 ([source](https://docs.fireworks.ai/fine-tuning/models)). RL, DPO,
 deployments, inference, and Dedicated trainers are not covered. After the
 deadline the agent resolves live pricing instead.
