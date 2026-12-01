@@ -23,6 +23,7 @@ from training.utils.rl.async_rl.producer import (
     RolloutProducer,
     RolloutRow,
 )
+from training.utils.rl.async_rl.selection import RolloutBufferSelector
 from training.utils.rl.rollout.group_assembler import AdvantageFn
 
 T = TypeVar("T")
@@ -60,6 +61,7 @@ class AsyncRLCoordinator:
         circuit_breaker: CircuitBreakerConfig | None = None,
         random_rollout_buffer: bool = False,
         rollout_seed: int = 0,
+        rollout_buffer_selector: RolloutBufferSelector | None = None,
     ) -> None:
         self._active_operation: str | None = None
         self._active_batch: OptimizerBatch | None = None
@@ -85,6 +87,7 @@ class AsyncRLCoordinator:
             circuit_breaker=circuit_breaker,
             random_rollout_buffer=random_rollout_buffer,
             rollout_seed=rollout_seed,
+            rollout_buffer_selector=rollout_buffer_selector,
         )
 
     @property

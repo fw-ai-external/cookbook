@@ -9,6 +9,11 @@ from training.utils.rl.async_rl.coordinator import (
     AsyncRLCoordinator,
     PublishResult,
 )
+from training.utils.rl.async_rl.selection import (
+    RolloutBufferCandidate,
+    RolloutBufferSelector,
+    RolloutSelectionContext,
+)
 from training.utils.rl.async_rl.telemetry import (
     AsyncRLTelemetry,
 )
@@ -22,4 +27,7 @@ __all__ = [
     "OverlappedEvaluation",
     "TrainingGroup",
     "RolloutRow",
+    "RolloutBufferCandidate",
+    "RolloutBufferSelector",
+    "RolloutSelectionContext",
 ]

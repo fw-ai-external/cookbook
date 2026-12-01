@@ -371,6 +371,32 @@ the share of completed rows rejected for staleness. The learning-rate schedule
 uses the estimated step count before expiry. If groups expire, training can
 finish before the schedule reaches its final learning rate.
 
+### Selecting groups with a Python callback
+
+Pass `rollout_buffer_selector=choose` to the dedicated or serverless async
+recipe's `main()` with `sampling_steps_ahead > 0`. The callback receives the
+eligible completed groups' metadata in arrival order and the selection context.
+Return a Python sequence of exactly `context.count` distinct built-in integer
+indices in training order. The synchronous callback runs on the event loop,
+so keep it short. The context provides `current_version` and a separate seeded
+`rng`. Each candidate provides `submit_version`, per-sample trainable completion token counts in `completion_lens`,
+`training_tokens` (the sum of its training datums' model-input lengths, including
+prompt tokens), and monotonic `ready_at`.
+
+```python
+def shortest_first(candidates, context):
+    return sorted(
+        range(len(candidates)), key=lambda i: candidates[i].training_tokens
+    )[:context.count]
+```
+
+The callback enables buffering and its existing version expiry policy.
+`context.current_version - candidates[i].submit_version` gives the group's
+submit-version lag. Sorting by length or lag changes which data trains first
+and which groups can expire. Completion order remains the recipe default.
+`random_rollout_buffer=True` still uses the same seeded random selection when
+no callback is provided. When both are supplied, the callback takes precedence.
+
 ## Completion-driven refill
 
 The producer attempts refill at startup, after publication, and after every
