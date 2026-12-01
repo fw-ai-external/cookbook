@@ -267,10 +267,6 @@ def _validate_segment(
     n = len(segment.tokens)
     expected_positions = n - 1
     if segment.prompt_model_input is not None:
-        if segment.sample_extra_references is not None:
-            raise ValueError(
-                f"Run {run_index} segment {segment_index}: extra-draw references are text-only."
-            )
         text_tokens = sum(
             len(chunk.tokens)
             for chunk in segment.prompt_model_input.chunks
