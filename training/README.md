@@ -1,5 +1,7 @@
 # Fireworks Training Cookbook
 
+[![Cookbook version on PyPI](https://img.shields.io/pypi/v/fireworks-training-cookbook.svg?label=PyPI)](https://pypi.org/project/fireworks-training-cookbook/)
+
 Training loops for RL, preference optimization, SFT and embedding fine-tuning
 on [Fireworks](https://fireworks.ai). Full docs: [Training API](https://docs.fireworks.ai/fine-tuning/training-api/introduction).
 
@@ -10,7 +12,7 @@ runs a free first fine-tune on preloaded example data in about 10 minutes.
 
 Applications can depend on `fireworks-training-cookbook==<version>` from
 [PyPI](https://pypi.org/project/fireworks-training-cookbook/) instead of a Git
-URL once the first release has been published. Imports remain `training.*`.
+URL. Imports remain `training.*`.
 GitHub tag `cookbook-v2026.10.26.1` maps to version `2026.10.26.1` (an
 illustrative version; select an available version from PyPI).
 

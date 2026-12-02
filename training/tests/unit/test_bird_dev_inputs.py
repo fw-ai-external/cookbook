@@ -12,8 +12,8 @@ import pytest
 
 @pytest.fixture
 def bird_downloader(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    source = Path(__file__).resolve().parents[2] / "case-studies/agentic_rl_text2sql/fetch_bird_dev.py"
-    spec = importlib.util.spec_from_file_location("fetch_bird_dev", source)
+    source = Path(__file__).resolve().parents[2] / "case-studies/agentic_rl_text2sql/fetch_bird.py"
+    spec = importlib.util.spec_from_file_location("fetch_bird", source)
     assert spec is not None and spec.loader is not None
     downloader = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(downloader)
