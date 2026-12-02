@@ -589,10 +589,7 @@ async def serve(
         require_harbor_request_policy,
     )
     # lazy: the launch spec must be validated before loading the renderer runtime.
-    from training.renderer.tito import (
-        build_sidecar_tito_renderer,
-        load_sidecar_tokenizer,
-    )
+    from training.renderer.tito.registry import _load_sidecar_tito_runtime
 
     require_harbor_request_policy()
     bundle_manifest = json.loads(
@@ -603,10 +600,9 @@ async def serve(
     plugin_entry_points = bundle_manifest.get("tito_plugin_entry_points") or ()
     _register_bundled_tito_plugins(plugin_entry_points)
     renderer_name = str(spec["renderer_name"])
-    tokenizer = load_sidecar_tokenizer(
-        Path(SIDECAR_BUNDLE_ROOT) / "tokenizer", renderer_name=renderer_name
+    tokenizer, renderer = _load_sidecar_tito_runtime(
+        Path(SIDECAR_BUNDLE_ROOT) / "tokenizer", renderer_name
     )
-    renderer = build_sidecar_tito_renderer(tokenizer, renderer_name)
     engine_options = build_engine_options(spec)
     sampler = DeploymentSampler(
         inference_url=str(spec["inference_base_url"]),

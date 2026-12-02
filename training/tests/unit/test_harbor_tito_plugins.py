@@ -59,14 +59,16 @@ def register():
 _SANDBOX_PROBE = (
     "import json; from pathlib import Path; "
     "from training.examples.harbor_rl.tito import sidecar; "
-    "from training.renderer.tito import build_sidecar_tito_renderer; "
-    "from training.renderer.tito import shared; "
+    "from types import SimpleNamespace; "
+    "from training.renderer.tito import registry, shared; "
     "manifest = json.loads(Path('manifest.json').read_text()); "
     # Extracted here rather than at the sandbox's absolute bundle root.
     "sidecar._register_bundled_tito_plugins("
     "manifest['tito_plugin_entry_points'], Path('plugins')); "
+    "shared._load_sidecar_bundle_tokenizer = lambda path: "
+    "SimpleNamespace(name_or_path=str(path), chat_template='fixture'); "
     "shared._tokenizer_fingerprint = lambda _tokenizer: 'a' * 64; "
-    "assert build_sidecar_tito_renderer(object(), 'acme_model') == 'acme-renderer'"
+    "assert registry._load_sidecar_tito_runtime(Path('tokenizer'), 'acme_model')[1] == 'acme-renderer'"
 )
 
 

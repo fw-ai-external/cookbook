@@ -358,3 +358,76 @@ def test_certified_renderer_dispatches_through_its_registered_factory(
 
     assert build_sidecar_tito_renderer(tokenizer, "test-renderer") is sentinel
     assert calls == [(tokenizer, certification)]
+
+
+def test_sidecar_runtime_checks_the_loaded_tokenizer_once(monkeypatch, tmp_path):
+    tokenizer = _Tokenizer()
+    tokenizer.name_or_path = str(tmp_path)
+    fingerprints = []
+    renderer = object()
+
+    def fingerprint(loaded):
+        fingerprints.append(loaded)
+        return "fixture-fingerprint"
+
+    certification = TITORendererCertification(
+        certification_id="fixture",
+        renderer_names=frozenset({"fixture"}),
+        tokenizer_fingerprint="fixture-fingerprint",
+        renderer_factory=lambda loaded, cert: renderer,
+    )
+    monkeypatch.setitem(
+        renderer_runtime_registry._TITO_CERTIFICATION_BY_RENDERER, "fixture", certification
+    )
+    monkeypatch.setattr(
+        renderer_runtime_shared, "_load_sidecar_bundle_tokenizer", lambda _: tokenizer
+    )
+    monkeypatch.setattr(renderer_runtime_shared, "_tokenizer_fingerprint", fingerprint)
+
+    runtime = renderer_runtime_registry._load_sidecar_tito_runtime(tmp_path, "fixture")
+    assert runtime == (tokenizer, renderer)
+    assert fingerprints == [tokenizer]
+
+    tokenizer.chat_template = None
+    with pytest.raises(ValueError, match="no bundled chat template"):
+        renderer_runtime_registry._load_sidecar_tito_runtime(tmp_path, "fixture")
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("missing", "missing tokenizer.json"),
+        ("renderer", "no production TITO certification"),
+        ("fingerprint", "tokenizer does not match TITO certification"),
+        ("artifact_hash", "native renderer artifact does not match certification"),
+        ("artifact_path", "invalid certified renderer artifact path"),
+    ],
+)
+def test_sidecar_runtime_preserves_validation_errors(monkeypatch, tmp_path, failure, message):
+    name = "fixture" if failure != "renderer" else "unknown-fixture"
+    filename = "../outside" if failure == "artifact_path" else "formatter.py"
+    if failure != "missing":
+        tokenizer = _Tokenizer()
+        tokenizer.name_or_path = str(tmp_path)
+        monkeypatch.setattr(
+            renderer_runtime_shared, "_load_sidecar_bundle_tokenizer", lambda _: tokenizer
+        )
+        monkeypatch.setattr(
+            renderer_runtime_shared, "_tokenizer_fingerprint", lambda _: "fixture-fingerprint"
+        )
+        (tmp_path / "formatter.py").write_text("invalid contents", encoding="utf-8")
+        certification = TITORendererCertification(
+            certification_id="fixture",
+            renderer_names=frozenset({"fixture"}),
+            tokenizer_fingerprint="mismatch" if failure == "fingerprint" else "fixture-fingerprint",
+            renderer_factory=lambda *_: pytest.fail("An invalid bundle must never build a renderer"),
+            artifact_files=((filename, "0" * 64),),
+        )
+        monkeypatch.setitem(
+            renderer_runtime_registry._TITO_CERTIFICATION_BY_RENDERER, "fixture", certification
+        )
+    with pytest.raises(ValueError, match=message) as previous:
+        renderer_runtime_shared.load_sidecar_tokenizer(tmp_path, renderer_name=name)
+    with pytest.raises(ValueError, match=message) as combined:
+        renderer_runtime_registry._load_sidecar_tito_runtime(tmp_path, name)
+    assert str(combined.value) == str(previous.value)
