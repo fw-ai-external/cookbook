@@ -95,9 +95,10 @@ Request IDs are opaque: credential-like prefixes are not rejected. Diagnostic
 copies are bounded to 256 characters and escape control characters; correlation
 fields are not a general-purpose secret detector.
 
-The buffered transport must complete before SSE interpretation. `[DONE]` ends
-event parsing, not HTTP integrity checks; a broken transfer after `[DONE]` still
-fails closed. Wire and semantic statuses remain separate in admission telemetry.
+The SDK parses SSE as bytes arrive. After `[DONE]`, it still checks for HTTP
+transfer errors while reading the rest of the response. A decoding failure can
+close the response early. In that case, `body_truncated` identifies the retained
+prefix. Wire and semantic statuses remain separate in admission telemetry.
 
 `tito_trajectory_closed` (410) is a local lifecycle guard, not proof that an
 inference deployment closed. `termination_phase` distinguishes `closing` from
