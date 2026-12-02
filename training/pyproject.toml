@@ -20,9 +20,10 @@ dependencies = [
     "datasets>=5.0.1",
     "tiktoken>=0.12.0",
     "numpy>=1.24.0",
-    "transformers==5.10.4",
+    # Checks the supported version range before importing optional Hub kernels.
+    "transformers==5.13.0",
     # Imported directly by utils.tokenizers to read tokenizer declarations
-    # before choosing a backend; range matches transformers==5.10.4's own.
+    # before choosing a backend. This matches the pinned Transformers release.
     "huggingface-hub>=1.5.0,<2.0",
     "python-dotenv",
     # Status line in examples (training.utils.progress).
