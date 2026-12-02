@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import math
 import tempfile
 from contextlib import AsyncExitStack
 from dataclasses import replace
@@ -29,6 +28,7 @@ from training.examples.harbor_rl.sandboxes.docker.tito import validate_docker_ti
 from training.examples.harbor_rl.tito._runtime_config import resolve_max_context_tokens
 from training.examples.harbor_rl.tito.trial import (
     HarborTrialOutcome,
+    _normalize_verifier_rewards,
     _redact_trial_artifacts,
     _task_document,
     _task_prebuilt_image,
@@ -164,14 +164,11 @@ async def _run_trial(
             rewards = {"reward": 0.0}
             error = None
             exception_type = None
+        reward_error = None
         try:
-            invalid_rewards = any(
-                type(value) not in (int, float) or not math.isfinite(value)
-                for value in rewards.values()
-            )
-        except OverflowError:
-            invalid_rewards = True
-        if invalid_rewards:
+            rewards = _normalize_verifier_rewards(rewards)
+        except ValueError as exc:
+            reward_error = str(exc)
             rewards = {}
         outcome = HarborTrialOutcome(
             task_name=task.path.name,
@@ -193,11 +190,11 @@ async def _run_trial(
             )
         if error is not None:
             return outcome
-        if invalid_rewards:
+        if reward_error is not None:
             return replace(
                 outcome,
                 exception_type="RecoverableRolloutError",
-                exception_message="Harbor verifier rewards must be finite numbers",
+                exception_message=reward_error,
             )
         try:
             rollout = await run_in_thread(
@@ -207,7 +204,7 @@ async def _run_trial(
                 debug_enabled=False,
             )
         except (RecoverableRolloutError, DiscardTrajectoryError) as exc:
-            return replace(outcome, exception_type=type(exc).__name__)
+            return replace(outcome, exception_type=type(exc).__name__, exception_message=str(exc))
         return replace(outcome, rollout=rollout)
 
 

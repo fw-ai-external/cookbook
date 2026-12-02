@@ -462,7 +462,10 @@ def test_artifact_failures_leave_worker_usable(pool, tmp_path):
         ),
     )
     for overrides, message in [
-        ({"raw_rewards": {"partial": float("nan")}}, "non-finite reward"),
+        ({"raw_rewards": {"partial": float("nan")}}, "must be finite numbers"),
+        ({"raw_rewards": {"partial": True}}, "must be finite numbers"),
+        ({"raw_rewards": {"partial": 0.75, "aux": float("inf")}}, "must be finite numbers"),
+        ({"raw_rewards": {"partial": 10**400}}, "must be finite numbers"),
         ({"raw_rewards": {}}, "did not produce a usable reward"),
         ({"retryable_e2b_timeout": True}, "command stream did not open"),
     ]:

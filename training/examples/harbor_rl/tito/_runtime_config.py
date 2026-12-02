@@ -69,7 +69,6 @@ def build_engine_options(spec: Mapping[str, Any]) -> dict[str, Any]:
         "default_drift_policy": TrajectoryDriftPolicy(
             max_masked_tokens=int(spec.get("max_masked_tokens", 1024)),
             on_other_mismatch=str(spec.get("on_other_mismatch", "new_segment")),  # type: ignore[arg-type]
-            lineage_mode="tree",  # Select tree on the minimum supported SDK as well.
         ),
         "prompt_mode": spec.get("prompt_mode", "full_history"),
     }

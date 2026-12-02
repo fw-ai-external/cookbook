@@ -106,7 +106,7 @@ network's bridge gateway IP, obtained from `docker network inspect`; the SDK
 advertises the same address in the trajectory endpoint. For example:
 
 ```python
-from fireworks.training.sdk import TITOSidecar, TrajectoryDriftPolicy
+from fireworks.training.sdk import TITOSidecar
 
 sidecar = TITOSidecar.from_deployment_sampler(
     setup.sampler,
@@ -114,7 +114,6 @@ sidecar = TITOSidecar.from_deployment_sampler(
     max_context_tokens=131072,
     max_output_tokens=4096,
     bind_address=bridge_gateway_ip,
-    default_drift_policy=TrajectoryDriftPolicy(lineage_mode="tree"),
 )
 await sidecar.start()
 endpoint = sidecar.create_trajectory()

@@ -603,6 +603,21 @@ class HarborTrialOutcome:
     reward_source: Literal["verifier", "terminal_fallback", "malformed_tool_call"] | None = None
 
 
+def _normalize_verifier_rewards(raw_rewards: Mapping[str, Any]) -> dict[str, float]:
+    rewards: dict[str, float] = {}
+    for key, value in raw_rewards.items():
+        if type(value) not in (int, float):
+            raise ValueError("Harbor verifier rewards must be finite numbers")
+        try:
+            reward = float(value)
+        except OverflowError as exc:
+            raise ValueError("Harbor verifier rewards must be finite numbers") from exc
+        if not math.isfinite(reward):
+            raise ValueError("Harbor verifier rewards must be finite numbers")
+        rewards[str(key)] = reward
+    return rewards
+
+
 def _decode_sidecar_artifact_file(
     path: Path, manifest: Mapping[str, Any], *, verified: bool
 ) -> TITOTrajectoryArtifact:
@@ -1333,7 +1348,7 @@ def _finish_harbor_trial(
         raise retry_error
     malformed_tool_call = malformed is not None and exception_type in {None, "NonZeroAgentExitCodeError"}
     if malformed_tool_call:
-        raw_rewards = {**(raw_rewards or {}), reward_key: 0.0}
+        raw_rewards = {reward_key: 0.0}
     elif trajectory_artifact is not None:
         error = trajectory_discard_error(trajectory_artifact)
         if error is not None:
@@ -1394,18 +1409,13 @@ def _finish_harbor_trial(
         )
 
     try:
-        rewards = {str(key): float(value) for key, value in raw_rewards.items()}
-    except (TypeError, ValueError) as exc:
+        rewards = _normalize_verifier_rewards(raw_rewards)
+    except ValueError as exc:
         raise RecoverableRolloutError(
-            f"Harbor trial {outcome.trial_name!r} produced non-numeric rewards",
+            str(exc),
             reason="harbor_invalid_verifier_reward",
         ) from exc
-    reward = rewards.get(reward_key)
-    if reward is not None and not math.isfinite(reward):
-        raise RecoverableRolloutError(
-            f"Harbor trial {outcome.trial_name!r} produced a non-finite reward",
-            reason="harbor_invalid_verifier_reward",
-        )
+    reward = rewards[reward_key]
 
     outcome = replace(
         outcome,

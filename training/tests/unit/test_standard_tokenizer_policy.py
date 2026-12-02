@@ -31,7 +31,6 @@ CONTEXTS = [
 ]
 
 
-@pytest.mark.parametrize("backend", ["sdk", "snapshot"])
 @pytest.mark.parametrize(
     "renderer_name",
     [
@@ -50,13 +49,8 @@ CONTEXTS = [
     ],
 )
 def test_explicit_renderer_variants_keep_opaque_tokenizer_code_free(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, renderer_name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, renderer_name: str
 ) -> None:
-    # lazy: validate both shipped backends against the actual direct/worker loaders.
-    from fireworks.training.sdk import tokenizer_identity as sdk
-    from training import _tokenizer_identity_snapshot as snapshot
-
-    monkeypatch.setattr(identity, "_identity", sdk if backend == "sdk" else snapshot)
     monkeypatch.chdir(tmp_path)
     (tmp_path / renderer_name).mkdir()
     assert not identity.is_standard_tokenizer_renderer_name(f"custom/{renderer_name}")
@@ -262,13 +256,7 @@ def test_standard_architecture_context_is_retained() -> None:
     assert identity.is_standard_tokenizer_model_name("qwen3_5")
 
 
-@pytest.mark.parametrize("backend", ["sdk", "snapshot"])
-def test_standard_policy_matches_both_identity_backends(monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
-    # lazy: exercise older-SDK fallback without replacing the installed SDK.
-    from fireworks.training.sdk import tokenizer_identity as sdk
-    from training import _tokenizer_identity_snapshot as snapshot
-
-    monkeypatch.setattr(identity, "_identity", sdk if backend == "sdk" else snapshot)
+def test_standard_policy_keeps_exact_model_contexts() -> None:
     for context in CONTEXTS:
         assert identity.is_standard_tokenizer_model_name(context)
     assert not identity.is_standard_tokenizer_model_name("acme/unrelated")
@@ -276,15 +264,9 @@ def test_standard_policy_matches_both_identity_backends(monkeypatch: pytest.Monk
     assert not identity.is_minimax_m2_model_name("acme/MiniMax-M2.5")
 
 
-@pytest.mark.parametrize("backend", ["sdk", "snapshot"])
 def test_standard_policy_does_not_infer_directory_names(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, backend: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # lazy: verify the standalone fallback as well as the installed SDK.
-    from fireworks.training.sdk import tokenizer_identity as sdk
-    from training import _tokenizer_identity_snapshot as snapshot
-
-    monkeypatch.setattr(identity, "_identity", sdk if backend == "sdk" else snapshot)
     for context in CONTEXTS:
         assert identity.is_standard_tokenizer_model_name(context)
         assert not identity.is_standard_tokenizer_model_name(f"acme/{context.rsplit('/', 1)[-1]}")
@@ -295,15 +277,9 @@ def test_standard_policy_does_not_infer_directory_names(
     assert identity.is_standard_tokenizer_model_name(str(root))
 
 
-@pytest.mark.parametrize("backend", ["sdk", "snapshot"])
-def test_local_minimax_context_collision_in_both_backends(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, backend: str
+def test_local_minimax_context_collision(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # lazy: exercise the independently shipped fallback as well as SDK delegation.
-    from fireworks.training.sdk import tokenizer_identity as sdk
-    from training import _tokenizer_identity_snapshot as snapshot
-
-    monkeypatch.setattr(identity, "_identity", sdk if backend == "sdk" else snapshot)
     monkeypatch.chdir(tmp_path)
     root = tmp_path / "MiniMaxAI/MiniMax-M2.5"
     root.mkdir(parents=True)

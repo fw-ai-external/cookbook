@@ -11,9 +11,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
-from harbor.agents.installed.base import NonZeroAgentExitCodeError
-from harbor.models.trial.config import TaskConfig
-from harbor.trial.trial import Trial
 
 from fireworks.training.sdk import (
     TITOError,
@@ -24,17 +21,20 @@ from fireworks.training.sdk import (
     TrajectoryDriftPolicy,
 )
 from fireworks.training.sdk.sampling import SampledCompletion, SampledRequestResult
-from training.examples.tito_centralized_local import run as centralized_run
-from training.examples.tito_centralized_local.agent import CentralizedPi
 from training.examples.tito_centralized_local._session_pool import _SessionPool, _SidecarSlot
 from training.examples.tito_centralized_local._central_trial import (
     _CentralTrial,
 )
 from training.examples.tito_centralized_local._uds_forwarder import _run as run_forwarder
-from training.examples.tito_centralized_local.run import _run_trial
+from training.examples.harbor_rl.tito import trial as harbor_trial
 from training.examples.harbor_rl.tito.rollout import materialize_harbor_trajectory
 from training.utils.rl.async_rl.errors import RecoverableRolloutError
 from training.utils.rl.rollout.tito import materialize_tito_trajectory
+
+
+@pytest.fixture
+def harbor_available() -> None:
+    pytest.importorskip("harbor")
 
 
 class _Renderer:
@@ -99,9 +99,16 @@ def test_policy_rejection_does_not_clear_central_context_exhaustion(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("harbor_available")
 async def test_central_trial_rejects_and_scrubs_a_recorded_upstream_credential(
     monkeypatch, tmp_path
 ):
+    # lazy: these imports require the optional Harbor package.
+    from harbor.models.trial.config import TaskConfig
+    from harbor.trial.trial import Trial
+
+    from training.examples.tito_centralized_local.run import _run_trial
+
     credential = "fixture-upstream-canary"
     socket_dir = tmp_path / "socket"
     socket_dir.mkdir()
@@ -578,6 +585,29 @@ async def test_retained_malformed_tool_action_remains_trainable(
         assert artifact.malformed_tool_call.reason_code == "tool_unknown_name"
         assert len(sampler.prompts) == 2
         assert len(artifact.response_attempts) == 1
+        if not centralized:
+            monkeypatch.setattr(harbor_trial, "_load_sidecar_artifact", lambda *args, **kwargs: (artifact, {}))
+            outcome = harbor_trial._finish_harbor_trial(
+                harbor_trial.HarborTrialOutcome(
+                    task_name="task",
+                    trial_name="trial",
+                    trial_path=tmp_path,
+                    reward=None,
+                    rewards={},
+                    exception_type="NonZeroAgentExitCodeError",
+                    exception_message=None,
+                ),
+                raw_rewards={"partial": 0.8, "aux": float("nan")},
+                reward_key="partial",
+                terminal_failure_reward=None,
+                retry_names=frozenset(),
+                retryable_e2b_timeout=False,
+                retryable_sidecar_readiness=False,
+                isolated_artifacts=tmp_path,
+            )
+            assert outcome.reward == 0.0
+            assert outcome.rewards == {"partial": 0.0}
+            assert outcome.reward_source == "malformed_tool_call"
         rollout = materialize_tito_trajectory(artifact, reward=1.0)
         assert {segment.reward for segment in rollout.segments} == {0.0}
         assert rollout.segments[-1].loss_mask[-1] == 1
@@ -622,7 +652,11 @@ async def test_central_artifact_uses_shared_delivery_policy(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("primary", [asyncio.CancelledError, ValueError])
+@pytest.mark.usefixtures("harbor_available")
 async def test_pi_forwarder_cleanup_preserves_primary_error(primary):
+    # lazy: the Pi agent requires the optional Harbor package.
+    from training.examples.tito_centralized_local.agent import CentralizedPi
+
     agent = object.__new__(CentralizedPi)
     agent._policy_api_key = "fixture-bearer"
     agent._run_pi = AsyncMock(side_effect=primary("Pi ended"))
@@ -648,7 +682,11 @@ async def test_forwarder_cannot_report_ready_without_socket(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("harbor_available")
 async def test_running_pi_preserves_error_when_owner_closes(tmp_path):
+    # lazy: the Pi agent requires the optional Harbor package.
+    from training.examples.tito_centralized_local.agent import CentralizedPi
+
     async def start():
         return _SidecarSlot(_sidecar(_Sampler(), tmp_path / "traces"))
 
@@ -674,7 +712,14 @@ async def test_running_pi_preserves_error_when_owner_closes(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("harbor_available")
 async def test_pi_context_exhaustion_keeps_nonzero_terminal_disposition():
+    # lazy: these imports require the optional Harbor package.
+    from harbor.agents.installed.base import NonZeroAgentExitCodeError
+
+    # lazy: the Pi agent requires the optional Harbor package.
+    from training.examples.tito_centralized_local.agent import CentralizedPi
+
     agent = object.__new__(CentralizedPi)
     agent._context_exhausted = lambda: True
     agent._run_pi = AsyncMock()
@@ -698,7 +743,9 @@ async def test_pi_context_exhaustion_keeps_nonzero_terminal_disposition():
         ("", "prepared Docker image"),
     ],
 )
+@pytest.mark.usefixtures("harbor_available")
 def test_example_rejects_tasks_outside_its_isolation_contract(tmp_path, section, expected):
+    # lazy: these imports require the optional Harbor package.
     from training.examples.tito_centralized_local.run import _local_task
 
     (tmp_path / "task.toml").write_text(section)
@@ -735,13 +782,16 @@ def test_example_rejects_tasks_outside_its_isolation_contract(tmp_path, section,
         "verifier-keeps-specific-timeout",
     ],
 )
+@pytest.mark.usefixtures("harbor_available")
 async def test_example_seals_before_verifier(
     tmp_path, monkeypatch, rewards, error, malformed, verifier_started, lifecycle,
     expected_reward, expected_error,
 ):
+    # lazy: these imports require the optional Harbor package.
     from harbor.trial.hooks import TrialEvent
 
     from training.examples.tito_centralized_local import run as example
+    from training.examples.tito_centralized_local.agent import CentralizedPi
 
     sampler = _Sampler()
     sidecar = _sidecar(sampler, tmp_path / "traces")
@@ -827,8 +877,11 @@ async def test_example_seals_before_verifier(
             assert outcome.exception_message == "Harbor verifier started but produced no result"
         elif verifier_started:
             assert outcome.exception_message == "fixture trial error"
-        elif expected_error == "RecoverableRolloutError" and lifecycle:
-            assert outcome.exception_message == "Harbor verifier rewards must be finite numbers"
+        elif expected_error == "RecoverableRolloutError":
+            if lifecycle:
+                assert outcome.exception_message == "Harbor verifier rewards must be finite numbers"
+            else:
+                assert "Pi trial produced no lifecycle stream" in outcome.exception_message
         if malformed and not expected_error:
             assert outcome.reward_source == "malformed_tool_call"
             assert outcome.rewards == {"reward": 0.0}
@@ -838,7 +891,11 @@ async def test_example_seals_before_verifier(
         await owner.close()
 
 
+@pytest.mark.usefixtures("harbor_available")
 def test_centralized_task_reuses_docker_runtime_policy(tmp_path, monkeypatch) -> None:
+    # lazy: these imports require the optional Harbor package.
+    from training.examples.tito_centralized_local import run as centralized_run
+
     context = tmp_path / "environment"
     context.mkdir()
     (context / "Dockerfile").write_text("FROM scratch\n")

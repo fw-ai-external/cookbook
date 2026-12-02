@@ -126,6 +126,7 @@ packages = [
     "training.examples.harbor_rl.tasks.terminal_bench",
     "training.examples.harbor_rl.tasks.textworld",
     "training.examples.harbor_rl.tito",
+    "training.examples.tito_centralized_local",
     "training.examples.orpo",
     "training.examples.orpo.ifeval",
     "training.examples.rl",

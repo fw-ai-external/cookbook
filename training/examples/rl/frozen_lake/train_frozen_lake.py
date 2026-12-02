@@ -133,8 +133,12 @@ def episode_to_sample(row: EvaluationRow) -> RolloutSample | None:
             extra["rollout_error"],
         )
         return None
+    traces = extra.get("token_turn_traces")
+    if not traces:
+        logger.warning("Dropping FrozenLake episode %s: missing token turn traces", row.input_metadata.row_id)
+        return None
     return turn_traces_to_sample(
-        extra["token_turn_traces"],
+        traces,
         reward=row.evaluation_result.score,
         finish_reason=row.execution_metadata.finish_reason or "stop",
     )

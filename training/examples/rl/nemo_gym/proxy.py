@@ -187,7 +187,6 @@ class RecordingChatProxy:
             default_drift_policy=TrajectoryDriftPolicy(
                 max_masked_tokens=0,
                 on_other_mismatch="new_segment",
-                lineage_mode="tree",  # Select tree on the minimum supported SDK as well.
             ),
             failure_trace_config=self._failure_trace_config,
         )

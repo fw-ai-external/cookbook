@@ -82,7 +82,7 @@ def official_dir(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPa
     directory = tmp_path_factory.mktemp(f"kimi-official-{request.param}")
     for filename in _SOURCE_FILES:
         local = hub.hf_hub_download(repo, filename, revision=revision)
-        shutil.copy2(local, directory / filename)
+        shutil.copyfile(local, directory / filename)
     return directory
 
 
@@ -283,12 +283,12 @@ def test_renderer_and_tito_pins_match_sdk_source_of_truth() -> None:
 
 
 def test_hub_sources_skip_advisory_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    from training import tokenizer_identity as identity
+    from fireworks.training.sdk import tokenizer_identity
 
     def unavailable(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("reviewed Kimi Hub sources must not need advisory reads")
 
-    monkeypatch.setattr(identity._identity, "_hub_download", unavailable)
+    monkeypatch.setattr(tokenizer_identity, "_hub_download", unavailable)
     assert is_kimi_k3_k31_tokenizer_source(KIMI_K3_REPOSITORY) is True
     assert is_kimi_k3_k31_tokenizer_source(K31_REPOSITORY) is True
     assert is_kimi_k3_k31_model_name("accounts/fireworks/models/kimi-k3p1-pro") is True
