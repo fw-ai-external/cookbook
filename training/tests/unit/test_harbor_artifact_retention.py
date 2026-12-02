@@ -5,22 +5,19 @@ from __future__ import annotations
 import asyncio
 import errno
 import hashlib
-import inspect
 import json
-import os
 import sys
-from enum import Enum
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from functools import partial
+from types import SimpleNamespace
 
 import pytest
 
 from fireworks.training.sdk import TITOMetricSummary, TITOTrajectoryArtifact
 
-import training.examples.harbor_rl.sandboxes.artifacts as sandbox_artifacts
 import training.examples.harbor_rl.tito._artifact_transfer as transfer
 import training.examples.harbor_rl.tito.trial as harbor_adapter
-from training.examples.harbor_rl.sandboxes.e2b import artifacts as e2b_artifacts
+from training.examples.harbor_rl.sandboxes.e2b.artifacts import _e2b_stream
 from training.examples.harbor_rl.tito.sidecar import (
     SIDECAR_ARTIFACT_MANIFEST_PATH,
     SIDECAR_ARTIFACT_PATH,
@@ -45,20 +42,12 @@ def _stub_provider_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     # Fake provider SDK error modules: no real sandbox or optional SDK is used.
     monkeypatch.setitem(
         sys.modules,
-        "daytona.common.errors",
-        SimpleNamespace(DaytonaNotFoundError=_ProviderNotFound),
-    )
-    monkeypatch.setitem(
-        sys.modules,
         "e2b.exceptions",
         SimpleNamespace(
             FileNotFoundException=_ProviderNotFound,
             SandboxNotFoundException=_SandboxGone,
             SandboxNotRunningException=_SandboxGone,
         ),
-    )
-    monkeypatch.setattr(
-        sandbox_artifacts, "e2b_supports_artifact_streaming", lambda: True
     )
 
 
@@ -125,72 +114,41 @@ def _chunks(payload: bytes):
     return stream()
 
 
-class _DaytonaFs:
-    def __init__(self, sandbox: _Sandbox):
-        self.sandbox = sandbox
-
-    async def download_file_stream(self, path, *, timeout):
-        assert timeout > 0
-        return _chunks(self.sandbox.read(path))
-
-
 class _E2BFiles:
     def __init__(self, sandbox: _Sandbox):
         self.sandbox = sandbox
 
-    async def read(self, path, *, format, request_timeout):
-        assert format == "stream" and request_timeout > 0
+    async def read(self, path, *, format, request_timeout, user):
+        assert format == "stream" and request_timeout > 0 and user == "root"
         return _chunks(self.sandbox.read(path))
 
 
-def _docker_environment(sandbox: _Sandbox, root: Path, monkeypatch) -> object:
-    """Run the real Docker reader against a fake ``docker exec`` executable."""
-    bin_dir = root / "bin"
-    bin_dir.mkdir(parents=True)
-    docker = bin_dir / "docker"
-    # argv: exec <container> sh -c <script> <name> <path>
-    docker.write_text(
-        '#!/bin/sh\n'
-        'printf "%s\\n" "$7" >> "$FAKE_DOCKER_ROOT/calls"\n'
-        'test -e "$FAKE_DOCKER_ROOT/torn-down" && exit 1\n'
-        'exec sh -c "$5" "$6" "$FAKE_DOCKER_ROOT/fs$7"\n'
+@pytest.fixture(autouse=True)
+def _trusted_stage(monkeypatch):
+    class Stage:
+        phase_timings = {}
+
+        def __init__(self, *, template, verifier_template, **_kwargs):
+            self.template = template
+            self.verifier_template = verifier_template
+
+        @staticmethod
+        def sampler_host(_url):
+            return "api.fireworks.ai"
+
+        def bind_launch_spec(self, spec):
+            self.spec = json.loads(spec)
+
+        async def artifact_reader(self, environment, timeout):
+            return partial(_e2b_stream, _E2BFiles(environment.sandbox), timeout=timeout, user="root")
+
+        def issued_bearer(self):
+            return ""
+
+    monkeypatch.setitem(
+        sys.modules, "training.examples.harbor_rl.sandboxes.e2b.tito",
+        SimpleNamespace(E2BTitoStage=Stage),
     )
-    docker.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_DOCKER_ROOT", str(root))
-
-    class Environment:
-        async def _run_docker_compose_command(self, args):
-            assert args == ["ps", "-q", "main"]
-            return SimpleNamespace(stdout="0123456789ab\n")
-
-    def materialize() -> None:
-        for path, payload in sandbox.files.items():
-            target = root / "fs" / path.lstrip("/")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(payload)
-
-    sandbox.materialize = materialize
-    return Environment()
-
-
-def _environment(transport: str, sandbox: _Sandbox, tmp_path: Path, monkeypatch):
-    if transport == "daytona":
-        return SimpleNamespace(_sandbox=SimpleNamespace(fs=_DaytonaFs(sandbox)))
-    if transport == "e2b":
-        return SimpleNamespace(_sandbox=SimpleNamespace(files=_E2BFiles(sandbox)))
-    return _docker_environment(sandbox, tmp_path / "docker", monkeypatch)
-
-
-def _docker_calls(tmp_path: Path) -> list[str]:
-    calls = tmp_path / "docker" / "calls"
-    return calls.read_text().split() if calls.exists() else []
-
-
-class _EnvironmentType(str, Enum):
-    E2B = "e2b"
-    DOCKER = "docker"
-    DAYTONA = "daytona"
 
 
 class _Config(SimpleNamespace):
@@ -204,9 +162,6 @@ class _Config(SimpleNamespace):
 
 
 def _harbor(
-    transport: str,
-    tmp_path: Path,
-    monkeypatch,
     *,
     corrupt: str | None = None,
     exception_type: str | None = None,
@@ -218,34 +173,32 @@ def _harbor(
 
         def __init__(self, config):
             self.config = config
-            spec = json.loads(config.agent.kwargs["sidecar_launch_spec"])
+            self.agent = SimpleNamespace(_bind_policy_runtime=self.bind_runtime)
+            self.agent_environment = SimpleNamespace(bind_stage=lambda *_args, **_kwargs: None)
+            self.hooks = []
+
+        def bind_runtime(self, stage):
+            spec = stage.spec
             self.sandbox = _Sandbox(_payloads(spec, corrupt=corrupt))
-            self.agent_environment = _environment(
-                transport, self.sandbox, tmp_path, monkeypatch
-            )
+            self.agent_environment.sandbox = self.sandbox
             if sandboxes is not None:
                 sandboxes.append((spec, self.sandbox))
-            self.hooks = []
 
         @classmethod
         async def create(cls, config):
             return cls(config)
 
         def add_hook(self, event, hook):
-            assert event == "agent-end"
-            self.hooks.append(hook)
+            if event == "agent-end":
+                self.hooks.append(hook)
 
         async def run(self):
             trial_path = Path(self.config.trials_dir) / self.config.trial_name
             trial_path.mkdir(parents=True)
-            if hasattr(self.sandbox, "materialize"):
-                self.sandbox.materialize()
             for hook in self.hooks:
                 await hook(None)
             # Harbor stops and deletes the sandbox before trial.run returns.
             self.sandbox.torn_down = True
-            (tmp_path / "docker").mkdir(exist_ok=True)
-            (tmp_path / "docker" / "torn-down").touch()
             if before_return is not None:
                 before_return(trial_path)
             verified = exception_type is None
@@ -266,9 +219,8 @@ def _harbor(
             )
 
     return SimpleNamespace(
-        EnvironmentType=_EnvironmentType,
         TrialConfig=_Config,
-        TrialEvent=SimpleNamespace(AGENT_END="agent-end"),
+        TrialEvent=SimpleNamespace(AGENT_END="agent-end", CANCEL="cancel"),
         Trial=Trial,
     )
 
@@ -276,16 +228,17 @@ def _harbor(
 def _task(tmp_path: Path) -> dict[str, str]:
     task = tmp_path / "task"
     task.mkdir(exist_ok=True)
-    (task / "task.toml").write_text("")
+    (task / "task.toml").write_text('[environment]\ndocker_image = "test:prepared"\n')
     return {"path": str(task)}
 
 
-def _run(transport: str, tmp_path: Path, **overrides):
+def _run(tmp_path: Path, **overrides):
     kwargs = dict(
         task_config=_task(tmp_path),
         inference_key="inference-key",
         run_id="member-0",
-        harbor_environment=transport,
+        harbor_environment="e2b",
+        _e2b_template=SimpleNamespace(template_name="fixture", verifier_template=None, images={}),
         sidecar_bundle_path=tmp_path / "bundle.zip",
         sidecar_launch_spec=json.dumps(
             {"bundle_digest": "bundle-a", "inference_base_url": "https://api.fireworks.ai"}
@@ -315,23 +268,22 @@ def _only_trial(tmp_path: Path) -> Path:
     return trial_path
 
 
-@pytest.mark.parametrize("transport", ["docker", "daytona", "e2b"])
 @pytest.mark.parametrize("retain", [None, False])
 def test_retained_trial_publishes_only_the_verified_receipt(
-    monkeypatch, tmp_path, transport, retain
+    monkeypatch, tmp_path, retain
 ):
     sandboxes = []
     monkeypatch.setattr(
         harbor_adapter,
         "_require_harbor",
-        lambda: _harbor(transport, tmp_path, monkeypatch, sandboxes=sandboxes),
+        lambda: _harbor(sandboxes=sandboxes),
     )
     decodes = _count_decodes(monkeypatch)
 
-    outcome = _run(transport, tmp_path, retain_compact_artifact=retain)
+    outcome = _run(tmp_path, retain_compact_artifact=retain)
 
     ((spec, sandbox),) = sandboxes
-    calls = _docker_calls(tmp_path) if transport == "docker" else sandbox.calls
+    calls = sandbox.calls
     assert outcome.reward == 1.0
     assert outcome.rollout == spec["trajectory_id"]
     # One remote read per file, all before teardown, and one decode for training.
@@ -351,7 +303,7 @@ def test_retained_trial_publishes_only_the_verified_receipt(
         SIDECAR_ARTIFACT_PATH
     ]
     # Harbor's own collection loader accepts the published set unchanged.
-    artifact, manifest = harbor_adapter._load_sidecar_artifact(_only_trial(tmp_path))
+    artifact, manifest = harbor_adapter._load_sidecar_artifact(compact)
     assert artifact.trajectory_id == manifest["trajectory_id"] == spec["trajectory_id"]
     assert manifest["bundle_digest"] == "bundle-a"
 
@@ -360,7 +312,7 @@ def test_materialization_failure_retains_the_verified_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        harbor_adapter, "_require_harbor", lambda: _harbor("e2b", tmp_path, monkeypatch)
+        harbor_adapter, "_require_harbor", lambda: _harbor()
     )
 
     def fail_materialization(outcome: harbor_adapter.HarborTrialOutcome) -> None:
@@ -368,17 +320,17 @@ def test_materialization_failure_retains_the_verified_receipt(
         raise RuntimeError("materialization failed")
 
     with pytest.raises(RuntimeError, match="materialization failed"):
-        _run("e2b", tmp_path, materializer=fail_materialization)
+        _run(tmp_path, materializer=fail_materialization)
 
     trial_path = _only_trial(tmp_path)
     assert {path.name for path in (trial_path / COMPACT).iterdir()} == PUBLISHED
-    artifact, manifest = harbor_adapter._load_sidecar_artifact(trial_path)
+    artifact, manifest = harbor_adapter._load_sidecar_artifact(trial_path / COMPACT)
     assert artifact.trajectory_id == manifest["trajectory_id"]
 
 
 def test_cancelled_artifact_worker_does_not_publish(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        harbor_adapter, "_require_harbor", lambda: _harbor("e2b", tmp_path, monkeypatch)
+        harbor_adapter, "_require_harbor", lambda: _harbor()
     )
 
     class CancelAfterDecode:
@@ -387,13 +339,13 @@ def test_cancelled_artifact_worker_does_not_publish(tmp_path, monkeypatch):
             raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        _run("e2b", tmp_path, artifact_processor=CancelAfterDecode())
+        _run(tmp_path, artifact_processor=CancelAfterDecode())
     assert not (_only_trial(tmp_path) / COMPACT / "COMPLETE").exists()
 
 
 def test_decoded_marker_read_failure_keeps_training_outcome(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        harbor_adapter, "_require_harbor", lambda: _harbor("e2b", tmp_path, monkeypatch)
+        harbor_adapter, "_require_harbor", lambda: _harbor()
     )
     original = Path.is_file
 
@@ -403,7 +355,7 @@ def test_decoded_marker_read_failure_keeps_training_outcome(tmp_path, monkeypatc
         return original(path)
 
     monkeypatch.setattr(Path, "is_file", marker_error)
-    outcome = _run("e2b", tmp_path)
+    outcome = _run(tmp_path)
     assert outcome.reward == 1.0
     assert not (_only_trial(tmp_path) / COMPACT / "COMPLETE").exists()
 
@@ -417,17 +369,16 @@ def test_temporary_trial_root_is_not_retained(monkeypatch, tmp_path):
         return original(receipt, manifest, trial_path)
 
     monkeypatch.setattr(
-        harbor_adapter, "_require_harbor", lambda: _harbor("daytona", tmp_path, monkeypatch)
+        harbor_adapter, "_require_harbor", lambda: _harbor()
     )
     monkeypatch.setattr(harbor_adapter, "retain_receipt", record)
-    outcome = _run("daytona", tmp_path, trials_dir=None)
+    outcome = _run(tmp_path, trials_dir=None)
     assert outcome.reward == 1.0
     assert roots == []
 
 
 @pytest.mark.parametrize("corrupt", ["checksum", "unsealed"])
-@pytest.mark.parametrize("transport", ["daytona", "e2b"])
-def test_failed_receipt_publishes_nothing(monkeypatch, tmp_path, transport, corrupt):
+def test_failed_receipt_publishes_nothing(monkeypatch, tmp_path, corrupt):
     def forged(trial_path):
         # A template artifact that lands in the reserved compact path must not
         # survive as a complete set for an attempt whose receipt failed.
@@ -438,7 +389,7 @@ def test_failed_receipt_publishes_nothing(monkeypatch, tmp_path, transport, corr
         harbor_adapter,
         "_require_harbor",
         lambda: _harbor(
-            transport, tmp_path, monkeypatch, corrupt=corrupt, before_return=forged
+            corrupt=corrupt, before_return=forged
         ),
     )
     retained = []
@@ -446,7 +397,7 @@ def test_failed_receipt_publishes_nothing(monkeypatch, tmp_path, transport, corr
         harbor_adapter, "retain_receipt", lambda *args: retained.append(args)
     )
     with pytest.raises(RecoverableRolloutError) as error:
-        _run(transport, tmp_path)
+        _run(tmp_path)
     assert error.value.reason == (
         "artifact_integrity" if corrupt == "checksum" else "artifact_unsealed"
     )
@@ -482,12 +433,12 @@ def test_retention_problem_never_changes_the_training_outcome(
     monkeypatch.setattr(
         harbor_adapter,
         "_require_harbor",
-        lambda: _harbor("e2b", tmp_path, monkeypatch, before_return=prepare),
+        lambda: _harbor(before_return=prepare),
     )
     if failure == "disk_full":
         monkeypatch.setattr(transfer.shutil, "copyfile", no_space)
 
-    outcome = _run("e2b", tmp_path)
+    outcome = _run(tmp_path)
 
     assert outcome.reward == 1.0
     assert outcome.reward_source == "verifier"
@@ -510,9 +461,6 @@ def test_retry_after_e2b_receipt_before_verifier_success(monkeypatch, tmp_path):
 
     def harbor():
         return _harbor(
-            "e2b",
-            tmp_path,
-            monkeypatch,
             exception_type=next(attempts),
             sandboxes=sandboxes,
         )
@@ -525,9 +473,9 @@ def test_retry_after_e2b_receipt_before_verifier_success(monkeypatch, tmp_path):
         return outcome.trajectory_artifact.trajectory_id
 
     with pytest.raises(RecoverableRolloutError) as error:
-        _run("e2b", tmp_path, materializer=materialize)
+        _run(tmp_path, materializer=materialize)
     assert error.value.reason == "VerifierTimeoutError"
-    outcome = _run("e2b", tmp_path, materializer=materialize)
+    outcome = _run(tmp_path, materializer=materialize)
 
     (first_spec, first), (second_spec, second) = sandboxes
     assert first_spec["trajectory_id"] != second_spec["trajectory_id"]
@@ -538,7 +486,7 @@ def test_retry_after_e2b_receipt_before_verifier_success(monkeypatch, tmp_path):
     assert second.calls.count(SIDECAR_ARTIFACT_PATH) == 1
     by_trajectory = {}
     for trial_path in (tmp_path / "trials").iterdir():
-        artifact, manifest = harbor_adapter._load_sidecar_artifact(trial_path)
+        artifact, manifest = harbor_adapter._load_sidecar_artifact(trial_path / COMPACT)
         assert artifact.trajectory_id == manifest["trajectory_id"]
         by_trajectory[manifest["trajectory_id"]] = trial_path.name
     assert set(by_trajectory) == {
@@ -546,70 +494,3 @@ def test_retry_after_e2b_receipt_before_verifier_success(monkeypatch, tmp_path):
         second_spec["trajectory_id"],
     }
     assert outcome.trial_name == by_trajectory[second_spec["trajectory_id"]]
-
-
-def _install_e2b_sdk(monkeypatch, *, read, exceptions):
-    package = ModuleType("e2b")
-    filesystem = ModuleType("e2b.sandbox_async.filesystem.filesystem")
-    filesystem.Filesystem = type("Filesystem", (), {"read": read})
-    package.exceptions = exceptions
-    monkeypatch.setitem(sys.modules, "e2b", package)
-    monkeypatch.setitem(sys.modules, "e2b.exceptions", exceptions)
-    for name in ("e2b.sandbox_async", "e2b.sandbox_async.filesystem"):
-        monkeypatch.setitem(sys.modules, name, ModuleType(name))
-    monkeypatch.setitem(sys.modules, filesystem.__name__, filesystem)
-
-
-async def _streaming_read(self, path, format="text", request_timeout=None, stream_idle_timeout=None):
-    raise NotImplementedError
-
-
-async def _buffered_read(self, path, format="text", request_timeout=None):
-    raise NotImplementedError
-
-
-@pytest.mark.parametrize(
-    ("sdk", "expected"),
-    [
-        ("streaming", True),
-        ("buffered_stream", False),
-        ("missing_not_running_error", False),
-        ("absent", False),
-    ],
-)
-def test_e2b_streaming_probe_requires_unbuffered_reads_and_errors(
-    monkeypatch, sdk, expected
-):
-    probe = e2b_artifacts.e2b_supports_artifact_streaming
-    exceptions = SimpleNamespace(SandboxNotRunningException=_SandboxGone)
-    if sdk == "absent":
-        monkeypatch.setitem(sys.modules, "e2b", None)
-        monkeypatch.setitem(sys.modules, "e2b.exceptions", None)
-    else:
-        _install_e2b_sdk(
-            monkeypatch,
-            read=_buffered_read if sdk == "buffered_stream" else _streaming_read,
-            exceptions=(
-                SimpleNamespace() if sdk == "missing_not_running_error" else exceptions
-            ),
-        )
-    assert "stream_idle_timeout" in inspect.signature(_streaming_read).parameters
-    probe.cache_clear()
-    try:
-        assert probe() is expected
-        # The selector falls back to Harbor collection on unsupported SDKs.
-        monkeypatch.setattr(sandbox_artifacts, "e2b_supports_artifact_streaming", probe)
-        selected = sandbox_artifacts.artifact_reader_factory(
-            "e2b", uses_compose=lambda: False
-        )
-        assert (selected is not None) is expected
-    finally:
-        probe.cache_clear()
-
-
-def test_reader_selection_keeps_harbor_collection_for_unsupported_shapes():
-    select = sandbox_artifacts.artifact_reader_factory
-    assert select("docker", uses_compose=lambda: True) is not None
-    assert select("daytona", uses_compose=lambda: False) is not None
-    assert select("daytona", uses_compose=lambda: True) is None
-    assert select("modal", uses_compose=lambda: False) is None

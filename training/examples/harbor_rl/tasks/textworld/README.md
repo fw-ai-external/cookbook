@@ -18,7 +18,7 @@ From `training/`:
 ```bash
 uv sync
 uv pip install --python .venv/bin/python \
-  'harbor[e2b]==0.21.0' 'e2b==2.55.0'
+  'harbor[e2b]==0.21.0' 'e2b==2.62.0'
 ```
 
 Generate and freeze a suite:
@@ -47,6 +47,12 @@ to use an already-installed compatible executable instead. The generated
 manifest records every game seed and hashes every Harbor task. Training rejects
 added, removed, or modified tasks.
 
+Prepare the Pi task images before sampling or training. Run the Pi task
+installer against the frozen dataset, build the resulting Dockerfiles in a
+separate build environment, then load the images on the runner. Pass
+`--prepared-images` a JSON object mapping task names to their image IDs or
+digest-pinned image references.
+
 ## Check for headroom first
 
 Score the 32 evaluation games against an existing deployment before training.
@@ -63,6 +69,7 @@ uv run python -m training.examples.harbor_rl.tasks.textworld.train \
   --deployment-id accounts/example/deployments/abc123 \
   --base-model accounts/fireworks/models/qwen3p8-27b \
   --textworld-dataset "./data/textworld-cooking-24k" \
+  --prepared-images "./data/prepared-images.json" \
   --run-dir "./runs/textworld-cooking-eval" \
   --tokenizer-model Qwen/Qwen3.8-27B \
   --renderer-name qwen3_8
@@ -81,6 +88,7 @@ export WANDB_API_KEY=...  # only when --wandb-entity is set
 
 uv run python -m training.examples.harbor_rl.tasks.textworld.train \
   --textworld-dataset "./data/textworld-cooking-24k" \
+  --prepared-images "./data/prepared-images.json" \
   --run-dir "./runs/textworld-cooking-pi" \
   --shuffle-seed 7 \
   --base-model accounts/fireworks/models/qwen3p8-27b \
@@ -88,7 +96,7 @@ uv run python -m training.examples.harbor_rl.tasks.textworld.train \
   --renderer-name qwen3_8
 ```
 
-The launcher copies each frozen task, bakes in the pinned Pi harness, prebuilds
+The launcher stages each frozen task, uses the prebuilt Pi images, prepares
 content-addressed E2B templates, records the resolved `Config` in
 `launch.json`, and then starts server-side GRPO. Pass `--trainer-job-id` and
 `--deployment-id` to reattach existing resources and `--skip-cleanup` to keep

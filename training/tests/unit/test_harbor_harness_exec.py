@@ -14,8 +14,8 @@ import httpx
 import pyqwest
 import pytest
 
+from training.examples.harbor_rl.harnesses.exec import harness_command
 from training.examples.harbor_rl.harnesses import exec as harness_exec
-from training.examples.harbor_rl.tito import sidecar
 
 
 class LocalExec:
@@ -56,13 +56,12 @@ class LocalExec:
 
 @pytest.fixture
 def control(monkeypatch: pytest.MonkeyPatch) -> LocalExec:
-    monkeypatch.setattr(harness_exec, "SIDECAR_PYTHON", sys.executable)
     monkeypatch.setattr(harness_exec, "_POLL_SECONDS", 0.01)
     return LocalExec()
 
 
 def wrapped(tmp_path: Path, command: str) -> str:
-    return sidecar.harness_command(command, status_path=str(tmp_path / "status"), log_path=str(tmp_path / "log"))
+    return harness_command(command, status_path=str(tmp_path / "status"), log_path=str(tmp_path / "log"))
 
 
 @pytest.mark.asyncio
@@ -81,7 +80,7 @@ async def test_quiet_command_preserves_log_env_and_exit(control: LocalExec, tmp_
             await call
     else:
         assert await call is None
-        assert all(shlex.split(command)[0] == sys.executable for command in control.commands)
+        assert all(shlex.split(command)[0] == "python3" for command in control.commands)
     assert (tmp_path / "log").read_text() == "original"
     assert (tmp_path / "status").read_text() == f"{code}\n"
 
@@ -284,3 +283,30 @@ async def test_claim_without_spawn_has_bounded_handshake(control: LocalExec, tmp
             None,
             command=f"{shlex.quote(sys.executable)} -I -c {shlex.quote(harness_exec._CONTROL)} status {shlex.quote(str(directory))}",
         )
+
+
+
+@pytest.mark.asyncio
+async def test_upload_private_text_sets_the_default_user():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from training.examples.harbor_rl.harnesses.exec import upload_private_text
+
+    async def upload(source, target):
+        assert source.read_text() == "private test value"
+        assert source.stat().st_mode & 0o777 == 0o600
+        assert target == "/tmp/agent config.json"
+
+    environment = SimpleNamespace(
+        default_user="agent",
+        upload_file=upload,
+        exec=AsyncMock(return_value=SimpleNamespace(return_code=0)),
+    )
+    await upload_private_text(
+        environment, content="private test value", remote_path="/tmp/agent config.json"
+    )
+    command = environment.exec.await_args.args[0]
+    assert "chmod 600 -- '/tmp/agent config.json'" in command
+    assert command.endswith("chown -h -- agent '/tmp/agent config.json'")
+    assert environment.exec.await_args.kwargs == {"user": "root"}

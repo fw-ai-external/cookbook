@@ -42,11 +42,10 @@ from training.examples.harbor_rl.harnesses.opencode.constants import (
 )
 from training.examples.harbor_rl.harnesses.pi import prepare_tasks as prepare_pi_tasks
 from training.examples.harbor_rl.harnesses.pi import rollout as pi_rollout
+from training.examples.harbor_rl.harnesses.exec import quiesce_harness_process
 from training.examples.harbor_rl.tito import sidecar as sidecar_runtime
-from training.examples.harbor_rl.sandboxes import artifacts as sandbox_artifacts
 from training.examples.harbor_rl.sandboxes.e2b import config as e2b_config
 from training.examples.harbor_rl.sandboxes.e2b import failures as e2b_failures
-from training.examples.harbor_rl.sandboxes.e2b import templates as e2b_templates
 from training.examples.harbor_rl.tito import rollout as tito_rollout
 from training.examples.harbor_rl.tito import trial as harbor_adapter
 from training.utils.rl.async_rl.errors import RecoverableRolloutError, DiscardTrajectoryError
@@ -276,6 +275,8 @@ def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
     assert "cookbook/training/renderer/tito/glm52.py" in names
     assert "cookbook/training/renderer/tito/registry.py" in names
     assert "cookbook/training/examples/harbor_rl/tito/sidecar.py" in names
+    assert "cookbook/training/examples/harbor_rl/tito/_runtime_config.py" in names
+    assert "cookbook/training/examples/harbor_rl/harnesses/exec.py" not in names
     assert "tokenizer/chat_template.jinja" in names
     assert not any("model_formats/" in name for name in names)
     assert "python-sdk/fireworks/training/sdk/tito/_sidecar.py" in names
@@ -320,6 +321,8 @@ def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
 # called because the trajectory has no chat turns.
 _BUNDLED_SERVE_DRIVER = """
 import json
+import os
+import socket
 import sys
 from pathlib import Path
 
@@ -341,15 +344,13 @@ class UnusedRenderer:
 
 bundle_root, run_root, spec_path = map(Path, sys.argv[1:4])
 for name, relative in {
-    "SIDECAR_PID_PATH": "sidecar.pid",
-    "SIDECAR_ENDPOINT_PATH": "endpoint.json",
-    "SIDECAR_TERMINAL_PATH": "terminal.json",
     "SIDECAR_CONTEXT_OVERFLOW_PATH": "context-budget-exhausted.json",
     "SIDECAR_ARTIFACT_PATH": "logs/trajectory.tito",
     "SIDECAR_ARTIFACT_MANIFEST_PATH": "logs/trajectory.json",
     "SIDECAR_DEBUG_ROOT": "logs/debug",
     "SIDECAR_FAILURE_ROOT": "logs/failures",
     "SIDECAR_COMPLETE_PATH": "logs/COMPLETE",
+    "SIDECAR_FAILED_PATH": "logs/FAILED",
 }.items():
     setattr(sidecar, name, str(run_root / relative))
 sidecar.SIDECAR_BUNDLE_ROOT = str(bundle_root)
@@ -357,7 +358,15 @@ sidecar.SIDECAR_BUNDLE_ROOT = str(bundle_root)
 (run_root / "terminal.json").write_text(json.dumps({"status": "completed"}))
 renderer_runtime.load_sidecar_tokenizer = lambda path, **_kwargs: Path(path)
 renderer_runtime.build_sidecar_tito_renderer = lambda _tokenizer, name: UnusedRenderer(name)
-sys.argv = ["sidecar", "serve", "--spec", str(spec_path)]
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    os.environ[sidecar.SIDECAR_PORT_ENV] = str(listener.getsockname()[1])
+os.environ[sidecar.SIDECAR_BIND_ADDRESS_ENV] = "127.0.0.1"
+sys.argv = [
+    "sidecar", "serve", "--spec", str(spec_path),
+    "--endpoint", str(run_root / "endpoint.json"),
+    "--terminal", str(run_root / "terminal.json"),
+]
 sidecar.main()
 """
 
@@ -376,6 +385,7 @@ def _cpu_launch_spec(tmp_path: Path, bundle: sidecar_runtime.TITOSidecarBundle) 
     return {
         **json.loads(sidecar_runtime.launch_spec_json(spec)),
         "inference_base_url": "http://127.0.0.1:9",
+        "trajectory_id": "fixture-tree",
     }
 
 
@@ -426,10 +436,9 @@ def test_extracted_bundle_entrypoint_rejects_a_legacy_lineage_spec(
         encoding="utf-8",
     )
 
-    # The default bundle root does not exist on this host, so any work past
-    # spec validation would fail with a different error.
+    run_root = tmp_path / "run"
     result = subprocess.run(
-        [sys.executable, "-m", "training.examples.harbor_rl.tito.sidecar", "serve", "--spec", str(spec_path)],
+        [sys.executable, "-c", _BUNDLED_SERVE_DRIVER, str(extracted), str(run_root), str(spec_path)],
         cwd=extracted,
         env=_bundle_env(extracted),
         capture_output=True,
@@ -438,6 +447,7 @@ def test_extracted_bundle_entrypoint_rejects_a_legacy_lineage_spec(
     )
 
     assert result.returncode != 0
+    assert (run_root / "logs" / "FAILED").is_file()
     assert "ValueError: TITO linear lineage has been retired" in result.stderr
 
 
@@ -447,6 +457,7 @@ def test_extracted_bundle_entrypoint_rejects_a_legacy_lineage_spec(
         ({"schema_version": 3, "lineage_mode": "graph"}, "unsupported TITO lineage mode"),
         ({"schema_version": 3, "lineage_mode": None}, "unsupported TITO lineage mode"),
         ({"schema_version": 2}, "unsupported sidecar launch spec"),
+        ({"schema_version": 3}, "requires a trajectory ID"),
     ],
 )
 def test_launch_spec_rejects_unsupported_values(tmp_path: Path, spec: dict, error: str) -> None:
@@ -705,9 +716,6 @@ def test_context_limit_is_shared_by_inference_and_training_retention(
 
 @pytest.mark.parametrize("configured,expected", [(None, "1.1"), ("", "1.1"), ("1.1", "1.1"), ("2", "2")])
 def test_e2b_transport_default_and_explicit_override(monkeypatch, tmp_path, configured, expected) -> None:
-    monkeypatch.setattr(e2b_config.importlib, "import_module", lambda _: SimpleNamespace(
-        resolve_http_version=lambda: os.environ["E2B_HTTP_VERSION"]
-    ))
     monkeypatch.delenv("E2B_HTTP_VERSION", raising=False)
     if configured is not None:
         monkeypatch.setenv("E2B_HTTP_VERSION", configured)
@@ -732,17 +740,17 @@ def test_invalid_e2b_transport_fails_before_bundle_or_sandbox_io(monkeypatch, tm
 
 
 def test_unsupported_e2b_sdk_does_not_claim_transport_selection(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(e2b_config.importlib, "import_module", lambda _: SimpleNamespace())
+    monkeypatch.setattr(e2b_config, "version", lambda name: {"harbor": "0.21.0", "e2b": "2.55.0"}[name])
+    e2b_config.require_e2b_versions.cache_clear()
     monkeypatch.delenv("E2B_HTTP_VERSION", raising=False)
-    with pytest.raises(e2b_config.UserConfigError, match="does not support E2B_HTTP_VERSION"):
+    with pytest.raises(e2b_config.UserConfigError, match="requires Harbor 0.21.0 and E2B 2.62.0"):
         rollout.make_rollout_fn(_setup(tmp_path), harbor=_harbor(tmp_path, environment="e2b"))
     assert "E2B_HTTP_VERSION" not in os.environ
 
 
 def test_installed_e2b_sdk_reads_the_selected_environment(monkeypatch) -> None:
-    config = pytest.importorskip("e2b.connection_config")
-    if not hasattr(config, "resolve_http_version"):
-        pytest.skip("installed e2b SDK predates HTTP version selection")
+    from e2b import connection_config as config
+
     monkeypatch.setenv("E2B_HTTP_VERSION", "1.1")
     assert config.resolve_http_version() == "1.1"
 
@@ -816,6 +824,8 @@ def test_chat_outcome_records_and_clears_context_overflow(monkeypatch, tmp_path)
     assert json.loads(marker.read_text()) == {"reason": "context_budget_exhausted"}
     sidecar_runtime._record_context_outcome("invalid_api_key")
     assert json.loads(marker.read_text()) == {"reason": "context_budget_exhausted"}
+    sidecar_runtime._record_context_outcome("tito_request_not_allowed")
+    assert marker.is_file()
     sidecar_runtime._record_context_outcome(None)
     assert not marker.exists()
 
@@ -843,159 +853,10 @@ def test_launch_spec_preserves_backend_managed_concurrency(
     )
 
 
-@pytest.mark.parametrize(
-    ("stdout", "expected"),
-    [
-        ("context_budget_exhausted", "context_budget_exhausted"),
-        ("", None),
-        ("untrusted", None),
-    ],
-)
-def test_sidecar_failure_disposition_uses_typed_marker_output(stdout, expected) -> None:
-    class Environment:
-        async def exec(self, *, command, cwd=None):
-            assert cwd == "/"
-            assert sidecar_runtime.SIDECAR_CONTEXT_OVERFLOW_PATH in command
-            # The provider return code is intentionally irrelevant; E2B has
-            # exposed inconsistent shell-status reporting for probe commands.
-            return SimpleNamespace(return_code=9, stdout=stdout, stderr="")
-
-    assert (
-        asyncio.run(sidecar_runtime.sidecar_failure_disposition(Environment()))
-        == expected
-    )
-
-
-def test_install_sidecar_uploads_bundle_and_returns_private_endpoint(tmp_path) -> None:
-    calls: list[tuple[str, Any]] = []
-
-    class Environment:
-        async def upload_file(self, source, target):
-            calls.append(("upload_file", (Path(source).read_bytes(), target)))
-
-        async def exec(self, *, command, cwd=None):
-            calls.append(("exec", (command, cwd)))
-            if f"cat {sidecar_runtime.SIDECAR_ENDPOINT_PATH}" in command:
-                return SimpleNamespace(
-                    return_code=0,
-                    stdout=json.dumps(
-                        {
-                            "trajectory_id": "trajectory-1",
-                            "openai_base_url": (
-                                "http://127.0.0.1:4567/trajectories/trajectory-1/v1"
-                            ),
-                            "api_key": "private-key",
-                        }
-                    ),
-                    stderr="",
-                )
-            return SimpleNamespace(return_code=0, stdout="", stderr="")
-
-    bundle_path = tmp_path / "bundle.zip"
-    bundle_path.write_bytes(b"bundle")
-    endpoint = asyncio.run(
-        sidecar_runtime.install_sidecar(
-            Environment(),
-            bundle_path=bundle_path,
-            launch_spec='{"api_key":"inference-key"}',
-        )
-    )
-    assert endpoint["openai_base_url"].startswith("http://127.0.0.1:")
-    assert endpoint["api_key"] == "private-key"
-    assert sum(kind == "upload_file" for kind, _ in calls) == 2
-    assert any(
-        kind == "upload_file" and value[1] == sidecar_runtime.SIDECAR_BUNDLE_ARCHIVE
-        for kind, value in calls
-    )
-    exec_calls = [value for kind, value in calls if kind == "exec"]
-    assert exec_calls
-    assert all(cwd == "/" for _command, cwd in exec_calls)
-    assert all("inference-key" not in command for command, _cwd in exec_calls)
-
-
-def test_terminalize_sidecar_publishes_terminal_json_atomically(tmp_path) -> None:
-    calls: list[tuple[str, Any]] = []
-
-    class Environment:
-        async def upload_file(self, source, target):
-            calls.append(("upload_file", (Path(source).read_text(), target)))
-
-        async def exec(self, *, command, cwd=None):
-            calls.append(("exec", (command, cwd)))
-            return SimpleNamespace(return_code=0, stdout="", stderr="")
-
-    asyncio.run(
-        sidecar_runtime.terminalize_sidecar(
-            Environment(), status="failed", reason="test"
-        )
-    )
-    uploads = [value for kind, value in calls if kind == "upload_file"]
-    assert uploads == [
-        (
-            json.dumps({"reason": "test", "status": "failed"}, sort_keys=True),
-            sidecar_runtime.SIDECAR_TERMINAL_STAGING_PATH,
-        )
-    ]
-    exec_calls = [value for kind, value in calls if kind == "exec"]
-    assert all(cwd == "/" for _command, cwd in exec_calls)
-    commands = [command for command, _cwd in exec_calls]
-    assert sidecar_runtime.SIDECAR_TERMINAL_STAGING_PATH in commands[0]
-    assert f"mv -f {sidecar_runtime.SIDECAR_TERMINAL_STAGING_PATH}" in commands[0]
-    assert sidecar_runtime.SIDECAR_TERMINAL_PATH in commands[0]
-
-
-def test_terminalize_sidecar_fails_immediately_when_atomic_publish_fails() -> None:
-    class Environment:
-        async def upload_file(self, source, target):
-            del source, target
-
-        async def exec(self, *, command, cwd=None):
-            assert cwd == "/"
-            assert sidecar_runtime.SIDECAR_TERMINAL_STAGING_PATH in command
-            return SimpleNamespace(return_code=1, stdout="", stderr="mv failed")
-
-    with pytest.raises(RuntimeError, match="publish.*mv failed"):
-        asyncio.run(
-            sidecar_runtime.terminalize_sidecar(
-                Environment(), status="failed", reason="test"
-            )
-        )
-
-
-def test_cancelled_harness_is_quiesced_before_sidecar_terminalization(
-    monkeypatch,
-) -> None:
-    calls: list[tuple[str, Any]] = []
-
-    class Environment:
-        async def exec(self, *, command, cwd=None):
-            calls.append(("quiesce", (command, cwd)))
-            return SimpleNamespace(return_code=0, stdout="", stderr="")
-
-    async def terminalize(environment, *, status, reason=None):
-        del environment
-        calls.append(("terminalize", (status, reason)))
-
-    monkeypatch.setattr(sidecar_runtime, "terminalize_sidecar", terminalize)
-    asyncio.run(
-        sidecar_runtime.abandon_sidecar_after_harness_cancellation(
-            Environment(),
-            process_pattern="[m]ini-swe-agent --yolo",
-        )
-    )
-
-    assert [kind for kind, _value in calls] == ["quiesce", "terminalize"]
-    command, cwd = calls[0][1]
-    assert cwd == "/"
-    assert "pgrep -f" in command
-    assert "[m]ini-swe-agent --yolo" in command
-    assert calls[1][1] == ("abandoned", "agent_cancelled")
-
-
 def test_quiesce_harness_rejects_multiline_process_signature() -> None:
     with pytest.raises(ValueError, match="single line"):
         asyncio.run(
-            sidecar_runtime.quiesce_harness_process(
+            quiesce_harness_process(
                 object(),
                 process_pattern="mini-swe-agent\nother-process",
             )
@@ -1005,6 +866,7 @@ def test_quiesce_harness_rejects_multiline_process_signature() -> None:
 def test_moe_sampling_only_sidecar_starts_and_closes_on_trajectory_failure(
     monkeypatch, tmp_path
 ) -> None:
+    from training.examples.harbor_rl.tito import _ingress
     from training.renderer import tito as renderer_runtime
 
     bundle_root = tmp_path / "bundle"
@@ -1031,12 +893,14 @@ def test_moe_sampling_only_sidecar_starts_and_closes_on_trajectory_failure(
         def from_deployment_sampler(cls, *_args, **kwargs):
             assert kwargs["on_chat_outcome"] is sidecar_runtime._record_context_outcome
             assert kwargs["prompt_mode"] == "full_history"
+            assert kwargs["bind_address"] == "127.0.0.1"
             sidecar_policies.append(kwargs["default_drift_policy"])
             instance = cls()
             FakeSidecar.instance = instance
             return instance
 
-        async def start(self) -> None:
+        async def start(self, port: int) -> None:
+            assert port == 18790
             self.started = True
 
         async def create_trajectory_async(self, **_kwargs):
@@ -1065,9 +929,10 @@ def test_moe_sampling_only_sidecar_starts_and_closes_on_trajectory_failure(
     monkeypatch.setattr(recipe_common, "DeploymentSampler", FakeSampler)
     monkeypatch.setattr(training_sdk.FireworksClient, "model_is_moe", lambda *_args: True)
     monkeypatch.setattr(sidecar_runtime, "SIDECAR_BUNDLE_ROOT", str(bundle_root))
-    monkeypatch.setattr(sidecar_runtime, "SIDECAR_PID_PATH", str(tmp_path / "pid"))
+    monkeypatch.setenv(sidecar_runtime.SIDECAR_BIND_ADDRESS_ENV, "127.0.0.1")
+    monkeypatch.setenv(sidecar_runtime.SIDECAR_PORT_ENV, "18790")
     monkeypatch.setattr(training_sdk, "DeploymentSampler", FakeSampler)
-    monkeypatch.setattr(training_sdk, "TITOSidecar", FakeSidecar)
+    monkeypatch.setattr(_ingress, "HarborTITOSidecar", FakeSidecar)
     monkeypatch.setattr(renderer_runtime, "load_sidecar_tokenizer", lambda _path, **_kwargs: object())
     monkeypatch.setattr(
         renderer_runtime,
@@ -1089,10 +954,16 @@ def test_moe_sampling_only_sidecar_starts_and_closes_on_trajectory_failure(
         spec = sidecar_runtime.build_launch_spec(
             setup, bundle, _tito(), call_classifier="tools_present", metadata={}
         )
-        spec_path.write_text(sidecar_runtime.launch_spec_json(spec), encoding="utf-8")
+        launch = json.loads(sidecar_runtime.launch_spec_json(spec))
+        launch["trajectory_id"] = "fixture-moe"
+        spec_path.write_text(json.dumps(launch), encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="trajectory setup failed"):
-        asyncio.run(sidecar_runtime.serve(spec_path))
+        asyncio.run(sidecar_runtime.serve(
+            spec_path,
+            endpoint_path=tmp_path / "endpoint.json",
+            terminal_path=tmp_path / "terminal.json",
+        ))
     assert FakeSidecar.instance.started
     assert FakeSidecar.instance.closed
     assert FakeSampler.instance.closed
@@ -1110,8 +981,6 @@ def test_agents_write_only_the_loopback_trajectory_endpoint(tmp_path) -> None:
 
     shared = {
         "logs_dir": tmp_path,
-        "sidecar_bundle_path": str(tmp_path / "bundle"),
-        "sidecar_launch_spec": "{}",
         "context_limit": 4096,
         "output_limit": 1024,
         "tool_timeout_seconds": 600,
@@ -1160,8 +1029,6 @@ def test_opencode_disables_unrelated_remote_bootstrap_requests(tmp_path) -> None
 
     agent = ConfigurableOpenCode(
         logs_dir=tmp_path,
-        sidecar_bundle_path=str(tmp_path / "bundle"),
-        sidecar_launch_spec="{}",
         context_limit=4096,
         output_limit=1024,
         tool_timeout_seconds=600,
@@ -1187,8 +1054,6 @@ def test_pi_preserves_empty_reasoning_on_assistant_replay(tmp_path) -> None:
 
     agent = ConfigurablePi(
         logs_dir=tmp_path,
-        sidecar_bundle_path=str(tmp_path / "bundle"),
-        sidecar_launch_spec="{}",
         context_limit=4096,
         output_limit=1024,
         tool_timeout_seconds=600,
@@ -1204,8 +1069,6 @@ def test_pi_textworld_profile_disables_builtin_tools(tmp_path) -> None:
 
     agent = ConfigurablePi(
         logs_dir=tmp_path,
-        sidecar_bundle_path=str(tmp_path / "bundle"),
-        sidecar_launch_spec="{}",
         context_limit=4096,
         output_limit=1024,
         tool_timeout_seconds=120,
@@ -1228,7 +1091,7 @@ def test_pi_textworld_profile_disables_builtin_tools(tmp_path) -> None:
         ("training.examples.harbor_rl.harnesses.pi.agent", "ConfigurablePi", "0.84.2"),
     ],
 )
-def test_agent_command_promotes_context_marker_to_nonzero_exit(
+def test_agent_command_leaves_context_checks_to_the_runtime(
     monkeypatch,
     tmp_path,
     module_name,
@@ -1240,8 +1103,6 @@ def test_agent_command_promotes_context_marker_to_nonzero_exit(
     agent_type = getattr(module, class_name)
     agent = agent_type(
         logs_dir=tmp_path,
-        sidecar_bundle_path=str(tmp_path / "bundle"),
-        sidecar_launch_spec="{}",
         context_limit=4096,
         output_limit=1024,
         tool_timeout_seconds=600,
@@ -1267,7 +1128,12 @@ def test_agent_command_promotes_context_marker_to_nonzero_exit(
     monkeypatch.setattr(module, "exec_harness", exec_harness)
     monkeypatch.setattr(agent, "_write_config", write_config)
     monkeypatch.setattr(agent, "exec_as_agent", exec_as_agent)
-    monkeypatch.setattr(sidecar_runtime, "terminalize_sidecar", terminalize)
+    async def context_exhausted(_environment):
+        return False
+
+    agent._bind_policy_runtime(SimpleNamespace(
+        context_exhausted=context_exhausted, terminalize=terminalize,
+    ))
 
     asyncio.run(
         agent_type.run.__wrapped__(
@@ -1279,8 +1145,7 @@ def test_agent_command_promotes_context_marker_to_nonzero_exit(
     )
 
     assert len(commands) == 1
-    assert sidecar_runtime.SIDECAR_CONTEXT_OVERFLOW_PATH in commands[0]
-    assert "exit 43" in commands[0]
+    assert sidecar_runtime.SIDECAR_CONTEXT_OVERFLOW_PATH not in commands[0]
     assert terminal_states == ["completed"]
 
 
@@ -1623,89 +1488,46 @@ def _fake_harbor():
     return SimpleNamespace(
         EnvironmentType=_EnvironmentType,
         TrialConfig=_Config,
-        TrialEvent=SimpleNamespace(AGENT_END="agent-end"),
+        TrialEvent=SimpleNamespace(AGENT_END="agent-end", CANCEL="cancel"),
     )
 
 
-@pytest.mark.parametrize("environment", ["e2b", "docker"])
-def test_frozen_e2b_manifest_selects_only_the_builtin_adapter(tmp_path, environment):
-    kwargs = dict(
-        template=None, task_config={"path": "/tasks/example"}, run_id="run",
-        trials_dir=tmp_path, harbor_environment=environment,
-        sidecar_bundle_path=tmp_path / "bundle",
-        sidecar_launch_spec=json.dumps({"inference_base_url": "https://api.fireworks.ai"}),
-        agent_import_path=OPENCODE_HARBOR_IMPORT_PATH, agent_version=DEFAULT_OPENCODE_VERSION,
-        e2b_template_manifest=tmp_path / "pins.json",
-    )
-    if environment == "docker":
-        with pytest.raises(ValueError, match="requires the E2B"):
-            harbor_adapter._build_trial_config(_fake_harbor(), **kwargs)
-    else:
-        config = harbor_adapter._build_trial_config(_fake_harbor(), **kwargs)
-        assert config.environment.type is None
-        assert config.environment.import_path.endswith("sandboxes.e2b.frozen:FrozenE2BEnvironment")
-        assert config.environment.kwargs["frozen_manifest"] == str(tmp_path / "pins.json")
-        assert config.environment.delete is True
-        assert config.environment.force_build is False
-
-
-@pytest.mark.parametrize(
-    ("configured_environment", "environment"),
-    [("docker", "docker"), ("e2b", "e2b"), ("docker", "e2b"), ("docker", "daytona")],
-)
-def test_trial_config_uses_same_sidecar_contract_for_both_backends(
-    tmp_path, configured_environment, environment
-) -> None:
-    sidecar_launch_spec = json.dumps(
-        {
-            "api_key": "secret",
-            "inference_base_url": "https://api.fireworks.ai",
-        }
+@pytest.mark.parametrize("environment", ["docker", "e2b"])
+def test_trial_config_only_exposes_agent_controls(tmp_path, environment) -> None:
+    stage = (
+        {"docker_stage": _docker_stage(tmp_path)}
+        if environment == "docker"
+        else {"e2b_stage": SimpleNamespace(template="pinned", verifier_template=None)}
     )
     config = harbor_adapter._build_trial_config(
         _fake_harbor(),
-        template={"environment": {"type": configured_environment}},
+        template={"environment": {"type": "docker"}},
         task_config={"path": "/tasks/example"},
         run_id="run",
         trials_dir=tmp_path,
         harbor_environment=environment,
-        sidecar_bundle_path=tmp_path / "bundle",
-        sidecar_launch_spec=sidecar_launch_spec,
         context_limit=4096,
         output_limit=1024,
         agent_import_path=OPENCODE_HARBOR_IMPORT_PATH,
         agent_version=DEFAULT_OPENCODE_VERSION,
+        **stage,
     )
-    assert config.environment.type is _EnvironmentType(_harbor(environment=environment).environment)
-    assert config.agent.kwargs["sidecar_bundle_path"] == str(tmp_path / "bundle")
-    assert config.agent.kwargs["sidecar_launch_spec"] == sidecar_launch_spec
-    assert "tool_profile" not in config.agent.kwargs
-    assert config.agent.extra_allowed_hosts == ["api.fireworks.ai"]
-    assert config.environment.extra_allowed_hosts == ["api.fireworks.ai"]
-    assert not getattr(config.environment, "extra_docker_compose", [])
-    assert config.artifacts[-6:] == [
-        {
-            "source": sidecar_runtime.SIDECAR_ARTIFACT_PATH,
-            "destination": "tito/compact/trajectory.tito",
-        },
-        {
-            "source": sidecar_runtime.SIDECAR_ARTIFACT_MANIFEST_PATH,
-            "destination": "tito/compact/trajectory.json",
-        },
-        {
-            "source": sidecar_runtime.SIDECAR_COMPLETE_PATH,
-            "destination": "tito/compact/COMPLETE",
-        },
-        {
-            "source": sidecar_runtime.SIDECAR_STDOUT_PATH,
-            "destination": "tito/logs/sidecar.stdout",
-        },
-        {
-            "source": sidecar_runtime.SIDECAR_STDERR_PATH,
-            "destination": "tito/logs/sidecar.stderr",
-        },
-        {"source": sidecar_runtime.SIDECAR_FAILURE_ROOT, "destination": "tito/failures"},
-    ]
+    assert config.environment.type is None
+    assert f"sandboxes.{environment}.isolated" in config.environment.import_path
+    assert config.environment.delete
+    assert not getattr(config.environment, "extra_allowed_hosts", [])
+    assert not getattr(config.agent, "extra_allowed_hosts", [])
+    assert set(config.agent.kwargs) == {"context_limit", "output_limit", "tool_timeout_seconds", "version"}
+    assert not hasattr(config, "artifacts")
+
+
+def _docker_stage(tmp_path):
+    return SimpleNamespace(
+        environment_import_path="training.examples.harbor_rl.sandboxes.docker.isolated:Fixture",
+        overlay=tmp_path / "compose.json",
+        build_task_image=False,
+        separate_verifier=False,
+    )
 
 
 def _extra_kwargs_trial_config(tmp_path, agent_extra_kwargs):
@@ -1716,10 +1538,7 @@ def _extra_kwargs_trial_config(tmp_path, agent_extra_kwargs):
         run_id="run",
         trials_dir=tmp_path,
         harbor_environment="docker",
-        sidecar_bundle_path=tmp_path / "bundle",
-        sidecar_launch_spec=json.dumps(
-            {"api_key": "secret", "inference_base_url": "https://api.fireworks.ai"}
-        ),
+        docker_stage=_docker_stage(tmp_path),
         context_limit=4096,
         output_limit=1024,
         agent_import_path=OPENCODE_HARBOR_IMPORT_PATH,
@@ -1750,57 +1569,32 @@ def test_reward_only_trial_config_omits_tito_artifact_downloads(tmp_path) -> Non
         run_id="eval",
         trials_dir=tmp_path,
         harbor_environment="e2b",
-        sidecar_bundle_path=tmp_path / "bundle",
-        sidecar_launch_spec=json.dumps(
-            {
-                "api_key": "secret",
-                "inference_base_url": "https://api.fireworks.ai",
-            }
-        ),
+        e2b_stage=SimpleNamespace(template="pinned", verifier_template=None),
         context_limit=4096,
         output_limit=1024,
         agent_import_path=OPENCODE_HARBOR_IMPORT_PATH,
         agent_version=DEFAULT_OPENCODE_VERSION,
-        collect_tito_artifacts=False,
     )
 
     assert config.artifacts == [{"source": "/logs/verifier/reward.txt"}]
 
 
-def test_e2b_rejects_compose_task(tmp_path) -> None:
-    task_path = tmp_path / "task"
-    environment_path = task_path / "environment"
-    environment_path.mkdir(parents=True)
-    (environment_path / "docker-compose.yaml").write_text("services: {}\n")
-    (task_path / "task.toml").write_text(
-        'schema_version = "1.0"\n\n[task]\nname = "test/task"\n'
-    )
-    with pytest.raises(ValueError, match="does not support Docker Compose"):
-        harbor_adapter._build_trial_config(
-            _fake_harbor(),
-            template=None,
-            task_config={"path": str(task_path)},
-            run_id="run",
-            trials_dir=tmp_path / "trials",
-            harbor_environment="e2b",
-            sidecar_bundle_path=tmp_path / "bundle",
-            sidecar_launch_spec="{}",
-            agent_import_path=OPENCODE_HARBOR_IMPORT_PATH,
-            agent_version=DEFAULT_OPENCODE_VERSION,
-        )
-
-
 def _write_collected_artifact(
-    trial_path: Path, artifact: TITOTrajectoryArtifact
+    trial_path: Path, artifact: TITOTrajectoryArtifact, *, target: Path | None = None,
+    launch_spec: str | None = None,
 ) -> None:
-    target = trial_path / "artifacts" / "tito" / "compact"
-    target.mkdir(parents=True)
+    spec = json.loads(launch_spec) if launch_spec else {}
+    if spec:
+        artifact = replace(artifact, trajectory_id=spec["trajectory_id"])
+    target = target or trial_path / "artifacts" / "tito" / "compact"
+    target.mkdir(parents=True, exist_ok=True)
     encoded = artifact.pack()
     (target / "trajectory.tito").write_bytes(encoded)
     (target / "trajectory.json").write_text(
         json.dumps(
             {
                 "schema_version": 1,
+                "bundle_digest": spec.get("bundle_digest"),
                 "trajectory_id": artifact.trajectory_id,
                 "status": artifact.status,
                 "terminal_reason": artifact.terminal_reason,
@@ -1815,7 +1609,7 @@ def _write_collected_artifact(
 def test_collected_artifact_is_checksum_and_schema_validated(tmp_path) -> None:
     artifact = _artifact()
     _write_collected_artifact(tmp_path, artifact)
-    decoded, manifest = harbor_adapter._load_sidecar_artifact(tmp_path)
+    decoded, manifest = harbor_adapter._load_sidecar_artifact(tmp_path / "artifacts/tito/compact")
     assert decoded == artifact
     assert manifest["trajectory_id"] == artifact.trajectory_id
 
@@ -1852,6 +1646,7 @@ def test_parser_failure_evidence_survives_temporary_trial_cleanup(tmp_path, monk
     with pytest.raises(DiscardTrajectoryError) as failure:
         harbor_adapter._finish_harbor_trial(
             replace(_outcome(artifact=artifact), trial_path=trial_path),
+            isolated_artifacts=trial_path / "artifacts/tito/compact",
             raw_rewards={"reward": 1},
             reward_key="reward",
             terminal_failure_reward=None,
@@ -1893,6 +1688,7 @@ def test_detached_failure_trace_survives_missing_compact_artifact(
     with pytest.raises(RecoverableRolloutError) as failure:
         harbor_adapter._finish_harbor_trial(
             replace(_outcome(), trial_path=trial_path),
+            isolated_artifacts=trial_path / "artifacts/tito/compact",
             raw_rewards={"reward": 1}, reward_key="reward",
             terminal_failure_reward=None,
             retry_names=frozenset(), retryable_e2b_timeout=retry_kind == "e2b_timeout",
@@ -1923,73 +1719,15 @@ def test_parser_failure_is_discarded_without_fresh_trajectory_retries() -> None:
 
 def test_missing_or_corrupt_collected_artifact_is_retryable(tmp_path) -> None:
     with pytest.raises(RecoverableRolloutError, match="did not collect"):
-        harbor_adapter._load_sidecar_artifact(tmp_path)
+        harbor_adapter._load_sidecar_artifact(tmp_path / "artifacts/tito/compact")
     _write_collected_artifact(tmp_path, _artifact())
     artifact_path = tmp_path / "artifacts" / "tito" / "compact" / "trajectory.tito"
     artifact_path.write_bytes(artifact_path.read_bytes() + b"corrupt")
     with pytest.raises(RecoverableRolloutError, match="byte count"):
-        harbor_adapter._load_sidecar_artifact(tmp_path)
+        harbor_adapter._load_sidecar_artifact(tmp_path / "artifacts/tito/compact")
 
 
-def test_e2b_stream_open_timeout_retries_even_with_valid_prefix_artifact(
-    monkeypatch, tmp_path
-) -> None:
-    artifact = _terminal_artifact(status="failed", reason="provider_timeout")
-
-    class Trial:
-        def __init__(self, config):
-            self.config = config
-            self._agent_timeout_sec = 7200
-
-        @classmethod
-        async def create(cls, config):
-            return cls(config)
-
-        async def run(self):
-            trial_path = Path(self.config.trials_dir) / self.config.trial_name
-            _write_collected_artifact(trial_path, artifact)
-            return SimpleNamespace(
-                task_name="example",
-                trial_name=self.config.trial_name,
-                verifier_result=None,
-                exception_info=SimpleNamespace(
-                    exception_type="TimeoutException",
-                    exception_message="provider request timeout",
-                    exception_traceback=(
-                        'File "/site-packages/harbor/environments/e2b.py"\n'
-                        'File "/site-packages/e2b/envd/client_async.py"\n'
-                        "e2b.exceptions.TimeoutException: Request timed out: the "
-                        "stream didn't open within 'request_timeout' (60.0 seconds)."
-                    ),
-                ),
-            )
-
-    harbor = _fake_harbor()
-    harbor.Trial = Trial
-    monkeypatch.setattr(harbor_adapter, "_require_harbor", lambda: harbor)
-    with pytest.raises(RecoverableRolloutError, match="command stream did not open"):
-        asyncio.run(
-            harbor_adapter.run_harbor_trial(
-                task_config={},
-                inference_key="inference-key",
-                run_id="e2b-timeout-test",
-                harbor_environment="e2b",
-                sidecar_bundle_path=tmp_path / "bundle.zip",
-                sidecar_launch_spec=json.dumps(
-                    {
-                        "debug_enabled": False,
-                        "inference_base_url": "https://api.fireworks.ai",
-                    }
-                ),
-                trials_dir=tmp_path / "trials",
-                agent_import_path=OPENCODE_HARBOR_IMPORT_PATH,
-                agent_version=DEFAULT_OPENCODE_VERSION,
-            )
-        )
-
-
-@pytest.mark.parametrize("frozen", [False, True])
-def test_harbor_trial_selects_configured_numeric_reward(monkeypatch, tmp_path, frozen) -> None:
+def test_harbor_trial_selects_configured_numeric_reward(monkeypatch, tmp_path) -> None:
     artifact = _artifact("partial-reward")
 
     class Trial:
@@ -2003,7 +1741,8 @@ def test_harbor_trial_selects_configured_numeric_reward(monkeypatch, tmp_path, f
 
         async def run(self):
             trial_path = Path(self.config.trials_dir) / self.config.trial_name
-            _write_collected_artifact(trial_path, artifact)
+            trial_path.mkdir(parents=True, exist_ok=True)
+            _write_collected_artifact(trial_path, artifact, target=self.stage.artifacts, launch_spec=self.stage._launch_spec)
             return SimpleNamespace(
                 task_name="example",
                 trial_name=self.config.trial_name,
@@ -2015,17 +1754,17 @@ def test_harbor_trial_selects_configured_numeric_reward(monkeypatch, tmp_path, f
 
     harbor = _fake_harbor()
     harbor.Trial = Trial
-    monkeypatch.setattr(harbor_adapter, "_require_harbor", lambda: harbor)
+    _mock_isolated_trial(monkeypatch, harbor)
     async def run_trial() -> harbor_adapter.HarborTrialOutcome:
         return await harbor_adapter.run_harbor_trial(
-            task_config={},
+            task_config=_resolved_single_step_task(tmp_path),
             inference_key="inference-key",
             run_id="partial-reward-test",
-            harbor_environment="e2b",
+            harbor_environment="docker",
             sidecar_bundle_path=tmp_path / "bundle.zip",
             sidecar_launch_spec=json.dumps(
                 {
-                    "debug_enabled": False,
+                    "bundle_digest": "fixture",
                     "inference_base_url": "https://api.fireworks.ai",
                 }
             ),
@@ -2033,17 +1772,17 @@ def test_harbor_trial_selects_configured_numeric_reward(monkeypatch, tmp_path, f
             agent_import_path=OPENCODE_HARBOR_IMPORT_PATH,
             agent_version=DEFAULT_OPENCODE_VERSION,
             reward_key="partial",
-            e2b_template_manifest=tmp_path / "pins.json" if frozen else None,
         )
 
     outcome = asyncio.run(run_trial())
     repeated = asyncio.run(run_trial())
     assert outcome.trial_path != repeated.trial_path
     assert outcome.trial_path.is_dir()
+    assert (outcome.trial_path / "artifacts/tito/compact/COMPLETE").is_file()
     assert repeated.trial_path.is_dir()
     assert outcome.reward_source == repeated.reward_source == "verifier"
     assert outcome.reward == 0.75
-    assert outcome.environment_type == "e2b"
+    assert outcome.environment_type == "docker"
     assert outcome.rewards == {"reward": 0.0, "partial": 0.75}
 
 
@@ -2073,12 +1812,14 @@ def test_harbor_retry_allowlist_is_typed_and_fails_unknown_names() -> None:
     class AgentTimeoutError(Exception):
         pass
 
-    with pytest.raises(RuntimeError, match="non-retryable error"):
+    with pytest.raises(RuntimeError, match="non-retryable error") as failure:
         harbor_adapter._raise_trial_execution_failure(
             "during agent execution",
-            AgentTimeoutError("deadline"),
+            AgentTimeoutError("provider-private-detail"),
             names,
         )
+    assert "provider-private-detail" not in str(failure.value)
+    assert failure.value.__suppress_context__
 
 
 def test_e2b_stream_open_timeout_requires_exact_provider_traceback() -> None:
@@ -2117,14 +1858,15 @@ def test_e2b_timeout_classifier_is_pinned_to_harbor_environment_module() -> None
     assert module_path.endswith("/harbor/environments/e2b.py")
 
 
-def test_e2b_sidecar_cleanup_stream_timeout_is_retryable() -> None:
+def test_e2b_isolated_compose_stream_timeout_is_retryable() -> None:
     marker = "Request timed out: the stream didn't open within 'request_timeout'"
     exception = SimpleNamespace(
         exception_type="NonZeroAgentExitCodeError",
         exception_message="agent exited",
         exception_traceback=(
-            "agent traceback\n"
-            f"TITO sidecar failure cleanup failed: {marker} (60.0 seconds)."
+            'File "/bundle/training/examples/harbor_rl/sandboxes/e2b/compose.py"\n'
+            'File "/site-packages/e2b/envd/client_async.py"\n'
+            f"e2b.exceptions.TimeoutException: {marker} (60.0 seconds)."
         ),
     )
     assert e2b_failures._is_retryable_e2b_stream_open_timeout(
@@ -2138,7 +1880,7 @@ def test_e2b_sidecar_readiness_timeout_requires_exact_wrapped_traceback() -> Non
         exception_type="RuntimeError",
         exception_message=f"Agent install failed: {marker}",
         exception_traceback=(
-            'File "/bundle/training/examples/harbor_rl/tito/sidecar.py"\n'
+            'File "/bundle/training/examples/harbor_rl/sandboxes/e2b/tito.py"\n'
             f"TimeoutError: {marker}\n"
             "wrapper\n"
             f"RuntimeError: Agent install failed: {marker}"
@@ -2163,7 +1905,7 @@ def test_e2b_sidecar_readiness_timeout_requires_exact_wrapped_traceback() -> Non
         exception_type="RuntimeError",
         exception_message="Agent install failed",
         exception_traceback=(
-            'File "/bundle/training/examples/harbor_rl/tito/sidecar.py"\n'
+            'File "/bundle/training/examples/harbor_rl/sandboxes/e2b/tito.py"\n'
             f"TimeoutError: {marker}"
         ),
     )
@@ -2173,28 +1915,45 @@ def test_e2b_sidecar_readiness_timeout_requires_exact_wrapped_traceback() -> Non
     )
 
 
-def test_launch_spec_and_inference_key_are_redacted(tmp_path) -> None:
-    result_path = tmp_path / "result.json"
-    result_path.write_text(
-        json.dumps(
-            {
-                "config": {
-                    "agent": {
-                        "kwargs": {
-                            "sidecar_launch_spec": '{"api_key":"secret"}',
-                            "other": "kept",
-                        }
-                    }
-                }
-            }
-        )
-    )
-    harbor_adapter._redact_sidecar_spec(result_path)
-    kwargs = json.loads(result_path.read_text())["config"]["agent"]["kwargs"]
-    assert kwargs == {"sidecar_launch_spec": "<redacted>", "other": "kept"}
+@pytest.mark.asyncio
+@pytest.mark.parametrize("debug_enabled", [True, False])
+async def test_e2b_retains_enabled_tito_debug_artifacts(tmp_path, debug_enabled) -> None:
+    # lazy: the E2B stage is only needed for this transport test.
+    from training.examples.harbor_rl.sandboxes.e2b.tito import E2BTitoStage
 
+    fetched = []
+
+    async def list_artifacts(*args):
+        assert ("debug" in args) == debug_enabled
+        return "debug\n" if debug_enabled else ""
+
+    async def fetch_directory(source, destination, *, max_bytes):
+        fetched.append((source, destination, max_bytes))
+
+    stage = SimpleNamespace(
+        _launched=True,
+        _debug_enabled=debug_enabled,
+        _host=list_artifacts,
+        artifacts=tmp_path,
+        ops=SimpleNamespace(_fetch_dir_from_host=fetch_directory),
+    )
+    await E2BTitoStage.retain_diagnostics(stage)
+    if not debug_enabled:
+        assert not fetched
+        return
+    assert len(fetched) == 1
+    source, destination, max_bytes = fetched[0]
+    assert source.endswith("/artifacts/debug")
+    assert destination == tmp_path / "debug"
+    assert max_bytes == 64 * 1024**2
+
+
+def test_exposed_inference_key_is_redacted(tmp_path) -> None:
     (tmp_path / "trial.log").write_text("request used secret\n")
+    existing_scratch = tmp_path / ".trial.log.redacting"
+    existing_scratch.write_text("unrelated trial evidence")
     harbor_adapter._redact_trial_artifacts(tmp_path, "secret")
+    assert existing_scratch.read_text() == "unrelated trial evidence"
     assert all(
         b"secret" not in path.read_bytes()
         for path in tmp_path.rglob("*")
@@ -2280,7 +2039,7 @@ def test_pi_overflow_retry_marks_only_the_discarded_length_turn() -> None:
                 destination,
             ),
             "# Added by fireworks TITO harbor.mini_swe.prepare_tasks",
-            "transformers==5.10.4",
+            "mini-swe-agent==2.4.6",
         ),
         (
             lambda source, destination: prepare_mimoagent_tasks.prepare(
@@ -2315,9 +2074,7 @@ def test_prepared_harness_image_is_pinned_and_preserves_final_user(
         line.strip() for line in dockerfile.splitlines()
     }
     assert expected_package in dockerfile
-    assert "jinja2==3.1.6" in dockerfile
-    assert "numpy==2.4.6" in dockerfile
-    assert "import aiohttp, httpx, jinja2," in dockerfile
+    assert "/opt/fireworks-tito" not in dockerfile
     assert "zstandard" not in dockerfile
     assert dockerfile.rstrip().endswith("USER task-user")
     assert not (prepared[0] / "solution" / "solve.sh").stat().st_mode & stat.S_IROTH
@@ -2342,69 +2099,6 @@ def test_prepare_pi_tasks_selects_requested_tasks_in_order(tmp_path) -> None:
     assert [path.name for path in prepared] == ["task-b", "task-a"]
 
 
-def test_e2b_template_prebuild_builds_missing_alias_once(monkeypatch, tmp_path) -> None:
-    environments = []
-
-    class Environment:
-        def __init__(self, name):
-            self._template_name = f"template-{name}"
-            self.exists = name == "existing"
-            self.builds = 0
-
-        async def _does_template_exist(self):
-            return self.exists
-
-        async def _create_template(self):
-            self.builds += 1
-            self.exists = True
-
-    class Trial:
-        @classmethod
-        async def create(cls, config):
-            environment = Environment(config["name"])
-            environments.append(environment)
-            return SimpleNamespace(agent_environment=environment)
-
-    monkeypatch.setattr(
-        e2b_templates,
-        "_require_harbor",
-        lambda: SimpleNamespace(Trial=Trial),
-    )
-    monkeypatch.setattr(
-        e2b_templates,
-        "task_name_from_row",
-        lambda row: row["task_name"],
-    )
-    monkeypatch.setattr(
-        e2b_templates,
-        "task_config_from_row",
-        lambda row: row,
-    )
-    monkeypatch.setattr(
-        e2b_templates,
-        "_build_trial_config",
-        lambda _harbor, *, task_config, **_kwargs: {"name": task_config["task_name"]},
-    )
-
-    records = asyncio.run(
-        e2b_templates.prebuild_e2b_templates(
-            [{"task_name": "existing"}, {"task_name": "new"}],
-            trials_dir=tmp_path,
-            agent_import_path="agent:Class",
-            agent_version="1",
-            agent_provider="provider",
-            context_limit=4096,
-            output_limit=1024,
-        )
-    )
-
-    assert [(record.task_name, record.existed) for record in records] == [
-        ("existing", True),
-        ("new", False),
-    ]
-    assert [environment.builds for environment in environments] == [0, 1]
-
-
 @pytest.mark.parametrize("base_image", ["mutable:latest", "image@sha256:bad"])
 def test_prepared_task_rejects_mutable_base_image(tmp_path, base_image) -> None:
     source = tmp_path / "source" / "task"
@@ -2418,6 +2112,26 @@ def test_prepared_task_rejects_mutable_base_image(tmp_path, base_image) -> None:
             tmp_path / "prepared",
             base_image=base_image,
         )
+
+
+def _mock_isolated_trial(monkeypatch, harbor):
+    create = harbor.Trial.create
+
+    async def create_trial(config):
+        trial = await create(config)
+
+        def bind(stage):
+            trial.stage = stage
+
+        trial.agent = SimpleNamespace(_bind_policy_runtime=bind)
+        trial.agent_environment = SimpleNamespace(bind_stage=lambda *_args, **_kwargs: None)
+        add_hook = getattr(trial, "add_hook", None)
+        trial.add_hook = lambda event, hook: add_hook(event, hook) if add_hook and event == "agent-end" else None
+        return trial
+
+    monkeypatch.setattr(harbor.Trial, "create", create_trial)
+    monkeypatch.setattr(harbor_adapter, "_require_harbor", lambda: harbor)
+    monkeypatch.setattr(harbor_adapter, "prepare_docker_tito_image", lambda: "sha256:fixture")
 
 
 def _bound_probe_trial(run):
@@ -2440,18 +2154,118 @@ def _bound_probe_trial(run):
 
 def _bound_probe_kwargs(tmp_path):
     return dict(
-        task_config={},
+        task_config=_resolved_single_step_task(tmp_path),
         inference_key="inference-key",
         run_id="bound-test",
-        harbor_environment="e2b",
+        harbor_environment="docker",
         sidecar_bundle_path=tmp_path / "bundle.zip",
         sidecar_launch_spec=json.dumps(
-            {"debug_enabled": False, "inference_base_url": "https://api.fireworks.ai"}
+            {"bundle_digest": "fixture", "inference_base_url": "https://api.fireworks.ai"}
         ),
         trials_dir=tmp_path / "trials",
         agent_import_path=OPENCODE_HARBOR_IMPORT_PATH,
         agent_version=DEFAULT_OPENCODE_VERSION,
     )
+
+
+@pytest.mark.parametrize(
+    ("setup_started", "agent_started", "pool_exhausted", "expected_reason"),
+    [
+        (True, False, True, "harbor_docker_network_pool_exhausted"),
+        (True, True, True, "harbor_artifact_unavailable"),
+        (False, False, True, "harbor_artifact_unavailable"),
+        (True, False, False, "harbor_artifact_unavailable"),
+    ],
+)
+def test_docker_network_pool_error_only_during_environment_startup(
+    monkeypatch, tmp_path, setup_started, agent_started, pool_exhausted, expected_reason
+) -> None:
+    private_detail = "fixture-sensitive-detail"
+    failure = (
+        "all predefined address pools have been fully subnetted"
+        if pool_exhausted
+        else "unknown failure"
+    )
+
+    async def run(trial):
+        return SimpleNamespace(
+            task_name="example",
+            trial_name=trial.config.trial_name,
+            verifier_result=None,
+            exception_info=SimpleNamespace(
+                exception_type="RuntimeError", exception_message=f"{failure}: {private_detail}"
+            ),
+            environment_setup=SimpleNamespace(started_at=1 if setup_started else None),
+            agent_execution=SimpleNamespace(started_at=1 if agent_started else None),
+        )
+
+    def materialize(_outcome):
+        pytest.fail("A failed startup cannot yield a training sample")
+
+    harbor = _fake_harbor()
+    harbor.Trial = _bound_probe_trial(run)
+    _mock_isolated_trial(monkeypatch, harbor)
+    kwargs = _bound_probe_kwargs(tmp_path)
+    with pytest.raises(DiscardTrajectoryError) as error:
+        asyncio.run(harbor_adapter.run_harbor_trial(**kwargs, materializer=materialize))
+    assert error.value.code == expected_reason
+    assert private_detail not in str(error.value)
+    assert private_detail not in repr(error.value.diagnostics)
+
+
+@pytest.mark.parametrize(
+    ("environment", "message"),
+    [("daytona", "supports Docker and E2B"), ("e2b", "requires a prepared isolated template")],
+)
+def test_trial_rejects_unisolated_provider_before_creating_resources(
+    tmp_path, monkeypatch, environment, message
+) -> None:
+    from training.utils.errors import UserConfigError
+
+    def cannot_create():
+        pytest.fail("Harbor loaded before isolation validation")
+
+    monkeypatch.setattr(harbor_adapter, "_require_harbor", cannot_create)
+    kwargs = _bound_probe_kwargs(tmp_path) | {"harbor_environment": environment}
+    with pytest.raises(UserConfigError, match=message):
+        asyncio.run(harbor_adapter.run_harbor_trial(**kwargs))
+
+
+@pytest.mark.parametrize("failure_in_result", [True, False])
+def test_e2b_vm_exit_retries_without_materializing(
+    monkeypatch, tmp_path, failure_in_result
+) -> None:
+    e2b_exceptions = pytest.importorskip("e2b.exceptions")
+
+    async def stopped(trial):
+        if not failure_in_result:
+            raise e2b_exceptions.SandboxNotRunningException("owned E2B sandbox stopped")
+        return SimpleNamespace(
+            task_name="fixture",
+            trial_name=trial.config.trial_name,
+            verifier_result=None,
+            exception_info=SimpleNamespace(
+                exception_type="SandboxNotRunningException",
+                exception_message="owned E2B sandbox stopped",
+            ),
+        )
+
+    harbor = _fake_harbor()
+    harbor.Trial = _bound_probe_trial(stopped)
+    _mock_isolated_trial(monkeypatch, harbor)
+    kwargs = _bound_probe_kwargs(tmp_path) | {
+        "harbor_environment": "e2b",
+        "_e2b_template": SimpleNamespace(template_name="fixture", verifier_template=None, images={}),
+        "materializer": lambda _outcome: pytest.fail("lost sandbox reached trainer"),
+    }
+    with pytest.raises(RecoverableRolloutError) as error:
+        asyncio.run(harbor_adapter.run_harbor_trial(**kwargs))
+    if failure_in_result:
+        assert error.value.reason == "SandboxNotRunningException"
+    else:
+        assert "SandboxNotRunningException" in str(error.value)
+        assert "owned E2B sandbox stopped" not in str(error.value)
+        assert error.value.__suppress_context__
 
 
 def test_whole_trial_bound_fires_and_is_counted(monkeypatch, tmp_path) -> None:
@@ -2462,7 +2276,7 @@ def test_whole_trial_bound_fires_and_is_counted(monkeypatch, tmp_path) -> None:
 
     harbor = _fake_harbor()
     harbor.Trial = _bound_probe_trial(hang)
-    monkeypatch.setattr(harbor_adapter, "_require_harbor", lambda: harbor)
+    _mock_isolated_trial(monkeypatch, harbor)
     monkeypatch.setattr(harbor_adapter, "_trial_run_timeout_seconds", lambda _c: 0.2)
     trial_events.reset()
     with pytest.raises(RecoverableRolloutError, match="whole-trial bound") as raised:
@@ -2487,7 +2301,7 @@ def test_foreign_timeout_is_not_reported_as_the_trial_bound(
 
     harbor = _fake_harbor()
     harbor.Trial = _bound_probe_trial(raise_timeout)
-    monkeypatch.setattr(harbor_adapter, "_require_harbor", lambda: harbor)
+    _mock_isolated_trial(monkeypatch, harbor)
     trial_events.reset()
     with pytest.raises(RuntimeError, match="non-retryable error: TimeoutError") as err:
         asyncio.run(harbor_adapter.run_harbor_trial(**_bound_probe_kwargs(tmp_path)))
@@ -2530,9 +2344,8 @@ def test_trial_bound_never_undercuts_the_agent_budget() -> None:
     )
 
 
-@pytest.mark.parametrize("environment", ["e2b", "docker", "daytona"])
 def test_unbounded_agent_budget_leaves_the_trial_unbounded(
-    monkeypatch, tmp_path, environment
+    monkeypatch, tmp_path
 ) -> None:
     """No declared agent budget means no derived bound, not an invented one."""
     artifact = _artifact("unbounded-agent")
@@ -2549,7 +2362,8 @@ def test_unbounded_agent_budget_leaves_the_trial_unbounded(
 
         async def run(self):
             trial_path = Path(self.config.trials_dir) / self.config.trial_name
-            _write_collected_artifact(trial_path, artifact)
+            trial_path.mkdir(parents=True, exist_ok=True)
+            _write_collected_artifact(trial_path, artifact, target=self.stage.artifacts, launch_spec=self.stage._launch_spec)
             return SimpleNamespace(
                 task_name="example",
                 trial_name=self.config.trial_name,
@@ -2561,13 +2375,8 @@ def test_unbounded_agent_budget_leaves_the_trial_unbounded(
 
     harbor = _fake_harbor()
     harbor.Trial = Trial
-    monkeypatch.setattr(harbor_adapter, "_require_harbor", lambda: harbor)
-    # The fake trial provides only its final collected artifact.
-    kwargs = _bound_probe_kwargs(tmp_path) | {"harbor_environment": environment}
-    if environment == "e2b":
-        # Older E2B SDKs use Harbor collection even for resolved tasks.
-        monkeypatch.setattr(sandbox_artifacts, "e2b_supports_artifact_streaming", lambda: False)
-        kwargs["task_config"] = _resolved_single_step_task(tmp_path)
+    _mock_isolated_trial(monkeypatch, harbor)
+    kwargs = _bound_probe_kwargs(tmp_path)
     outcome = asyncio.run(harbor_adapter.run_harbor_trial(**kwargs))
     assert outcome.reward == 1.0
     # No bound was derived, so no bound utilization is reported for it.
@@ -2576,12 +2385,13 @@ def test_unbounded_agent_budget_leaves_the_trial_unbounded(
 
 def _resolved_single_step_task(tmp_path: Path) -> dict[str, str]:
     task = tmp_path / "task"
-    task.mkdir()
-    (task / "task.toml").write_text("")
+    task.mkdir(exist_ok=True)
+    (task / "task.toml").write_text('[environment]\ndocker_image = "test:prepared"\n')
     return {"path": str(task)}
 
 
 def test_temporary_receipt_failure_does_not_override_a_harbor_timeout(monkeypatch, tmp_path):
+    pytest.importorskip("e2b")
     from tempfile import TemporaryDirectory
 
     class Trial:
@@ -2615,11 +2425,11 @@ def test_temporary_receipt_failure_does_not_override_a_harbor_timeout(monkeypatc
 
     harbor = _fake_harbor()
     harbor.Trial = Trial
-    monkeypatch.setattr(harbor_adapter, "_require_harbor", lambda: harbor)
+    _mock_isolated_trial(monkeypatch, harbor)
     monkeypatch.setattr(harbor_adapter.tempfile, "TemporaryDirectory", temporary_directory)
     kwargs = _bound_probe_kwargs(tmp_path) | {
-        "harbor_environment": "docker",
-        "task_config": _resolved_single_step_task(tmp_path),
+        "harbor_environment": "e2b",
+        "_e2b_template": SimpleNamespace(template_name="fixture", verifier_template=None, images={}),
         "sidecar_launch_spec": json.dumps(
             {"bundle_digest": "abc", "inference_base_url": "https://api.fireworks.ai"}
         ),
@@ -2630,10 +2440,10 @@ def test_temporary_receipt_failure_does_not_override_a_harbor_timeout(monkeypatc
     assert error.value.__cause__.reason == "artifact_transfer"
 
 
-@pytest.mark.parametrize("environment", ["docker", "e2b"])
 def test_transfer_admission_releases_before_slow_verification(
-    monkeypatch, tmp_path, environment
+    monkeypatch, tmp_path
 ):
+    pytest.importorskip("e2b")
     async def run():
         count = 8
         active = peak = verifying = 0
@@ -2684,13 +2494,12 @@ def test_transfer_admission_releases_before_slow_verification(
 
         harbor = _fake_harbor()
         harbor.Trial = Trial
-        monkeypatch.setattr(harbor_adapter, "_require_harbor", lambda: harbor)
-        monkeypatch.setattr(sandbox_artifacts, "e2b_supports_artifact_streaming", lambda: True)
+        _mock_isolated_trial(monkeypatch, harbor)
         monkeypatch.setattr(harbor_adapter, "collect_trajectory", collect)
         monkeypatch.setattr(harbor_adapter, "_finish_harbor_trial", finish)
         kwargs = _bound_probe_kwargs(tmp_path) | {
-            "harbor_environment": environment,
-            "task_config": _resolved_single_step_task(tmp_path),
+            "harbor_environment": "e2b",
+            "_e2b_template": SimpleNamespace(template_name="fixture", verifier_template=None, images={}),
             "sidecar_launch_spec": json.dumps(
                 {"bundle_digest": "abc", "inference_base_url": "https://api.fireworks.ai"}
             ),
@@ -2728,6 +2537,7 @@ def test_infrastructure_failure_preempts_numeric_verifier_reward(
     with pytest.raises(RecoverableRolloutError) as error:
         harbor_adapter._finish_harbor_trial(
             outcome,
+            isolated_artifacts=tmp_path / "artifacts/tito/compact",
             raw_rewards={"reward": 0.0},
             reward_key="reward",
             terminal_failure_reward=0.0,
@@ -2756,6 +2566,7 @@ def test_harbor_distinguishes_verifier_and_configured_limit_rewards(
     _write_collected_artifact(tmp_path, artifact)
     finished = harbor_adapter._finish_harbor_trial(
         outcome,
+        isolated_artifacts=tmp_path / "artifacts/tito/compact",
         raw_rewards=raw_rewards,
         reward_key="reward",
         terminal_failure_reward=0.0,
@@ -2775,6 +2586,7 @@ def test_terminal_fallback_does_not_hide_a_missing_verifier_key(tmp_path, raw_re
     with pytest.raises(RecoverableRolloutError) as failure:
         harbor_adapter._finish_harbor_trial(
             outcome,
+            isolated_artifacts=tmp_path / "artifacts/tito/compact",
             raw_rewards=raw_rewards,
             reward_key="reward",
             terminal_failure_reward=0.0,
@@ -2801,6 +2613,7 @@ def test_generic_agent_failure_without_verdict_preserves_diagnostics(tmp_path, m
     with pytest.raises(DiscardTrajectoryError) as error:
         harbor_adapter._finish_harbor_trial(
             outcome,
+            isolated_artifacts=trial_path / "artifacts/tito/compact",
             raw_rewards=None,
             reward_key="reward",
             terminal_failure_reward=0.0,
@@ -2821,7 +2634,7 @@ def test_malformed_sidecar_byte_count_is_retryable(tmp_path) -> None:
     manifest["bytes"] = {"invalid": True}
     manifest_path.write_text(json.dumps(manifest))
     with pytest.raises(RecoverableRolloutError, match="byte count"):
-        harbor_adapter._load_sidecar_artifact(tmp_path)
+        harbor_adapter._load_sidecar_artifact(tmp_path / "artifacts/tito/compact")
 
 
 def test_verifier_failure_hidden_by_agent_timeout_retries(monkeypatch, tmp_path) -> None:
@@ -2829,7 +2642,7 @@ def test_verifier_failure_hidden_by_agent_timeout_retries(monkeypatch, tmp_path)
 
     async def run(trial):
         path = Path(trial.config.trials_dir) / trial.config.trial_name
-        _write_collected_artifact(path, _artifact())
+        _write_collected_artifact(path, _artifact(), target=trial.stage.artifacts, launch_spec=trial.stage._launch_spec)
         stamp = datetime.now(timezone.utc)
         return SimpleNamespace(
             task_name="example",
@@ -2843,7 +2656,7 @@ def test_verifier_failure_hidden_by_agent_timeout_retries(monkeypatch, tmp_path)
 
     harbor = _fake_harbor()
     harbor.Trial = _bound_probe_trial(run)
-    monkeypatch.setattr(harbor_adapter, "_require_harbor", lambda: harbor)
+    _mock_isolated_trial(monkeypatch, harbor)
     with pytest.raises(RecoverableRolloutError) as failure:
         asyncio.run(
             harbor_adapter.run_harbor_trial(
@@ -2852,3 +2665,30 @@ def test_verifier_failure_hidden_by_agent_timeout_retries(monkeypatch, tmp_path)
         )
     assert failure.value.reason == "harbor_verifier_missing_result"
     assert failure.value.diagnostics["final_error_kind"] == "AgentTimeoutError"
+
+
+@pytest.mark.parametrize(
+    ("address", "port", "expected"),
+    [
+        (None, None, None),
+        ("192.0.2.2", "18790", ("192.0.2.2", 18790)),
+        ("192.0.2.2", None, None),
+        ("0.0.0.0", "18790", None),
+        ("192.0.2.2", "65536", None),
+    ],
+)
+def test_isolated_sidecar_listener_settings(monkeypatch, address, port, expected):
+    for name, value in (
+        (sidecar_runtime.SIDECAR_BIND_ADDRESS_ENV, address),
+        (sidecar_runtime.SIDECAR_PORT_ENV, port),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    if expected is None:
+        with pytest.raises(ValueError, match="sidecar listener requires"):
+            sidecar_runtime._sidecar_listener()
+    else:
+        assert sidecar_runtime._sidecar_listener() == expected
+    assert not Path(sidecar_runtime.SIDECAR_CONTEXT_OVERFLOW_PATH).is_relative_to(sidecar_runtime.SIDECAR_ROOT)

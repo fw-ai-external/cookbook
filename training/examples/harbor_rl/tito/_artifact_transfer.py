@@ -351,6 +351,8 @@ async def collect_trajectory(
                     )
                     raise
                 measurements["artifact_retries"] += 1
+    except RecoverableRolloutError:
+        raise
     except Exception as exc:
         raise RecoverableRolloutError(
             f"TITO artifact collection failed ({type(exc).__name__}): {reason}",

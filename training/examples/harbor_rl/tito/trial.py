@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import hashlib
 import importlib
 import json
 import logging
@@ -20,16 +19,22 @@ from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import yaml
 
 from training.examples.harbor_rl.sandboxes._files import CHUNK_BYTES
-from training.examples.harbor_rl.sandboxes.artifacts import artifact_reader_factory
-from training.examples.harbor_rl.sandboxes.e2b.config import configure_environment as configure_e2b_environment
+from training.examples.harbor_rl.tito._cleanup import finish_before_teardown
+from training.examples.harbor_rl.sandboxes.docker.tito import (
+    DockerTitoStage,
+    prepare_docker_tito_image,
+    stage_docker_tito,
+    validate_docker_tito_task,
+)
+from training.examples.harbor_rl.sandboxes.e2b.config import ENVIRONMENT_IMPORT_PATH
 from training.examples.harbor_rl.sandboxes.e2b.failures import (
     E2B_RETRY_EXCEPTION_MODULES,
+    E2B_SANDBOX_LOSS_ERRORS,
     _is_retryable_e2b_sidecar_readiness_timeout,
     _is_retryable_e2b_stream_open_timeout,
 )
@@ -49,24 +54,26 @@ from training.examples.harbor_rl.tito._artifact_transfer import (
 from training.examples.harbor_rl.tito.sidecar import (
     SIDECAR_ARTIFACT_MANIFEST_PATH,
     SIDECAR_ARTIFACT_PATH,
-    SIDECAR_COMPLETE_PATH,
-    SIDECAR_DEBUG_ROOT,
-    SIDECAR_FAILURE_ROOT,
     SIDECAR_STDERR_PATH,
     SIDECAR_STDOUT_PATH,
 )
+from training.utils.errors import UserConfigError
 from training.utils.rl import trial_events
 from training.utils.rl.async_rl.errors import (
     DiscardTrajectoryError,
     RecoverableRolloutError,
     trajectory_discard_error,
 )
+from training.utils.termination import run_in_thread
 
 if TYPE_CHECKING:
     from fireworks.training.sdk import TITOTrajectoryArtifact
+    from training.examples.harbor_rl.sandboxes.e2b.templates import E2BTemplateRecord
+    from training.examples.harbor_rl.sandboxes.e2b.tito import E2BTitoStage
     from training.utils.rl.rollout import RolloutRun
 
 HARBOR_TASK_CONFIG_KEY = "harbor_task_config"
+_E2B_FINALIZATION_SLACK_SECONDS = 180
 DEFAULT_HARNESS_TOOL_TIMEOUT_SECONDS = 900
 DEFAULT_HARBOR_RETRYABLE_EXCEPTIONS = frozenset(
     {
@@ -86,8 +93,6 @@ DEFAULT_HARBOR_RETRYABLE_EXCEPTIONS = frozenset(
 )
 
 logger = logging.getLogger(__name__)
-_COMPACT_ARTIFACT_DESTINATION = Path("tito/compact")
-_DEBUG_ARTIFACT_DESTINATION = Path("tito/debug")
 _LOG_ARTIFACT_DESTINATION = Path("tito/logs")
 
 
@@ -135,43 +140,35 @@ def _raise_trial_execution_failure(
     error: BaseException,
     retry_include_exceptions: frozenset[str],
 ) -> None:
-    detail = f"{type(error).__name__}: {error}"
+    detail = type(error).__name__
     if type(error).__name__ in retry_include_exceptions:
         raise RecoverableRolloutError(
             f"Harbor failed {stage} with a retryable error: {detail}"
-        ) from error
+        ) from None
     raise RuntimeError(
         f"Harbor failed {stage} with a non-retryable error: {detail}"
-    ) from error
+    ) from None
 
 
-def _redact_sidecar_spec(result_path: Path) -> None:
-    """Remove the inference credential-bearing launch spec from the result."""
-    if not result_path.is_file():
-        return
-    document = json.loads(result_path.read_text(encoding="utf-8"))
-    kwargs = document.get("config", {}).get("agent", {}).get("kwargs", {})
-    if "sidecar_launch_spec" not in kwargs:
-        return
-    kwargs["sidecar_launch_spec"] = "<redacted>"
-    temporary_path = result_path.with_suffix(".json.tmp")
-    temporary_path.write_text(
-        json.dumps(document, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    temporary_path.replace(result_path)
-
-
-def _redact_trial_artifacts(trial_path: Path, inference_key: str) -> None:
-    """Scrub the inference credential from every retained Harbor artifact."""
+def _redact_trial_artifacts(
+    trial_path: Path, *credentials: str, reject: str | None = None
+) -> bool:
+    """Scrub credentials and report whether a forbidden credential was present."""
     if not trial_path.exists():
-        return
-    encoded_key = inference_key.encode("utf-8")
+        return False
+    keys = tuple(dict.fromkeys(credential for credential in credentials if credential))
+    if not keys:
+        return False
+    encoded_keys = tuple(key.encode("utf-8") for key in keys)
+    forbidden = reject.encode("utf-8") if reject else None
+    exposed = False
     for path in sorted(trial_path.rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
         encoded = path.read_bytes()
-        if encoded_key not in encoded:
+        if forbidden is not None and forbidden in encoded:
+            exposed = True
+        if not any(key in encoded for key in encoded_keys):
             continue
         try:
             decoded = encoded.decode("utf-8")
@@ -180,17 +177,19 @@ def _redact_trial_artifacts(trial_path: Path, inference_key: str) -> None:
             # rewritable as text is unsafe to retain.
             path.unlink()
             continue
-        temporary = path.with_name(f".{path.name}.redacting")
-        temporary.write_text(
-            decoded.replace(inference_key, "<redacted>"), encoding="utf-8"
-        )
-        temporary.chmod(path.stat().st_mode & 0o777)
-        temporary.replace(path)
-    remaining = [
-        str(path)
-        for path in trial_path.rglob("*")
-        if not path.is_symlink() and path.is_file() and encoded_key in path.read_bytes()
-    ]
+        for key in keys:
+            decoded = decoded.replace(key, "<redacted>")
+        with tempfile.TemporaryDirectory(prefix=".tito-redacting-", dir=path.parent) as staging:
+            temporary = Path(staging) / "artifact"
+            temporary.write_text(decoded, encoding="utf-8")
+            temporary.chmod(path.stat().st_mode & 0o777)
+            temporary.replace(path)
+    remaining = []
+    for path in trial_path.rglob("*"):
+        if not path.is_symlink() and path.is_file():
+            encoded = path.read_bytes()
+            if any(key in encoded for key in encoded_keys):
+                remaining.append(str(path))
     if remaining:
         # Delete only the generated trial evidence in scope; retaining a live
         # credential is not an acceptable debug fallback.
@@ -199,6 +198,7 @@ def _redact_trial_artifacts(trial_path: Path, inference_key: str) -> None:
             "could not scrub the TITO sidecar inference credential from trial artifacts: "
             + ", ".join(remaining)
         )
+    return exposed
 
 
 def _validate_tool_timeout_below_trial(
@@ -421,15 +421,9 @@ def _task_prebuilt_image(task_config: Any) -> str | None:
     return value or None
 
 
-def _task_uses_compose(task_config: Any) -> bool:
-    task_path = _task_local_path(task_config)
-    if task_path is None:
-        return False
-    environment_dir = task_path / "environment"
-    return any(
-        (environment_dir / name).is_file()
-        for name in ("docker-compose.yaml", "docker-compose.yml")
-    )
+def validate_harbor_environment(environment: str) -> None:
+    if environment not in {"docker", "e2b"}:
+        raise UserConfigError("Isolated Harbor supports Docker and E2B")
 
 
 def _build_trial_config(
@@ -440,8 +434,6 @@ def _build_trial_config(
     run_id: str,
     trials_dir: str | Path,
     harbor_environment: str,
-    sidecar_bundle_path: str | Path,
-    sidecar_launch_spec: str,
     context_limit: int = 131072,
     output_limit: int = 8192,
     agent_import_path: str,
@@ -450,9 +442,8 @@ def _build_trial_config(
     tool_timeout_seconds: int = DEFAULT_HARNESS_TOOL_TIMEOUT_SECONDS,
     tool_profile: str = "coding",
     agent_extra_kwargs: Mapping[str, Any] | None = None,
-    collect_tito_artifacts: bool = True,
-    collect_compact_artifact: bool = True,
-    e2b_template_manifest: str | Path | None = None,
+    docker_stage: DockerTitoStage | None = None,
+    e2b_stage: E2BTitoStage | None = None,
 ) -> Any:
     """Merge a native TrialConfig template with Fireworks-owned runtime fields."""
 
@@ -465,42 +456,25 @@ def _build_trial_config(
     environment = _config_section(document, "environment")
     if environment.get("import_path"):
         raise ValueError("custom Harbor environment import_path is not supported")
-    environment.pop("import_path", None)
-    if harbor_environment == "docker":
-        environment["type"] = harbor.EnvironmentType.DOCKER
-    elif harbor_environment == "daytona":
-        environment["type"] = harbor.EnvironmentType.DAYTONA
-    elif harbor_environment == "e2b":
-        configure_e2b_environment(
-            harbor,
-            environment,
-            uses_compose=_task_uses_compose(task_config),
-            frozen_manifest=e2b_template_manifest,
+    environment.update(type=None, delete=True, force_build=False)
+    if docker_stage is not None and harbor_environment == "docker":
+        environment.update(
+            import_path=docker_stage.environment_import_path,
+            extra_docker_compose=[docker_stage.overlay],
+            force_build=docker_stage.build_task_image,
+        )
+        if docker_stage.separate_verifier:
+            environment["kwargs"] = {"verifier_overlay": str(docker_stage.verifier_overlay)}
+    elif e2b_stage is not None and harbor_environment == "e2b":
+        environment.update(
+            import_path=ENVIRONMENT_IMPORT_PATH,
+            kwargs={
+                "agent_template": e2b_stage.template,
+                "verifier_template": e2b_stage.verifier_template,
+            },
         )
     else:
-        raise ValueError(f"unsupported Harbor environment {harbor_environment!r}")
-    if e2b_template_manifest is not None and harbor_environment != "e2b":
-        raise ValueError("e2b_template_manifest requires the E2B environment")
-    # Remove trial-local containers and volumes after verification.
-    environment["delete"] = True
-    # Docker must rebuild an untagged prepared context. Harbor's E2B backend
-    # names templates by the environment-content hash, so force_build would
-    # defeat safe reuse and rebuild the same task for every rollout member.
-    # A changed context naturally gets a new E2B template name.
-    environment["force_build"] = (
-        harbor_environment == "docker" and _task_prebuilt_image(task_config) is None
-    )
-
-    try:
-        sidecar_spec = json.loads(sidecar_launch_spec)
-    except json.JSONDecodeError as exc:
-        raise ValueError("sidecar launch spec is not valid JSON") from exc
-    inference_base_url = str(sidecar_spec.get("inference_base_url") or "")
-    parsed_inference_url = urlsplit(inference_base_url)
-    if parsed_inference_url.scheme not in {"http", "https"} or not (
-        parsed_inference_url.hostname
-    ):
-        raise ValueError("sidecar launch spec has no valid inference_base_url")
+        raise UserConfigError("Harbor trial requires its isolated TITO runtime")
 
     agent = _config_section(document, "agent")
     agent["name"] = None
@@ -510,31 +484,12 @@ def _build_trial_config(
         raise ValueError(f"unsupported Harbor agent tool profile: {tool_profile!r}")
     agent["import_path"] = agent_import_path
     agent["model_name"] = f"{agent_provider}/policy"
-    inference_host = parsed_inference_url.hostname
-    agent["extra_allowed_hosts"] = list(
-        dict.fromkeys(
-            [
-                *agent.get("extra_allowed_hosts", ()),
-                inference_host,
-            ]
-        )
-    )
-    environment["extra_allowed_hosts"] = list(
-        dict.fromkeys(
-            [
-                *environment.get("extra_allowed_hosts", ()),
-                inference_host,
-            ]
-        )
-    )
     extra_agent_kwargs = dict(agent_extra_kwargs or {})
-    reserved = {"sidecar_bundle_path", "sidecar_launch_spec", "context_limit", "output_limit", "tool_timeout_seconds"}
+    reserved = {"context_limit", "output_limit", "tool_timeout_seconds"}
     clobbered = reserved & extra_agent_kwargs.keys()
     if clobbered:
         raise ValueError(f"agent_extra_kwargs may not override TITO fields: {sorted(clobbered)}")
     agent_kwargs = {
-        "sidecar_bundle_path": str(sidecar_bundle_path),
-        "sidecar_launch_spec": sidecar_launch_spec,
         "context_limit": int(context_limit),
         "output_limit": int(output_limit),
         "tool_timeout_seconds": int(tool_timeout_seconds),
@@ -544,44 +499,9 @@ def _build_trial_config(
         agent_kwargs["tool_profile"] = tool_profile
     agent["kwargs"] = {**agent_kwargs, **extra_agent_kwargs}
 
-    artifacts = list(document.get("artifacts") or ())
-    if collect_tito_artifacts and collect_compact_artifact:
-        for source in (
-            SIDECAR_ARTIFACT_PATH,
-            SIDECAR_ARTIFACT_MANIFEST_PATH,
-            SIDECAR_COMPLETE_PATH,
-        ):
-            artifacts.append(
-                {
-                    "source": source,
-                    "destination": str(
-                        _COMPACT_ARTIFACT_DESTINATION / Path(source).name
-                    ),
-                }
-            )
-    if collect_tito_artifacts:
-        for source in (SIDECAR_STDOUT_PATH, SIDECAR_STDERR_PATH):
-            artifacts.append(
-                {
-                    "source": source,
-                    "destination": str(_LOG_ARTIFACT_DESTINATION / Path(source).name),
-                }
-            )
-        artifacts.append({"source": SIDECAR_FAILURE_ROOT, "destination": "tito/failures"})
-        if bool(sidecar_spec.get("debug_enabled")):
-            artifacts.append(
-                {
-                    "source": SIDECAR_DEBUG_ROOT,
-                    "destination": str(_DEBUG_ARTIFACT_DESTINATION),
-                }
-            )
-    document["artifacts"] = artifacts
-
     document.update(
         task=task_config,
-        trial_name=_safe_trial_name(
-            f"{run_id}-{hashlib.sha256(sidecar_launch_spec.encode()).hexdigest()[:8]}"
-        ),
+        trial_name=_safe_trial_name(run_id),
         trials_dir=Path(trials_dir),
         agent=agent,
         environment=environment,
@@ -692,10 +612,50 @@ def _decode_sidecar_artifact_file(
         )
 
 
-def _load_sidecar_artifact(trial_path: Path) -> tuple[Any, dict[str, Any]]:
-    """Validate and decode the mandatory sidecar artifact collected by Harbor."""
+def _retain_isolated_sidecar_diagnostics(source: Path, trial_path: Path) -> None:
+    """Keep trusted logs available to the usual failure recorder."""
 
-    artifact_root = trial_path / "artifacts" / _COMPACT_ARTIFACT_DESTINATION
+    root = trial_path / "artifacts"
+    for name in ("failures", "debug"):
+        src = source / name
+        if src.is_dir():
+            target = root / "tito" / name
+            if not target.resolve().is_relative_to(trial_path.resolve()):
+                raise ValueError("Unsafe Harbor TITO diagnostic destination")
+            shutil.copytree(src, target, dirs_exist_ok=True)
+    for name in (Path(SIDECAR_STDOUT_PATH).name, Path(SIDECAR_STDERR_PATH).name):
+        src = source / name
+        if src.is_file():
+            target = root / _LOG_ARTIFACT_DESTINATION / name
+            if not target.resolve().is_relative_to(trial_path.resolve()):
+                raise ValueError("Unsafe Harbor TITO log destination")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, target)
+
+
+def _retain_isolated_trial_evidence(
+    stage: DockerTitoStage | E2BTitoStage, trial_path: Path, inference_key: str
+) -> None:
+    if any(path.is_symlink() for path in stage.artifacts.rglob("*")):
+        raise RecoverableRolloutError(
+            "Isolated TITO sidecar produced a symlink in its artifacts",
+            reason="artifact_integrity",
+        )
+    sidecar_exposure = _redact_trial_artifacts(
+        stage.artifacts, inference_key, reject=inference_key
+    )
+    _retain_isolated_sidecar_diagnostics(stage.artifacts, trial_path)
+    trial_exposure = _redact_trial_artifacts(
+        trial_path, inference_key, stage.issued_bearer(), reject=inference_key
+    )
+    if sidecar_exposure or trial_exposure:
+        raise RecoverableRolloutError(
+            "Isolated Harbor TITO recorded an upstream credential outside its launch file",
+            reason="credential_exposure",
+        )
+
+
+def _local_receipt(artifact_root: Path) -> tuple[Path, dict[str, Any]]:
     artifact_path = artifact_root / Path(SIDECAR_ARTIFACT_PATH).name
     manifest_path = artifact_root / Path(SIDECAR_ARTIFACT_MANIFEST_PATH).name
     complete_path = artifact_root / "COMPLETE"
@@ -707,17 +667,52 @@ def _load_sidecar_artifact(trial_path: Path) -> tuple[Any, dict[str, Any]]:
     if missing:
         raise RecoverableRolloutError(
             "Harbor did not collect the complete TITO sidecar artifact: "
-            + ", ".join(missing)
+            + ", ".join(missing),
+            reason="artifact_unsealed",
         )
+    with complete_path.open("rb") as stream:
+        if stream.read(32) != b"complete\n":
+            raise RecoverableRolloutError("Invalid TITO completion marker", reason="artifact_unsealed")
+    with manifest_path.open("rb") as stream:
+        return artifact_path, read_manifest(stream.read(MAX_MANIFEST_BYTES + 1))
+
+
+def _load_sidecar_artifact(
+    artifact_root: Path, *, expected_identity: tuple[str, str] | None = None,
+) -> tuple[Any, dict[str, Any]]:
+    """Validate and decode the receipt in the trusted local runtime directory."""
     try:
-        with manifest_path.open("rb") as stream:
-            manifest = read_manifest(stream.read(MAX_MANIFEST_BYTES + 1))
+        artifact_path, manifest = _local_receipt(artifact_root)
+        if expected_identity is not None and (
+            manifest.get("trajectory_id"), manifest.get("bundle_digest")
+        ) != expected_identity:
+            raise RecoverableRolloutError(
+                "TITO sidecar artifact does not belong to the current trial",
+                reason="artifact_identity",
+            )
         artifact = _decode_sidecar_artifact_file(artifact_path, manifest, verified=False)
+    except RecoverableRolloutError:
+        raise
     except Exception as exc:
         raise RecoverableRolloutError(
-            f"TITO sidecar artifact decoding failed: {type(exc).__name__}: {exc}"
+            f"TITO sidecar artifact decoding failed: {type(exc).__name__}: {exc}",
+            reason="artifact_integrity",
         ) from exc
     return artifact, manifest
+
+
+def _publish_verified_receipt(
+    trial_path: Path,
+    received: tuple[Path, dict[str, Any]] | None,
+    local_artifacts: Path | None,
+) -> None:
+    if local_artifacts is not None:
+        marker = local_artifacts / "trajectory.decoded"
+        if not marker.is_file():
+            return
+        received = _local_receipt(local_artifacts)
+    if received is not None and received[0].with_suffix(".decoded").is_file():
+        retain_receipt(*received, trial_path)
 
 
 async def run_harbor_trial(
@@ -744,8 +739,8 @@ async def run_harbor_trial(
     artifact_processor: ArtifactProcessPool | None = None,
     materializer: Callable[[HarborTrialOutcome], RolloutRun | None] | None = None,
     require_trajectory_artifact: bool = True,
-    e2b_template_manifest: str | Path | None = None,
     retain_compact_artifact: bool | None = None,
+    _e2b_template: E2BTemplateRecord | None = None,
 ) -> HarborTrialOutcome:
     """Run one TITO-backed agent through Harbor's native Trial lifecycle.
 
@@ -757,11 +752,27 @@ async def run_harbor_trial(
 
     if artifact_processor is not None and materializer is None:
         raise ValueError("process artifact handling requires a rollout materializer")
+    from training.examples.harbor_rl.tito._ingress import require_harbor_request_policy
+
+    validate_harbor_environment(harbor_environment)
+    if harbor_environment == "e2b" and _e2b_template is None:
+        raise UserConfigError("Harbor E2B requires a prepared isolated template")
+    if harbor_environment == "docker" and _e2b_template is not None:
+        raise UserConfigError("An E2B template requires the E2B environment")
+
     harbor = _require_harbor()
+    try:
+        require_harbor_request_policy()
+    except RuntimeError as exc:
+        raise UserConfigError(str(exc)) from exc
     reward_key = str(reward_key).strip()
     if not reward_key:
         raise ValueError("Harbor reward key must not be empty")
     retry_names = validate_harbor_retry_exceptions(retry_include_exceptions)
+    if harbor_environment == "e2b":
+        # The sandbox cannot resume a partially executed command. Retry the
+        # whole trajectory with a fresh VM and receipt identity.
+        retry_names |= E2B_SANDBOX_LOSS_ERRORS
     template = load_harbor_trial_config(trial_config)
     configured_trials_dir = trials_dir or template.get("trials_dir")
     temp_dir = (
@@ -778,32 +789,75 @@ async def run_harbor_trial(
     retain_compact_artifact = temp_dir is None and retain_compact_artifact is not False
     async with AsyncExitStack() as receipt_scope:
         receipt_scope.enter_context(cleanup)
-        environment_template = template.get("environment") or {}
-        reader_factory = None
-        if require_trajectory_artifact:
-            reader_factory = artifact_reader_factory(
-                harbor_environment,
-                uses_compose=lambda: (
-                    _task_uses_compose(task_config)
-                    or bool(environment_template.get("extra_docker_compose"))
-                ),
+        # lazy: Compose validation is needed only when executing a Harbor trial.
+        from training.examples.harbor_rl.sandboxes.docker.compose_policy import (
+            has_local_dockerfile,
+            read_isolated_task_services,
+        )
+
+        task_path = _task_local_path(task_config)
+        if task_path is None:
+            raise UserConfigError("Isolated Harbor requires a resolved local task")
+        environment_dir = task_path / "environment"
+        prebuilt_image = _task_prebuilt_image(task_config)
+        separate_verifier = validate_docker_tito_task(
+            _task_document(task_config),
+            template,
+            prebuilt_image=prebuilt_image,
+            has_dockerfile=has_local_dockerfile(environment_dir),
+            has_prepared_verifier=(
+                _e2b_template is not None and _e2b_template.verifier_template is not None
+            ),
+        )
+        task_services = read_isolated_task_services(environment_dir)
+        spec = json.loads(sidecar_launch_spec)
+        bundle_path = Path(sidecar_bundle_path)
+        docker_stage = None
+        e2b_stage = None
+        if _e2b_template is None:
+            runtime_image = await run_in_thread(prepare_docker_tito_image)
+            docker_stage = receipt_scope.enter_context(
+                stage_docker_tito(
+                    bundle_path,
+                    runtime_image,
+                    separate_verifier=separate_verifier,
+                    task_services=task_services,
+                    build_task_image=prebuilt_image is None,
+                )
             )
-        if reader_factory is not None:
-            # Harbor resolves some registry and Git tasks during Trial.create.
-            # Let Harbor collect these and multistep tasks.
-            document = _task_document(task_config)
-            if document is None or document.get("steps"):
-                reader_factory = None
+            isolated_stage = docker_stage
+        else:
+            # lazy: Docker-only installations do not need e2b.
+            from training.examples.harbor_rl.sandboxes.e2b.tito import E2BTitoStage
+
+            if separate_verifier != (_e2b_template.verifier_template is not None):
+                raise UserConfigError("Isolated E2B verifier template does not match the task")
+            e2b_stage = E2BTitoStage(
+                bundle=bundle_path,
+                template=_e2b_template.template_name,
+                images=_e2b_template.images,
+                task_services=task_services,
+                sampler_hostname=E2BTitoStage.sampler_host(spec["inference_base_url"]),
+                verifier_template=_e2b_template.verifier_template,
+            )
+            e2b_stage.artifacts = Path(receipt_scope.enter_context(
+                tempfile.TemporaryDirectory(prefix="harbor-e2b-tito-")
+            ))
+            isolated_stage = e2b_stage
+
+        reader_factory = (
+            e2b_stage.artifact_reader
+            if require_trajectory_artifact and e2b_stage is not None
+            else None
+        )
         stream_compact = reader_factory is not None
         received = None
         collection_error = None
         transfer_timings: dict[str, float] = {}
-        if stream_compact:
-            spec = json.loads(sidecar_launch_spec)
-            trajectory_id = uuid4().hex
-            spec["trajectory_id"] = trajectory_id
-            bundle_digest = str(spec["bundle_digest"])
-            sidecar_launch_spec = json.dumps(spec, separators=(",", ":"))
+        trajectory_id = uuid4().hex
+        spec["trajectory_id"] = trajectory_id
+        bundle_digest = str(spec["bundle_digest"])
+        sidecar_launch_spec = json.dumps(spec, separators=(",", ":"))
         config = _build_trial_config(
             harbor,
             template=template,
@@ -813,8 +867,6 @@ async def run_harbor_trial(
             run_id=f"{run_id}-{uuid4().hex}",
             trials_dir=trial_root,
             harbor_environment=harbor_environment,
-            sidecar_bundle_path=sidecar_bundle_path,
-            sidecar_launch_spec=sidecar_launch_spec,
             context_limit=context_limit,
             output_limit=output_limit,
             agent_import_path=agent_import_path,
@@ -823,9 +875,8 @@ async def run_harbor_trial(
             tool_timeout_seconds=tool_timeout_seconds,
             tool_profile=tool_profile,
             agent_extra_kwargs=agent_extra_kwargs,
-            collect_tito_artifacts=require_trajectory_artifact,
-            collect_compact_artifact=not stream_compact,
-            e2b_template_manifest=e2b_template_manifest,
+            docker_stage=docker_stage,
+            e2b_stage=e2b_stage,
         )
         result = None
         trial_path = trial_root / config.trial_name
@@ -837,6 +888,25 @@ async def run_harbor_trial(
                 _raise_trial_execution_failure(
                     "before creating a trial", exc, retry_names
                 )
+            bind_sidecar = getattr(trial.agent, "_bind_policy_runtime", None)
+            if bind_sidecar is None:
+                raise ValueError("Harbor harness does not support isolated TITO")
+            isolated_stage.bind_launch_spec(sidecar_launch_spec)
+            bind_sidecar(isolated_stage)
+            if docker_stage is not None:
+                receipt_scope.callback(docker_stage.abandon_if_open)
+
+            async def abandon_isolated_sidecar(_: Any) -> None:
+                if e2b_stage is not None:
+                    try:
+                        async with asyncio.timeout(10):
+                            await e2b_stage.abandon_if_open()
+                    except Exception as exc:
+                        logger.warning("Could not abandon E2B TITO on cancellation (%s)", type(exc).__name__)
+                elif docker_stage is not None:
+                    docker_stage.abandon_if_open()
+
+            trial.add_hook(harbor.TrialEvent.CANCEL, abandon_isolated_sidecar)
             if reader_factory is not None:
                 async def collect_sealed_artifact(_: Any) -> None:
                     nonlocal received, collection_error
@@ -877,6 +947,20 @@ async def run_harbor_trial(
                 tool_timeout_seconds=tool_timeout_seconds,
             )
             trial_bound_seconds = _trial_run_timeout_seconds(trial)
+            if e2b_stage is not None:
+                if trial_bound_seconds is None or not math.isfinite(trial_bound_seconds):
+                    raise ValueError("Isolated E2B requires a finite Harbor trial bound")
+                trial.agent_environment.bind_stage(
+                    e2b_stage,
+                    timeout_seconds=math.ceil(trial_bound_seconds) + _E2B_FINALIZATION_SLACK_SECONDS,
+                )
+                if e2b_stage.verifier_template is not None:
+                    verifier_bound = trial._verifier_timeout_sec
+                    if verifier_bound is None or not math.isfinite(verifier_bound) or verifier_bound <= 0:
+                        raise ValueError("Isolated E2B requires a finite verifier timeout")
+                    config.environment.kwargs["verifier_timeout_seconds"] = (
+                        math.ceil(verifier_bound) + _E2B_FINALIZATION_SLACK_SECONDS
+                    )
             run_started_at = asyncio.get_running_loop().time()
             try:
                 # An unbounded agent budget leaves no bound to derive, so the
@@ -911,11 +995,13 @@ async def run_harbor_trial(
             cancellation = exc
             raise
         finally:
-            if stream_compact:
-                _withdraw_retained_receipt(trial_path)
+            _withdraw_retained_receipt(trial_path)
             try:
-                _redact_trial_artifacts(trial_path, inference_key)
-                _redact_sidecar_spec(trial_path / "result.json")
+                await finish_before_teardown(
+                    run_in_thread(
+                        _retain_isolated_trial_evidence, isolated_stage, trial_path, inference_key
+                    )
+                )
             except Exception as exc:
                 if cancellation is not None:
                     # A cleanup exception must not convert cancellation into a
@@ -940,6 +1026,8 @@ async def run_harbor_trial(
                         exc_info=True,
                     )
                 else:
+                    if isinstance(exc, RecoverableRolloutError):
+                        raise
                     raise RecoverableRolloutError(
                         f"Harbor trial credential scrub failed: {exc}"
                     ) from exc
@@ -964,12 +1052,25 @@ async def run_harbor_trial(
             exception,
             harbor_environment=harbor_environment,
         )
+        docker_network_pool_exhausted = (
+            harbor_environment == "docker"
+            and exception is not None
+            and exception_type == "RuntimeError"
+            and getattr(getattr(result, "environment_setup", None), "started_at", None)
+            is not None
+            and getattr(getattr(result, "agent_execution", None), "started_at", None)
+            is None
+            and "all predefined address pools have been fully subnetted"
+            in (exception.exception_message or "")
+        )
         verifier_result = result.verifier_result
         verifier_started_without_result = (
             verifier_result is None
             and getattr(getattr(result, "verifier", None), "started_at", None) is not None
         )
         phase_timings = {**_trial_phase_timings(result), **transfer_timings}
+        if e2b_stage is not None:
+            phase_timings.update(e2b_stage.phase_timings)
         if trial_bound_seconds and "trial_wall_seconds" in phase_timings:
             # How close this trial ran to its bound: the signal that says
             # whether the bound is near-firing on healthy trials.
@@ -1013,11 +1114,14 @@ async def run_harbor_trial(
                 retryable_e2b_timeout=retryable_e2b_timeout,
                 retryable_sidecar_readiness=retryable_sidecar_readiness,
                 verifier_started_without_result=verifier_started_without_result,
+                docker_network_pool_exhausted=docker_network_pool_exhausted,
                 materializer=materializer,
                 require_trajectory_artifact=require_trajectory_artifact,
                 received_artifact=received,
                 collection_error=collection_error,
+                isolated_artifacts=docker_stage.artifacts if docker_stage is not None else None,
                 stream_compact=stream_compact,
+                expected_identity=(trajectory_id, bundle_digest),
                 retain_compact_artifact=retain_compact_artifact,
             )
         except asyncio.CancelledError:
@@ -1030,16 +1134,22 @@ async def run_harbor_trial(
             trial_events.record_failed_trial_phases(outcome.phase_timings)
             raise
         finally:
-            if retain_compact_artifact and not cancelled and received is not None:
-                receipt, manifest = received
+            if retain_compact_artifact and not cancelled and require_trajectory_artifact:
                 try:
-                    if receipt.with_suffix(".decoded").is_file():
-                        await run_artifact_task(retain_receipt, receipt, manifest, trial_path)
+                    await run_artifact_task(
+                        _publish_verified_receipt,
+                        trial_path,
+                        received,
+                        docker_stage.artifacts if docker_stage is not None else None,
+                    )
                 except asyncio.CancelledError:
                     _withdraw_retained_receipt(trial_path)
                     raise
-                except OSError as exc:
-                    logger.warning("Could not retain TITO receipt for %s: %s", config.trial_name, exc.errno)
+                except (OSError, ValueError, RecoverableRolloutError) as exc:
+                    logger.warning(
+                        "Could not retain TITO receipt for %s (%s)",
+                        config.trial_name, type(exc).__name__,
+                    )
 
 
 def _withdraw_retained_receipt(trial_path: Path) -> None:
@@ -1093,11 +1203,14 @@ def _finish_harbor_trial(
     retryable_e2b_timeout: bool,
     retryable_sidecar_readiness: bool,
     verifier_started_without_result: bool = False,
+    docker_network_pool_exhausted: bool = False,
     materializer: Callable[[HarborTrialOutcome], RolloutRun | None] | None = None,
     require_trajectory_artifact: bool = True,
     received_artifact: tuple[Path, dict[str, Any]] | None = None,
     collection_error: RecoverableRolloutError | None = None,
+    isolated_artifacts: Path | None = None,
     stream_compact: bool = False,
+    expected_identity: tuple[str, str] | None = None,
     retain_compact_artifact: bool = False,
 ) -> HarborTrialOutcome:
     """Validate, select rewards and materialize while the artifact stays local."""
@@ -1136,13 +1249,20 @@ def _finish_harbor_trial(
                     **outcome.phase_timings,
                     "artifact_codec_seconds": time.monotonic() - started,
                 })
-                if retain_compact_artifact:
-                    try:
-                        artifact_path.with_suffix(".decoded").touch()
-                    except OSError as exc:
-                        logger.warning("Could not mark decoded TITO receipt for %s: %s", outcome.trial_name, exc.errno)
+            elif isolated_artifacts is not None:
+                trajectory_artifact, artifact_manifest = _load_sidecar_artifact(
+                    isolated_artifacts, expected_identity=expected_identity
+                )
+                artifact_path = isolated_artifacts / Path(SIDECAR_ARTIFACT_PATH).name
             else:
-                trajectory_artifact, artifact_manifest = _load_sidecar_artifact(outcome.trial_path)
+                raise RecoverableRolloutError(
+                    "Harbor has no trusted TITO receipt", reason="artifact_unsealed"
+                )
+            if retain_compact_artifact:
+                try:
+                    artifact_path.with_suffix(".decoded").touch()
+                except OSError as exc:
+                    logger.warning("Could not mark decoded TITO receipt for %s: %s", outcome.trial_name, exc.errno)
         except RecoverableRolloutError as exc:
             retained = []
             try:
@@ -1173,6 +1293,13 @@ def _finish_harbor_trial(
             if retry_error is not None:
                 retry_error.trace_paths = exc.trace_paths
                 raise retry_error from exc
+            if docker_network_pool_exhausted:
+                raise DiscardTrajectoryError(
+                    "Docker exhausted its address pools while creating the isolated Harbor network",
+                    "harbor_docker_network_pool_exhausted",
+                    retained[0] if retained else None,
+                    diagnostics={"final_error_kind": exception_type},
+                ) from exc
             if exception_type is not None:
                 raise DiscardTrajectoryError(
                     "Harbor did not collect a valid TITO artifact after an agent failure",

@@ -22,25 +22,35 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from training.examples.harbor_rl.sandboxes.e2b.config import configure_http_transport
+from training.examples.harbor_rl.sandboxes.e2b.templates import (
+    E2BTemplateRecord,
+    load_e2b_manifest,
+    prepared_e2b_template,
+    verify_e2b_task,
+    verify_e2b_template,
+)
 from training.examples.harbor_rl.tito._artifact_io import ArtifactProcessPool
+from training.examples.harbor_rl.tito._runtime_config import resolve_max_context_tokens
 from training.examples.harbor_rl.tito.sidecar import (
     TITOSidecarSettings,
     build_launch_spec,
     build_sidecar_bundle,
     launch_spec_json,
-    resolve_max_context_tokens,
 )
 from training.examples.harbor_rl.tito.trial import (
     DEFAULT_HARBOR_RETRYABLE_EXCEPTIONS,
     DEFAULT_HARNESS_TOOL_TIMEOUT_SECONDS,
     HarborTrialOutcome,
+    _task_local_path,
     load_harbor_trial_config,
     run_harbor_trial,
     task_config_from_row,
     task_initial_instruction,
     task_name_from_row,
+    validate_harbor_environment,
     validate_harbor_retry_exceptions,
 )
+from training.utils.errors import UserConfigError
 from training.utils.phase_tracing import phase_span
 from training.utils.rl import trial_events
 from training.utils.rl.async_rl.errors import (
@@ -50,6 +60,7 @@ from training.utils.rl.async_rl.errors import (
 from training.utils.rl.rollout import RolloutRun, RolloutSample
 from training.utils.rl.rollout.lifecycle import ActiveRolloutTasks
 from training.utils.rl.rollout.tito import materialize_tito_trajectory
+from training.utils.termination import run_in_thread
 
 if TYPE_CHECKING:
     from training.utils.rl.rollout.setup import RolloutSetup
@@ -264,14 +275,14 @@ class HarborSettings:
 
     tito: TITOSidecarSettings
     environment: str = "docker"
-    """``docker``, ``e2b`` or ``daytona``."""
+    """``docker`` or ``e2b``."""
     trial_config: str | Path | Mapping[str, Any] | None = None
     """Harbor ``TrialConfig`` YAML path or mapping."""
     trials_dir: str | Path | None = None
     """Retain trials here; ``None`` uses the trial config's ``trials_dir`` or
     a temporary directory per trial."""
     e2b_template_manifest: str | Path | None = None
-    """Frozen agent/verifier template pins; only supported with E2B."""
+    """Prepared v2 agent/verifier template pins for E2B."""
     reward_key: str = "reward"
     rollout_retries: int = DEFAULT_ROLLOUT_RETRIES
     retry_include_exceptions: frozenset[str] = DEFAULT_HARBOR_RETRYABLE_EXCEPTIONS
@@ -281,8 +292,7 @@ class HarborSettings:
     tool_timeout_seconds: int = DEFAULT_HARNESS_TOOL_TIMEOUT_SECONDS
 
     def __post_init__(self) -> None:
-        if self.environment not in {"docker", "e2b", "daytona"}:
-            raise ValueError("Harbor environment must be docker, e2b or daytona")
+        validate_harbor_environment(self.environment)
         if self.e2b_template_manifest is not None and self.environment != "e2b":
             raise ValueError("e2b_template_manifest requires the E2B environment")
         if not self.reward_key:
@@ -314,6 +324,15 @@ class HarborRollout:
         self._setup = setup
         self._harness = harness
         self._settings = settings
+        self._verified_e2b_templates: set[tuple[str, str, str | None, str | None]] = set()
+        self._e2b_template_lock = asyncio.Lock()
+        self._verified_e2b_tasks: set[tuple[Path, str]] = set()
+        self._e2b_task_lock = asyncio.Lock()
+        self._e2b_manifest = (
+            load_e2b_manifest(settings.e2b_template_manifest)
+            if settings.e2b_template_manifest is not None
+            else None
+        )
         self._e2b_http_version = None
         if settings.environment == "e2b":
             self._e2b_http_version = configure_http_transport()
@@ -348,6 +367,21 @@ class HarborRollout:
         async with self._active_rollouts.track():
             task_config = task_config_from_row(sample_prompt)
             task_name = task_name_from_row(sample_prompt)
+            pin = None
+            if self._settings.environment == "e2b":
+                pin = prepared_e2b_template(sample_prompt)
+                if self._e2b_manifest is not None:
+                    if pin is not None:
+                        raise ValueError("E2B accepts one prepared template source")
+                    pin = self._e2b_manifest.get(task_name)
+                    if pin is None:
+                        raise ValueError(
+                            f"E2B template manifest has no entry for task {task_name}"
+                        )
+                if pin is None:
+                    raise UserConfigError("Harbor E2B requires a prepared isolated template")
+                await self._verify_e2b_task_inputs(task_config, pin)
+                await self._verify_e2b_pin(pin)
             group_id = f"{self._run_prefix}:{task_name}:{epoch}:{cursor_index}"
             prompt_hash = hashlib.sha256(
                 task_initial_instruction(task_config).encode("utf-8")
@@ -361,10 +395,33 @@ class HarborRollout:
                     sample_index=sample_index,
                     evaluation=evaluation,
                     prompt_hash=prompt_hash,
+                    e2b_template=pin,
                 ),
                 task_name=task_name,
                 retries=self._settings.rollout_retries,
             )
+
+    async def _verify_e2b_task_inputs(self, task_config: Any, pin: E2BTemplateRecord) -> None:
+        path = _task_local_path(task_config)
+        if path is None:
+            raise ValueError("E2B requires a resolved local task")
+        identity = (path, pin.task_sha256)
+        if identity not in self._verified_e2b_tasks:
+            async with self._e2b_task_lock:
+                if identity not in self._verified_e2b_tasks:
+                    await run_in_thread(verify_e2b_task, pin, path)
+                    self._verified_e2b_tasks.add(identity)
+
+    async def _verify_e2b_pin(self, pin: E2BTemplateRecord) -> None:
+        identity = (
+            pin.template_name, pin.build_id, pin.verifier_template, pin.verifier_build_id
+        )
+        if identity in self._verified_e2b_templates:
+            return
+        async with self._e2b_template_lock:
+            if identity not in self._verified_e2b_templates:
+                await verify_e2b_template(pin)
+                self._verified_e2b_templates.add(identity)
 
     async def _run_attempt(
         self,
@@ -376,6 +433,7 @@ class HarborRollout:
         sample_index: int,
         evaluation: bool,
         prompt_hash: str,
+        e2b_template: E2BTemplateRecord | None = None,
     ) -> RolloutRun | None:
         harness = self._harness
         settings = self._settings
@@ -437,6 +495,7 @@ class HarborRollout:
                 artifact_processor=None if reward_only else self._artifact_processor,
                 materializer=materializer,
                 require_trajectory_artifact=not reward_only,
+                **({"_e2b_template": e2b_template} if e2b_template is not None else {}),
                 **harness.trial_kwargs,
             )
         rollout = outcome.rollout
@@ -483,8 +542,6 @@ class HarborRollout:
                 category="rollout",
                 attributes={"task_name": task_name, "retry_index": retry_index},
             ):
-                if self._settings.e2b_template_manifest is not None:
-                    trial_kwargs["e2b_template_manifest"] = self._settings.e2b_template_manifest
                 return await run_harbor_trial(**trial_kwargs)
 
     async def _pace_trial_start(self) -> None:

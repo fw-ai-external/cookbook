@@ -3,7 +3,7 @@
 
 Assembly: Harbor task rows (``load_harbor_rows``) + the OpenCode harness
 (``opencode.rollout.make_rollout_fn``: one Docker or E2B trial per rollout with
-an environment-local TITO sidecar and the Harbor verifier reward) +
+an isolated TITO sidecar and the Harbor verifier reward) +
 ``recipes.async_rl_loop.main`` (server-side GRPO). ``--sampling-only`` scores
 the same rollout against an existing deployment without a trainer.
 
@@ -16,6 +16,7 @@ the same rollout against an existing deployment without a trainer.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import time
 from functools import partial
@@ -29,6 +30,10 @@ from training.examples.harbor_rl.harnesses.opencode.rollout import make_rollout_
 from training.examples.harbor_rl import common
 from training.examples.harbor_rl.preparation import prepare_harbor_tasks
 from training.examples.harbor_rl.records import select_rows
+from training.examples.harbor_rl.sandboxes.e2b.templates import (
+    bind_e2b_templates,
+    prebuild_e2b_templates,
+)
 from training.examples.harbor_rl.tito.evaluate import make_fixed_evaluation
 from training.examples.harbor_rl.tito.trial import load_harbor_rows
 from training.recipes.async_rl_loop import Config, RolloutFnFactory, main
@@ -60,7 +65,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--harbor-registry-path", default=None)
     parser.add_argument(
-        "--harbor-environment", choices=("docker", "e2b", "daytona"), default="docker"
+        "--harbor-environment", choices=("docker", "e2b"), default="docker"
     )
     parser.add_argument(
         "--harbor-trials-dir",
@@ -150,6 +155,11 @@ def run() -> None:
     run_dir = args.run_dir.expanduser().resolve()
     dataset_path = args.harbor_dataset
     if args.prepare_harbor_tasks:
+        if args.harbor_environment == "e2b":
+            raise ValueError(
+                "Prepare the OpenCode task images separately and reference them "
+                "in task.toml before launching an E2B rollout."
+            )
         prepared_root = run_dir / "prepared-tasks"
         prepare_harbor_tasks(
             Path(dataset_path),
@@ -168,6 +178,13 @@ def run() -> None:
     if not rows:
         raise ValueError(f"No Harbor tasks found for {args.harbor_dataset!r}")
     logger.info("Loaded %d Harbor tasks", len(rows))
+    if args.harbor_environment == "e2b":
+        records = asyncio.run(
+            prebuild_e2b_templates(
+                rows, trials_dir=run_dir / "templates", trial_config=args.harbor_trial_config
+            )
+        )
+        bind_e2b_templates(rows, records)
     factory = rollout_fn_factory(args, run_dir)
 
     if args.sampling_only:

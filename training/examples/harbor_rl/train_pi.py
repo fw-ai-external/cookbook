@@ -20,6 +20,7 @@ from pathlib import Path
 from training.examples.harbor_rl.harnesses.pi.rollout import make_rollout_fn
 from training.examples.harbor_rl import common
 from training.examples.harbor_rl.records import write_json
+from training.examples.harbor_rl.sandboxes.e2b.templates import load_prepared_task_images
 from training.examples.harbor_rl.tasks.dabstep.dataset import (
     ProgressiveDABstepTasks,
     freeze_default_split,
@@ -57,6 +58,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     common.add_wandb_args(parser, project="harbor-rl-pi")
     parser.add_argument("--harbor-dataset", required=True, type=Path)
+    parser.add_argument(
+        "--prepared-images", type=Path, help="JSON mapping task names to local Pi image digests"
+    )
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--shuffle-seed", type=int, required=True)
     parser.add_argument("--learning-rate", type=float, default=5e-7)
@@ -102,6 +106,9 @@ def run() -> None:
         level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
     )
     args = parse_args()
+    if args.prepared_images is None:
+        raise ValueError("--prepared-images is required for isolated E2B rollouts")
+    prepared_task_images = load_prepared_task_images(args.prepared_images)
     common.require_env(
         "FIREWORKS_API_KEY", "E2B_API_KEY", wandb_entity=args.wandb_entity
     )
@@ -115,6 +122,8 @@ def run() -> None:
     dataset = shuffle_dataset_for_run(
         dataset, seed=args.shuffle_seed, order_path=run_dir / "run-order.json"
     )
+    if not set(dataset.task_names) <= prepared_task_images.keys():
+        raise ValueError("--prepared-images must cover the full DABstep split")
     rows = dataset.rollout_rows()[args.start_task_index :]
     if not rows:
         raise ValueError("no DABstep tasks remain at --start-task-index")
@@ -125,10 +134,8 @@ def run() -> None:
         run_root=run_dir,
         start_task_index=args.start_task_index,
         template_concurrency=args.template_concurrency,
-        context_limit=MAX_SEQUENCE_TOKENS,
-        output_limit=MAX_COMPLETION_TOKENS,
+        prepared_task_images=prepared_task_images,
         trial_config=args.harbor_trial_config,
-        tool_timeout_seconds=args.harness_tool_timeout_seconds,
     )
     config = build_config(args, run_dir=run_dir, row_count=len(rows))
     write_json(

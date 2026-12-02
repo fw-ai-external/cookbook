@@ -428,9 +428,9 @@ agent is required by `async_rl_loop`, and all retain the ordinary
 ## Multi-turn task sandboxes: local Docker or a remote provider
 
 Harbor trials select the task sandbox through `HarborSettings.environment`.
-Use `"docker"` for local containers and `"e2b"` or `"daytona"` for remote sandboxes.
-Install Harbor's Daytona extra with a Daytona SDK that supports streaming file
-downloads. The OpenCode example accepts `--harbor-environment daytona`.
+Use `"docker"` for local containers and `"e2b"` for remote sandboxes.
+Install Harbor 0.21.0 with the E2B 2.62.0 SDK for remote runs. The OpenCode
+example prepares templates before sampling when using `--harbor-environment e2b`.
 
 The environments share a rollout contract. Placement, CPU capacity, network
 overhead, and provider limits can change end-to-end performance.
@@ -518,9 +518,14 @@ rollouts fan out (`prebuild_e2b_templates`) so trials start from ready
 templates instead of building inline, and consider isolated local verification
 when the task allows it.
 
-For large prepared Dockerfile contexts, pin qualified E2B templates with
-`training.examples.harbor_rl.sandboxes.e2b.frozen.pin_e2b_context` and pass the
-manifest to `HarborSettings.e2b_template_manifest`. Pin both `environment/`
-and `tests/` for separate grading. Runtime checks files, resources, and build
-IDs and reuses those snapshots without rebuilding or rehashing build archives.
-Retained build archives must keep their pinned sizes; symlink inputs must be materialized.
+Harbor uses an isolated sidecar for Docker and E2B. The trusted sidecar owns
+the inference credential. Agents use a trajectory-scoped endpoint on their
+private task network. For E2B, build task images separately, load them on
+the runner, and set `[environment].docker_image` in `task.toml` before calling
+`prebuild_e2b_templates`. Use the same prebuilt workflow for third-party
+tasks and network-dependent builds on local Docker. Prepare templates before
+rollout. Its manifest can be passed to
+`HarborSettings.e2b_template_manifest`. A separate verifier runs in its own
+offline sandbox, from a provider-built template with a digest-pinned base
+in `tests/Dockerfile`. Keep prepared tasks immutable during rollout.
+Provider and template validation run before agent startup.

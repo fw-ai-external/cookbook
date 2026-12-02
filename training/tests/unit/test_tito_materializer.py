@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from training.tests._replay_refs import replay_refs, replay_rows
+import hashlib
+import json
 import time
 from dataclasses import fields, replace
 from functools import partial
@@ -260,6 +262,24 @@ def test_malformed_tool_reward_materializes_exact_terminal_action(malformed_tool
             materialize_tito_trajectory(broken, reward=1.0)
 
 
+def _seal_malformed_tool_receipt(root: Path, artifact: TITOTrajectoryArtifact) -> tuple[str, str]:
+    root.mkdir()
+    bundle_digest = "a" * 64
+    encoded = artifact.pack()
+    (root / "trajectory.tito").write_bytes(encoded)
+    (root / "trajectory.json").write_text(json.dumps({
+        "schema_version": 1,
+        "bundle_digest": bundle_digest,
+        "trajectory_id": artifact.trajectory_id,
+        "status": artifact.status,
+        "terminal_reason": artifact.terminal_reason,
+        "sha256": hashlib.sha256(encoded).hexdigest(),
+        "bytes": len(encoded),
+    }))
+    (root / "COMPLETE").write_text("complete\n")
+    return artifact.trajectory_id, bundle_digest
+
+
 @pytest.mark.parametrize(
     ("reason", "closed", "exception_type", "rewards", "missing_verifier_result", "outcome"),
     [
@@ -273,7 +293,7 @@ def test_malformed_tool_reward_materializes_exact_terminal_action(malformed_tool
     ],
 )
 def test_harbor_admits_only_eligible_malformed_tool_reasons(
-    malformed_tool_artifact, monkeypatch, tmp_path, reason, closed, exception_type, rewards, missing_verifier_result, outcome,
+    malformed_tool_artifact, tmp_path, reason, closed, exception_type, rewards, missing_verifier_result, outcome,
 ):
     from training.examples.harbor_rl.tito import trial
 
@@ -281,7 +301,8 @@ def test_harbor_admits_only_eligible_malformed_tool_reasons(
     artifact = replace(
         malformed_tool_artifact, metadata={**malformed_tool_artifact.metadata, "tito_failure": failure}
     )
-    monkeypatch.setattr(trial, "_load_sidecar_artifact", lambda _: (artifact, {}))
+    receipt_root = tmp_path / "trusted-receipt"
+    identity = _seal_malformed_tool_receipt(receipt_root, artifact)
     finish = partial(
         trial._finish_harbor_trial,
         trial.HarborTrialOutcome("task", "trial", tmp_path, None, {}, exception_type, None),
@@ -292,6 +313,8 @@ def test_harbor_admits_only_eligible_malformed_tool_reasons(
         retry_names=trial.DEFAULT_HARBOR_RETRYABLE_EXCEPTIONS,
         retryable_e2b_timeout=False,
         retryable_sidecar_readiness=False,
+        isolated_artifacts=receipt_root,
+        expected_identity=identity,
         materializer=lambda item: materialize_tito_trajectory(item.trajectory_artifact, reward=item.reward),
     )
     if outcome == "zero":
@@ -331,7 +354,7 @@ def test_harbor_scores_malformed_tool_action(
 ) -> None:
     from training.examples.harbor_rl.tito import trial
 
-    monkeypatch.setattr(trial, "_load_sidecar_artifact", lambda _: (malformed_tool_artifact, {}))
+    receipt_root = tmp_path / "trusted-receipt"
     outcome = trial.HarborTrialOutcome(
         task_name="task",
         trial_name="trial",
@@ -349,6 +372,7 @@ def test_harbor_scores_malformed_tool_action(
         retry_names=trial.DEFAULT_HARBOR_RETRYABLE_EXCEPTIONS,
         retryable_e2b_timeout=False,
         retryable_sidecar_readiness=False,
+        isolated_artifacts=receipt_root,
         materializer=lambda item: materialize_tito_trajectory(item.trajectory_artifact, reward=item.reward),
     )
     if retry_reason is not None:
@@ -375,6 +399,10 @@ def test_harbor_scores_malformed_tool_action(
 
             monkeypatch.setattr(_failure_trace.shutil, "disk_usage", disk_usage)
 
+    kwargs["expected_identity"] = _seal_malformed_tool_receipt(
+        receipt_root, malformed_tool_artifact
+    )
+    if retry_reason is not None:
         with pytest.raises(RecoverableRolloutError) as failure:
             trial._finish_harbor_trial(outcome, **kwargs)
         assert failure.value.reason == retry_reason

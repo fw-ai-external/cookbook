@@ -24,7 +24,7 @@ and `NOTICE` apply to the installed package.
 | `constants.py` | pinned upstream commit and version |
 | `prepare_tasks.py` | bake uv + standalone CPython 3.12 + pinned mimoagent into task images (mimoagent requires Python 3.12 exactly, which task images do not provide) |
 | `driver.py` | one-shot in-sandbox driver: `BashOnlyAgent` + `LocalEnvironment` + `OpenAIChatModel`, sampling temperature 1.0 / top-p 0.95 / top-k 20 as in the MiMo code recipe |
-| `agent.py` | `ConfigurableMimoAgent`: installs the TITO sidecar, uploads the instruction, runs the driver |
+| `agent.py` | `ConfigurableMimoAgent`: opens the isolated TITO endpoint, uploads the instruction, runs the driver |
 | `rollout.py` | `make_rollout_fn`: the mimoagent `HarborHarness` over the shared `tito.rollout.HarborRollout`; `arm=` selects `bash` (default) or `cc` |
 
 ## Tested

@@ -1,9 +1,10 @@
 # Harbor agentic RL
 
-Agentic RL where each rollout is a Harbor trial in local Docker or a remote
-sandbox. The training orchestrator runs in the client process. Before
-increasing remote concurrency, measure valid rollout throughput and tail
-latency using the [remote sandbox performance preflight](../../../skills/fireworks-training/references/rl-agentic.md#remote-sandbox-performance-preflight).
+Each agentic RL rollout runs as a Harbor trial with a mandatory isolated TITO
+sidecar on local Docker or a prepared E2B template. The rollout rejects
+unsupported environments before provisioning a sandbox. Training runs in
+the client process. Use the [remote sandbox performance preflight](../../../skills/fireworks-training/references/rl-agentic.md#remote-sandbox-performance-preflight)
+to measure valid rollout throughput and tail latency before increasing E2B concurrency.
 
 The layers are separate so each can change on its own:
 
@@ -59,6 +60,19 @@ installer CLIs also accept optional `--manifest` for generic Harbor datasets.
 `train_opencode.py --prepare-harbor-tasks --harbor-dataset ./local-tasks`
 uses the same interface before loading training/evaluation rows and writes
 `run-dir/preparation.json`; omitting the flag keeps the prepared/registry path.
+
+**Precompile task dependencies.** If a tool repeatedly compiles the same
+dependencies when a task starts, add the tool's precompile step to your custom
+task image build. Keep the compiled output in the final image and use the same
+toolchain and target architecture at runtime. Verify reuse with a fresh
+sandbox. For E2B, build the task and its Compose peer images separately,
+load them on the runner, and reference them by image ID or digest in
+`task.toml` and Compose.
+The runner packages these images into a reusable E2B template. For local
+Docker, use the same prebuilt image workflow for third-party tasks or
+builds that need downloads. Local offline builds disable networking for
+Dockerfile `RUN` instructions and still depend on the Docker daemon's
+network policy for resolving build inputs.
 
 Sampling settings in `RolloutSetup.sample_kwargs` are authoritative for MiMo,
 Mini-SWE, Pi and OpenCode: the shared TITO sidecar overrides agent-supplied

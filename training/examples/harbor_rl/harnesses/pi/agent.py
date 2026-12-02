@@ -12,13 +12,12 @@ from harbor.agents.installed.pi import Pi
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
-from training.examples.harbor_rl.harnesses.exec import exec_harness
-from training.examples.harbor_rl.tito.sidecar import (
+from training.examples.harbor_rl.harnesses.exec import (
+    exec_harness,
     harness_command,
-    install_sidecar,
-    run_harness_with_sidecar,
     upload_private_text,
 )
+from training.examples.harbor_rl.tito.harness import TitoHarnessMixin
 
 from .constants import PI_AGENT_PROVIDER, PI_OPENAI_COMPAT, PINNED_PI_VERSION
 
@@ -35,14 +34,12 @@ def _extension_source() -> str:
     return Path(__file__).with_name("extension.ts").read_text(encoding="utf-8")
 
 
-class ConfigurablePi(Pi):
+class ConfigurablePi(TitoHarnessMixin, Pi):
     """Pi inside a Harbor task container, with policy traffic sent to TITO."""
 
     def __init__(
         self,
         *args: Any,
-        sidecar_bundle_path: str,
-        sidecar_launch_spec: str,
         context_limit: int,
         output_limit: int,
         tool_timeout_seconds: int,
@@ -55,10 +52,6 @@ class ConfigurablePi(Pi):
             model_name=f"{_PROVIDER_ID}/{_MODEL_ID}",
             **kwargs,
         )
-        self._sidecar_bundle_path = sidecar_bundle_path
-        self._sidecar_launch_spec = sidecar_launch_spec
-        self._policy_base_url = ""
-        self._policy_api_key = ""
         self._context_limit = int(context_limit)
         self._output_limit = int(output_limit)
         self._tool_timeout_seconds = int(tool_timeout_seconds)
@@ -68,11 +61,11 @@ class ConfigurablePi(Pi):
 
     async def install(self, environment: BaseEnvironment) -> None:
         present = await environment.exec(
-            command=". ~/.nvm/nvm.sh 2>/dev/null || true; command -v pi >/dev/null 2>&1 && pi --version",
+            command=". ~/.nvm/nvm.sh 2>/dev/null || true; command -v python3 >/dev/null && command -v pi >/dev/null 2>&1 && pi --version",
         )
         if present.return_code != 0:
             raise RuntimeError(
-                "Pi is not installed in the Harbor task image; prepare the "
+                "Pi and Python 3 are required in the Harbor task image; prepare the "
                 "pinned Pi image before starting RL"
             )
         installed_version = self.parse_version(present.stdout or "")
@@ -82,13 +75,7 @@ class ConfigurablePi(Pi):
                 f"baked Pi version mismatch: expected {expected}, "
                 f"found {installed_version or 'unknown'}"
             )
-        endpoint = await install_sidecar(
-            environment,
-            bundle_path=self._sidecar_bundle_path,
-            launch_spec=self._sidecar_launch_spec,
-        )
-        self._policy_base_url = endpoint["openai_base_url"]
-        self._policy_api_key = endpoint["api_key"]
+        await self._open_tito(environment)
 
     def _models(self) -> dict[str, Any]:
         return {
@@ -176,10 +163,11 @@ class ConfigurablePi(Pi):
         context: AgentContext,
     ) -> None:
         del context
-        await run_harness_with_sidecar(
+        await self._run_with_tito(
             environment,
             self._run_pi(instruction, environment),
             process_pattern="[p]i --print --mode json",
+            credential_path=_MODELS_PATH,
         )
 
     async def _run_pi(self, instruction: str, environment: BaseEnvironment) -> None:

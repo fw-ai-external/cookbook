@@ -404,7 +404,7 @@ def _write_artifact(root: Path, *, routing: bool) -> HarborTrialOutcome:
             )
         )
     )
-    (directory / "COMPLETE").touch()
+    (directory / "COMPLETE").write_bytes(b"complete\n")
     return HarborTrialOutcome("task", "trial", root, None, {}, None, None)
 
 
@@ -429,6 +429,7 @@ def test_process_returns_exact_rollout_values(pool, tmp_path, routing, debug):
         pool.run(
             _finish_harbor_trial,
             outcome,
+            isolated_artifacts=tmp_path / "artifacts/tito/compact",
             materializer=partial(
                 materialize_harbor_trajectory,
                 max_context_tokens=4096,
@@ -455,6 +456,7 @@ def test_artifact_failures_leave_worker_usable(pool, tmp_path):
         pool.run,
         _finish_harbor_trial,
         outcome,
+        isolated_artifacts=tmp_path / "artifacts/tito/compact",
         materializer=partial(
             materialize_harbor_trajectory, max_context_tokens=4096, debug_enabled=False
         ),
@@ -497,6 +499,7 @@ def test_invalid_artifact_never_reaches_the_materializer(tmp_path, fault):
     with pytest.raises(RecoverableRolloutError):
         _finish_harbor_trial(
             outcome,
+            isolated_artifacts=tmp_path / "artifacts/tito/compact",
             materializer=lambda _: pytest.fail("unverified data reached the materializer"),
             **_completion_options(),
         )
@@ -509,6 +512,7 @@ def test_setup_timeout_preserves_retry_policy(tmp_path):
     with pytest.raises(RecoverableRolloutError):
         _finish_harbor_trial(
             outcome,
+            isolated_artifacts=tmp_path / "artifacts/tito/compact",
             materializer=lambda _: pytest.fail(
                 "setup failure must not be materialized"
             ),
@@ -527,6 +531,7 @@ def test_pi_process_reconciles_lifecycle_and_timeout_metadata(pool, tmp_path):
         pool.run,
         _finish_harbor_trial,
         outcome,
+        isolated_artifacts=tmp_path / "artifacts/tito/compact",
         materializer=partial(
             _materialize_pi_trajectory, max_context_tokens=4096, debug_enabled=False
         ),
