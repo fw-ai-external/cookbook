@@ -356,6 +356,26 @@ def test_retained_trial_publishes_only_the_verified_receipt(
     assert manifest["bundle_digest"] == "bundle-a"
 
 
+def test_materialization_failure_retains_the_verified_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        harbor_adapter, "_require_harbor", lambda: _harbor("e2b", tmp_path, monkeypatch)
+    )
+
+    def fail_materialization(outcome: harbor_adapter.HarborTrialOutcome) -> None:
+        assert outcome.trajectory_artifact is not None
+        raise RuntimeError("materialization failed")
+
+    with pytest.raises(RuntimeError, match="materialization failed"):
+        _run("e2b", tmp_path, materializer=fail_materialization)
+
+    trial_path = _only_trial(tmp_path)
+    assert {path.name for path in (trial_path / COMPACT).iterdir()} == PUBLISHED
+    artifact, manifest = harbor_adapter._load_sidecar_artifact(trial_path)
+    assert artifact.trajectory_id == manifest["trajectory_id"]
+
+
 def test_cancelled_artifact_worker_does_not_publish(tmp_path, monkeypatch):
     monkeypatch.setattr(
         harbor_adapter, "_require_harbor", lambda: _harbor("e2b", tmp_path, monkeypatch)

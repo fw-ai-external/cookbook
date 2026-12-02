@@ -929,6 +929,7 @@ async def serve(spec_path: Path) -> None:
         TITOSidecar,
         TrajectoryDriftPolicy,
     )
+    # lazy: the launch spec must be validated before loading the renderer runtime.
     from training.renderer.tito import (
         build_sidecar_tito_renderer,
         load_sidecar_tokenizer,
@@ -939,16 +940,14 @@ async def serve(spec_path: Path) -> None:
     )
     if bundle_manifest.get("sha256") != spec.get("bundle_digest"):
         raise ValueError("sidecar bundle digest does not match launch spec")
-    _register_bundled_tito_plugins(
-        bundle_manifest.get("tito_plugin_entry_points") or ()
-    )
+    plugin_entry_points = bundle_manifest.get("tito_plugin_entry_points") or ()
+    _register_bundled_tito_plugins(plugin_entry_points)
     tokenizer = load_sidecar_tokenizer(
         Path(SIDECAR_BUNDLE_ROOT) / "tokenizer", renderer_name=str(spec["renderer_name"])
     )
-    renderer = build_sidecar_tito_renderer(
-        tokenizer,
-        str(spec["renderer_name"]),
-    )
+    max_context_tokens = int(spec["max_context_tokens"])
+    renderer_name = str(spec["renderer_name"])
+    renderer = build_sidecar_tito_renderer(tokenizer, renderer_name)
     sampler = DeploymentSampler(
         inference_url=str(spec["inference_base_url"]),
         model=str(spec["model"]),
@@ -979,7 +978,7 @@ async def serve(spec_path: Path) -> None:
     sidecar = TITOSidecar.from_deployment_sampler(
         sampler,
         renderer=renderer,
-        max_context_tokens=int(spec["max_context_tokens"]),
+        max_context_tokens=max_context_tokens,
         max_output_tokens=int(spec["max_output_tokens"]),
         call_classifier=call_classifier,
         sampling_defaults=dict(spec.get("sampling_defaults") or {}),

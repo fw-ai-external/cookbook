@@ -134,3 +134,24 @@ def test_registry_matches_pinned_pair(tokenizer: Any) -> None:
     renderer = build_sidecar_tito_renderer(tokenizer, QWEN36_RENDERER_NAME)
     assert isinstance(renderer, Qwen36TITORenderer)
     assert renderer.certification_id == "qwen3.6-35b-a3b-preserved@995ad96e-candidate"
+
+
+def test_certified_prefix_text_matches_token_render(tokenizer: Any) -> None:
+    renderer = build_sidecar_tito_renderer(tokenizer, QWEN36_RENDERER_NAME)
+    assert renderer.prompt_prefix_boundaries == ("<|im_start|>",)
+    assert not candidate_renderer(tokenizer).prompt_prefix_boundaries
+
+    user = {"role": "user", "content": "Describe this text."}
+    requests = [
+        [user],
+        [
+            user,
+            {"role": "assistant", "content": None, "reasoning_content": "Use the tool.", "tool_calls": CALLS},
+            {"role": "tool", "tool_call_id": "call_1", "content": "11"},
+        ],
+        [{"role": "user", "content": "Rewrite with Unicode 🐈 and <|im_start|>."}],
+    ]
+    for messages in requests:
+        request = TITOChatRequest.from_openai({"messages": messages, "tools": TOOLS})
+        text = renderer.render_conversation_text(request)
+        assert tuple(tokenizer.encode(text, add_special_tokens=False)) == renderer.render_conversation_tokens(request)

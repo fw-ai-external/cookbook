@@ -25,6 +25,7 @@ from uuid import uuid4
 
 import yaml
 
+from training.examples.harbor_rl.sandboxes._files import CHUNK_BYTES
 from training.examples.harbor_rl.sandboxes.artifacts import artifact_reader_factory
 from training.examples.harbor_rl.sandboxes.e2b.config import configure_environment as configure_e2b_environment
 from training.examples.harbor_rl.sandboxes.e2b.failures import (
@@ -37,7 +38,6 @@ from training.examples.harbor_rl.tito._artifact_io import (
     run_artifact_task,
 )
 from training.examples.harbor_rl.tito._artifact_transfer import (
-    CHUNK_BYTES,
     MAX_MANIFEST_BYTES,
     artifact_transfer_slots,
     collect_trajectory,
@@ -63,6 +63,7 @@ from training.utils.rl.async_rl.errors import (
 )
 
 if TYPE_CHECKING:
+    from fireworks.training.sdk import TITOTrajectoryArtifact
     from training.utils.rl.rollout import RolloutRun
 
 HARBOR_TASK_CONFIG_KEY = "harbor_task_config"
@@ -682,6 +683,15 @@ class HarborTrialOutcome:
     reward_source: Literal["verifier", "terminal_fallback", "malformed_tool_call"] | None = None
 
 
+def _decode_sidecar_artifact_file(
+    path: Path, manifest: Mapping[str, Any], *, verified: bool
+) -> TITOTrajectoryArtifact:
+    with path.open("rb") as stream:
+        return decode_artifact(
+            iter(lambda: stream.read(CHUNK_BYTES), b""), manifest, verified=verified
+        )
+
+
 def _load_sidecar_artifact(trial_path: Path) -> tuple[Any, dict[str, Any]]:
     """Validate and decode the mandatory sidecar artifact collected by Harbor."""
 
@@ -702,8 +712,7 @@ def _load_sidecar_artifact(trial_path: Path) -> tuple[Any, dict[str, Any]]:
     try:
         with manifest_path.open("rb") as stream:
             manifest = read_manifest(stream.read(MAX_MANIFEST_BYTES + 1))
-        with artifact_path.open("rb") as stream:
-            artifact = decode_artifact(iter(lambda: stream.read(CHUNK_BYTES), b""), manifest)
+        artifact = _decode_sidecar_artifact_file(artifact_path, manifest, verified=False)
     except Exception as exc:
         raise RecoverableRolloutError(
             f"TITO sidecar artifact decoding failed: {type(exc).__name__}: {exc}"
@@ -1115,12 +1124,9 @@ def _finish_harbor_trial(
                 artifact_path, artifact_manifest = received_artifact
                 started = time.monotonic()
                 try:
-                    with artifact_path.open("rb") as stream:
-                        trajectory_artifact = decode_artifact(
-                            iter(lambda: stream.read(CHUNK_BYTES), b""),
-                            artifact_manifest,
-                            verified=True,
-                        )
+                    trajectory_artifact = _decode_sidecar_artifact_file(
+                        artifact_path, artifact_manifest, verified=True
+                    )
                 except Exception as exc:
                     raise RecoverableRolloutError(
                         "TITO sidecar artifact could not be decoded",

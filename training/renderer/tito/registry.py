@@ -51,6 +51,7 @@ from training.renderer.tito.qwen35 import (
     Qwen35TITORenderer,
 )
 from training.renderer.tito.qwen36 import (
+    QWEN36_CERTIFICATION_ID,
     QWEN36_RENDERER_NAME,
     QWEN36_TOKENIZER_FINGERPRINT,
     Qwen36TITORenderer,
@@ -175,7 +176,7 @@ _TITO_RENDERER_CERTIFICATIONS = (
         renderer_factory=_build_qwen35_tito_renderer,
     ),
     TITORendererCertification(
-        certification_id="qwen3.6-35b-a3b-preserved@995ad96e-candidate",
+        certification_id=QWEN36_CERTIFICATION_ID,
         renderer_names=frozenset({QWEN36_RENDERER_NAME}),
         tokenizer_fingerprint=QWEN36_TOKENIZER_FINGERPRINT,
         renderer_factory=_build_qwen36_tito_renderer,
