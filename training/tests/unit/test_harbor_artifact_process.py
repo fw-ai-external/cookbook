@@ -11,6 +11,7 @@ import time
 from concurrent.futures.process import BrokenProcessPool
 from functools import partial
 from pathlib import Path
+from typing import Any, Callable
 
 import pytest
 
@@ -23,7 +24,11 @@ from fireworks.training.sdk import (
     TITOTrajectoryArtifact,
     TITOTurn,
 )
-from training.examples.harbor_rl.tito._artifact_io import ArtifactProcessPool
+from training.examples.harbor_rl.tito import _artifact_io
+from training.examples.harbor_rl.tito._artifact_io import (
+    ArtifactProcessPool,
+    _ArtifactWorker,
+)
 from training.examples.harbor_rl.tito.rollout import materialize_harbor_trajectory
 from training.examples.harbor_rl.tito.trial import (
     HarborTrialOutcome,
@@ -34,7 +39,7 @@ from training.utils.rl.async_rl.errors import RecoverableRolloutError
 
 @pytest.fixture
 def pool():
-    worker = ArtifactProcessPool()
+    worker = _ArtifactWorker()
     yield worker
     asyncio.run(worker.aclose())
 
@@ -58,7 +63,7 @@ def _crash_after_signal(started: Path) -> None:
 
 def _crash_once(marker: Path) -> int:
     if not marker.exists():
-        marker.touch()
+        marker.write_text(str(os.getpid()))
         os._exit(23)
     return os.getpid()
 
@@ -144,6 +149,171 @@ def test_worker_is_recycled_before_unbounded_artifact_growth():
             assert third != second
         finally:
             await worker.aclose()
+
+    asyncio.run(check())
+
+
+async def _read_worker_pid(path: Path) -> int:
+    async with asyncio.timeout(20):
+        while not path.exists() or not (value := path.read_text()):
+            await asyncio.sleep(0.01)
+    return int(value)
+
+
+def test_pool_worker_crash_is_isolated_from_running_conversion(tmp_path: Path) -> None:
+    async def check() -> None:
+        pool = ArtifactProcessPool()
+        started, release, finished = (tmp_path / name for name in ("start", "release", "end"))
+        task = asyncio.create_task(pool.run(_wait_for_release, started, release, finished))
+        try:
+            original_pid = await _read_worker_pid(started)
+            crashed = tmp_path / "crashed"
+            recovered_pid = await pool.run(_crash_once, crashed)
+            assert recovered_pid not in {original_pid, int(crashed.read_text())}
+            assert await pool.run(os.getpid) == recovered_pid
+            assert not task.done() and not finished.exists()
+            release.touch()
+            assert await task == original_pid
+            assert finished.exists()
+        finally:
+            release.touch()
+            await asyncio.gather(task, return_exceptions=True)
+            await pool.aclose()
+        assert not {original_pid, recovered_pid} & {child.pid for child in multiprocessing.active_children()}
+
+    asyncio.run(check())
+
+
+def test_pool_cancels_waiting_work_and_drains_workers_on_close(tmp_path: Path) -> None:
+    async def check() -> None:
+        pool = ArtifactProcessPool()
+        release = tmp_path / "release"
+        starts = [tmp_path / f"started-{i}" for i in range(2)]
+        finishes = [tmp_path / f"finished-{i}" for i in range(2)]
+        running = [
+            asyncio.create_task(pool.run(_wait_for_release, started, release, finished))
+            for started, finished in zip(starts, finishes)
+        ]
+        try:
+            pids = await asyncio.gather(*(_read_worker_pid(path) for path in starts))
+            assert len(set(pids)) == 2
+            dropped = tmp_path / "dropped"
+            cancelled = asyncio.create_task(pool.run(dropped.touch))
+            queued = asyncio.create_task(pool.run(os.getpid))
+            await asyncio.sleep(0)
+            cancelled.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+            closing = asyncio.gather(pool.aclose(), pool.aclose())
+            await asyncio.sleep(0)
+            assert not queued.done() and not closing.done()
+            with pytest.raises(RuntimeError, match="artifact process pool is closed"):
+                await pool.run(os.getpid)
+            release.touch()
+            assert await asyncio.gather(*running) == pids
+            with pytest.raises(RuntimeError, match="artifact process pool is closed"):
+                await queued
+            await closing
+            assert not dropped.exists()
+            assert all(path.exists() for path in finishes)
+        finally:
+            release.touch()
+            await asyncio.gather(*running, return_exceptions=True)
+            await pool.aclose()
+        assert not set(pids) & {child.pid for child in multiprocessing.active_children()}
+
+    asyncio.run(check())
+
+
+def test_pool_running_cancellation_releases_only_its_worker(tmp_path: Path) -> None:
+    async def check() -> None:
+        pool = ArtifactProcessPool()
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        first.mkdir()
+        second.mkdir()
+        release = tmp_path / "release"
+        cancelled = asyncio.create_task(
+            pool.run(_wait_for_release, first / "start", release, first / "end")
+        )
+        other = asyncio.create_task(
+            pool.run(_wait_for_release, second / "start", second / "release", second / "end")
+        )
+        try:
+            first_pid, second_pid = await asyncio.gather(
+                _read_worker_pid(first / "start"), _read_worker_pid(second / "start")
+            )
+            assert first_pid != second_pid
+            cancelled.cancel()
+            (second / "release").touch()
+            assert await other == second_pid
+            assert not cancelled.done() and not (first / "end").exists()
+            assert await pool.run(os.getpid) == second_pid
+            release.touch()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+            assert (first / "end").exists()
+
+            next_start = first / "next-start"
+            next_release = first / "next-release"
+            second_job = asyncio.create_task(
+                pool.run(_wait_for_release, next_start, next_release, first / "next-end")
+            )
+            try:
+                busy_pid = await _read_worker_pid(next_start)
+                idle_pid = await pool.run(os.getpid)
+                assert {busy_pid, idle_pid} == {first_pid, second_pid}
+            finally:
+                next_release.touch()
+                await second_job
+        finally:
+            release.touch()
+            (second / "release").touch()
+            await asyncio.gather(cancelled, other, return_exceptions=True)
+            await pool.aclose()
+        assert not {first_pid, second_pid} & {child.pid for child in multiprocessing.active_children()}
+
+    asyncio.run(check())
+
+
+def test_pool_cancel_after_permit_handoff_does_not_lose_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    class InProcessWorker:
+        def __init__(self, *, max_tasks_per_worker: int) -> None:
+            pass
+
+        async def run(self, function: Callable[..., Any], *args: Any) -> Any:
+            return await function(*args)
+
+        async def aclose(self) -> None:
+            pass
+
+    monkeypatch.setattr(_artifact_io, "_ArtifactWorker", InProcessWorker)
+
+    async def check() -> None:
+        pool = ArtifactProcessPool()
+        loop = asyncio.get_running_loop()
+        for _ in range(50):
+            first_release, second_release = asyncio.Event(), asyncio.Event()
+            first = asyncio.create_task(pool.run(first_release.wait))
+            second = asyncio.create_task(pool.run(second_release.wait))
+            cancelled_release = asyncio.Event()
+            cancelled = asyncio.create_task(pool.run(cancelled_release.wait))
+            next_release = asyncio.Event()
+            queued = asyncio.create_task(pool.run(next_release.wait))
+            await asyncio.sleep(0)
+
+            first_release.set()
+            # The returning task hands off the reserved permit before cancel()
+            # runs. The cancelled waiter has not resumed to take a worker.
+            loop.call_soon(cancelled.cancel)
+            next_release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+            async with asyncio.timeout(2):
+                assert await queued
+            second_release.set()
+            await asyncio.gather(first, second)
+        await pool.aclose()
 
     asyncio.run(check())
 
