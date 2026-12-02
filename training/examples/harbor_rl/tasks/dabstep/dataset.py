@@ -6,14 +6,13 @@ import asyncio
 import hashlib
 import json
 import random
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from training.examples.harbor_rl.harnesses.pi.constants import (
-    PI_AGENT_PROVIDER,
-    PI_HARBOR_IMPORT_PATH,
     PINNED_PI_VERSION,
 )
 from training.examples.harbor_rl.harnesses.pi.prepare_tasks import prepare as prepare_pi_tasks
@@ -25,9 +24,11 @@ from training.examples.harbor_rl.records import (
 from training.examples.harbor_rl.tasks.dabstep.manifest import (
     make_numeric_scorer_sign_sensitive,
 )
-from training.examples.harbor_rl.sandboxes.e2b.templates import prebuild_e2b_templates
+from training.examples.harbor_rl.sandboxes.e2b.templates import (
+    bind_e2b_templates,
+    prebuild_e2b_templates,
+)
 from training.examples.harbor_rl.tito.trial import (
-    DEFAULT_HARNESS_TOOL_TIMEOUT_SECONDS,
     load_harbor_rows,
 )
 
@@ -199,10 +200,8 @@ class ProgressiveDABstepTasks:
         wave_size: int = DEFAULT_WAVE_SIZE,
         template_concurrency: int = 8,
         template_timeout_seconds: float = 1_800.0,
-        context_limit: int,
-        output_limit: int,
         trial_config: Any | None = None,
-        tool_timeout_seconds: int = DEFAULT_HARNESS_TOOL_TIMEOUT_SECONDS,
+        prepared_task_images: Mapping[str, str] | None = None,
     ) -> None:
         if wave_size < 1:
             raise ValueError("wave_size must be positive")
@@ -213,10 +212,8 @@ class ProgressiveDABstepTasks:
         self.wave_size = wave_size
         self.template_concurrency = template_concurrency
         self.template_timeout_seconds = template_timeout_seconds
-        self.context_limit = context_limit
-        self.output_limit = output_limit
         self.trial_config = trial_config
-        self.tool_timeout_seconds = tool_timeout_seconds
+        self.prepared_task_images = prepared_task_images
         self._rows: dict[int, dict[str, Any]] = {}
         self._ready_waves: set[int] = set()
         self._train_wave = start_task_index // wave_size - 1
@@ -279,15 +276,10 @@ class ProgressiveDABstepTasks:
         records = await prebuild_e2b_templates(
             rows,
             trials_dir=self.run_root / "template-trials" / f"wave-{wave:03d}",
-            agent_import_path=PI_HARBOR_IMPORT_PATH,
-            agent_version=PINNED_PI_VERSION,
-            agent_provider=PI_AGENT_PROVIDER,
-            context_limit=self.context_limit,
-            output_limit=self.output_limit,
             trial_config=self.trial_config,
+            prepared_task_images=self.prepared_task_images,
             max_concurrency=self.template_concurrency,
             timeout_seconds=self.template_timeout_seconds,
-            tool_timeout_seconds=self.tool_timeout_seconds,
         )
         prepared_hashes = await asyncio.gather(
             *(asyncio.to_thread(dirhash_sha256, wave_root / name) for name in names)
@@ -330,6 +322,7 @@ class ProgressiveDABstepTasks:
                 raise ValueError(f"DABstep prepared wave drifted: {wave_state}")
         else:
             write_json(wave_state, document)
+        bind_e2b_templates(rows, records)
         self._rows.update(
             {start + offset: dict(row) for offset, row in enumerate(rows)}
         )

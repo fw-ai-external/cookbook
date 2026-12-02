@@ -17,14 +17,13 @@ from harbor.agents.installed.opencode import OpenCode
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
-from training.examples.harbor_rl.harnesses.exec import exec_harness
-from training.examples.harbor_rl.tito.sidecar import (
+from training.examples.harbor_rl.harnesses.exec import (
+    exec_harness,
     harness_command,
-    install_sidecar,
-    run_harness_with_sidecar,
     upload_private_text,
 )
 from training.examples.harbor_rl.harnesses.opencode.config import _TOOL_TIMEOUT_PLUGIN
+from training.examples.harbor_rl.tito.harness import TitoHarnessMixin
 
 # Keep the per-trajectory credential outside Harbor's collected /logs tree.
 _OPENCODE_CONFIG_HOME = "/tmp/fireworks-tito-opencode/xdg-config"
@@ -50,14 +49,12 @@ _OFFLINE_PLUGIN_LOCK = {
 }
 
 
-class ConfigurableOpenCode(OpenCode):
+class ConfigurableOpenCode(TitoHarnessMixin, OpenCode):
     """OpenCode against one trajectory-scoped loopback sidecar endpoint."""
 
     def __init__(
         self,
         *args: Any,
-        sidecar_bundle_path: str,
-        sidecar_launch_spec: str,
         context_limit: int,
         output_limit: int,
         tool_timeout_seconds: int,
@@ -71,10 +68,6 @@ class ConfigurableOpenCode(OpenCode):
             model_name=f"{_PROVIDER_ID}/{_MODEL_ID}",
             **kwargs,
         )
-        self._sidecar_bundle_path = sidecar_bundle_path
-        self._sidecar_launch_spec = sidecar_launch_spec
-        self._policy_base_url = ""
-        self._policy_api_key = ""
         self._context_limit = int(context_limit)
         self._output_limit = int(output_limit)
         self._tool_timeout_seconds = int(tool_timeout_seconds)
@@ -129,11 +122,11 @@ class ConfigurableOpenCode(OpenCode):
 
     async def install(self, environment: BaseEnvironment) -> None:
         present = await environment.exec(
-            command="command -v opencode >/dev/null 2>&1 && opencode --version",
+            command="command -v python3 >/dev/null && command -v opencode >/dev/null 2>&1 && opencode --version",
         )
         if present.return_code != 0:
             raise RuntimeError(
-                "OpenCode is not installed in the Harbor task image; run "
+                "OpenCode and Python 3 are required in the Harbor task image; run "
                 "prepare_opencode_tasks before starting RL"
             )
         installed_version = self.parse_version(present.stdout or "")
@@ -144,13 +137,7 @@ class ConfigurableOpenCode(OpenCode):
                 "rebuild the Harbor task images with "
                 f"--opencode-version {self._version}"
             )
-        endpoint = await install_sidecar(
-            environment,
-            bundle_path=self._sidecar_bundle_path,
-            launch_spec=self._sidecar_launch_spec,
-        )
-        self._policy_base_url = endpoint["openai_base_url"]
-        self._policy_api_key = endpoint["api_key"]
+        await self._open_tito(environment)
 
     async def _write_config(
         self,
@@ -222,10 +209,11 @@ class ConfigurableOpenCode(OpenCode):
     ) -> None:
         del context
         self._instruction = instruction
-        await run_harness_with_sidecar(
+        await self._run_with_tito(
             environment,
             self._run_opencode(instruction, environment),
             process_pattern="[o]pencode --model=",
+            credential_path=_OPENCODE_CONFIG_PATH,
         )
 
     async def _run_opencode(

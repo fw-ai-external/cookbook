@@ -12,7 +12,7 @@ This package owns only the OpenCode-specific pieces:
 
 | File | Role |
 | --- | --- |
-| `agent.py` | `ConfigurableOpenCode`: installs the sidecar, writes the OpenCode provider config, runs the CLI |
+| `agent.py` | `ConfigurableOpenCode`: opens the isolated TITO endpoint, writes the OpenCode provider config, runs the CLI |
 | `rollout.py` | `make_rollout_fn`: the OpenCode `HarborHarness` (tool-bearing calls are policy, title/summary calls are auxiliary) |
 | `artifacts.py` | Counts bash tool timeouts from OpenCode's event log |
 | `prepare_tasks.py` | Bakes the pinned OpenCode CLI into copied Harbor task images |
@@ -32,9 +32,8 @@ only when using the remote backend:
 cd training
 uv sync
 uv pip install --python .venv/bin/python 'harbor==0.21.0' 'dirhash>=0.5,<1'
-# E2B only. This pin supports HTTP version selection and the cookbook's
-# pyqwest==0.10.0; do not independently upgrade to e2b 2.56 (pyqwest>=0.12).
-uv pip install --python .venv/bin/python 'harbor[e2b]==0.21.0' 'e2b==2.55.0'
+# E2B only. This pin supports the isolated sandbox network policy.
+uv pip install --python .venv/bin/python 'harbor[e2b]==0.21.0' 'e2b==2.62.0'
 ```
 
 `dirhash` is used only to verify the pinned DABstep task manifest. Use a

@@ -6,6 +6,9 @@ import re
 from typing import Any
 
 E2B_RETRY_EXCEPTION_MODULES = ("harbor.environments.e2b", "e2b.exceptions")
+E2B_SANDBOX_LOSS_ERRORS = frozenset(
+    {"SandboxNotFoundException", "SandboxNotRunningException"}
+)
 
 
 def _is_retryable_e2b_stream_open_timeout(
@@ -30,20 +33,18 @@ def _is_retryable_e2b_stream_open_timeout(
     )
     if timeout_marker not in traceback:
         return False
-    provider_trace = (
+    return (
         "site-packages/e2b/" in traceback
-        and "harbor/environments/e2b.py" in traceback
+        and (
+            "harbor/environments/e2b.py" in traceback
+            or "training/examples/harbor_rl/sandboxes/e2b/compose.py" in traceback
+        )
         and re.search(
             rf"(?m)^e2b\.exceptions\.TimeoutException: {re.escape(timeout_marker)}",
             traceback,
         )
         is not None
     )
-    cleanup_trace = re.search(
-        rf"(?m)^TITO sidecar failure cleanup failed: {re.escape(timeout_marker)}",
-        traceback,
-    )
-    return provider_trace or cleanup_trace is not None
 
 
 def _is_retryable_e2b_sidecar_readiness_timeout(
@@ -60,7 +61,7 @@ def _is_retryable_e2b_sidecar_readiness_timeout(
     exception_message = str(getattr(exception, "exception_message", "") or "")
     marker = r"TITO sidecar did not become ready within [0-9]+(?:\.[0-9]+)?s"
     inner_timeout = (
-        "training/examples/harbor_rl/tito/sidecar.py" in traceback
+        "training/examples/harbor_rl/sandboxes/e2b/tito.py" in traceback
         and re.search(rf"(?m)^TimeoutError: {marker}$", traceback) is not None
     )
     if not inner_timeout:

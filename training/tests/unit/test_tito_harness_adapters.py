@@ -14,9 +14,7 @@ from training.examples.harbor_rl.harnesses.opencode.artifacts import (
 from training.examples.harbor_rl.harnesses.pi.artifacts import (
     tool_timeout_count as pi_tool_timeout_count,
 )
-from training.examples.harbor_rl.tito.sidecar import (
-    build_call_classifier,
-)
+from training.examples.harbor_rl.tito._runtime_config import build_call_classifier
 from training.renderer.tito.shared import (
     _ensure_tool_call_ids,
 )

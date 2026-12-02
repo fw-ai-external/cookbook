@@ -15,7 +15,7 @@ import shutil
 from pathlib import Path
 
 from training.examples.harbor_rl.tito.prepare_tasks import (
-    build_python_sidecar_suffix,
+    build_python_harness_suffix,
     prepare_with_installer,
 )
 
@@ -24,9 +24,8 @@ from .constants import PINNED_MIMOAGENT_COMMIT
 _MARKER = "# Added by fireworks TITO harbor.mimoagent.prepare_tasks"
 _DRIVER_NAME = "mimoagent_driver.py"
 _MCP_DIR_NAME = "mimoagent-mcp"
-# uv goes into the sidecar venv (present, pip-enabled, no PEP 668 friction);
-# the mimoagent venv it creates is fully standalone afterwards. The managed
-# CPython and both venvs live under /opt and are world-readable: uv's default
+# The temporary build-tool venv is removed after uv installs MiMo.
+# The managed CPython and harness venv live under /opt: uv's default
 # install dir is $HOME/.local, which a restored non-root USER cannot traverse.
 # The pinned `mcp` SDK is what the task bundles' own mcp_bridge.py uses.
 _MIMOAGENT_INSTALL = (
@@ -39,15 +38,16 @@ _MIMOAGENT_INSTALL = (
     " elif command -v dnf >/dev/null 2>&1; then dnf install -y git && dnf clean all;"
     " else echo 'no git and no known package manager' >&2; exit 1; fi; fi\n"
     "RUN set -eu; \\\n"
-    " /opt/fireworks-tito/bin/pip install --no-cache-dir uv==0.12.17; \\\n"
-    " UV_PYTHON_INSTALL_DIR=/opt/uv-python /opt/fireworks-tito/bin/uv python install 3.12; \\\n"
-    " UV_PYTHON_INSTALL_DIR=/opt/uv-python /opt/fireworks-tito/bin/uv venv"
+    " python3 -m venv /tmp/mimoagent-build-tools; \\\n"
+    " /tmp/mimoagent-build-tools/bin/pip install --no-cache-dir uv==0.12.17; \\\n"
+    " UV_PYTHON_INSTALL_DIR=/opt/uv-python /tmp/mimoagent-build-tools/bin/uv python install 3.12; \\\n"
+    " UV_PYTHON_INSTALL_DIR=/opt/uv-python /tmp/mimoagent-build-tools/bin/uv venv"
     " --python 3.12 /opt/mimoagent; \\\n"
-    " UV_PYTHON_INSTALL_DIR=/opt/uv-python /opt/fireworks-tito/bin/uv pip install"
+    " UV_PYTHON_INSTALL_DIR=/opt/uv-python /tmp/mimoagent-build-tools/bin/uv pip install"
     " --python /opt/mimoagent/bin/python"
     f" 'git+https://github.com/XiaomiMiMo/mimoagent.git@{PINNED_MIMOAGENT_COMMIT}'"
     " 'mcp==1.30.0'; \\\n"
-    " chmod -R a+rX /opt/uv-python /opt/mimoagent; \\\n"
+    " rm -rf /tmp/mimoagent-build-tools; chmod -R a+rX /opt/uv-python /opt/mimoagent; \\\n"
     " /opt/mimoagent/bin/python -c"
     " 'import mimoagent, mimoagent.agents.bashonly, mimoagent.agents.cc,"
     " mimoagent.environments.local, mimoagent.models.openai_chat, mcp'; \\\n"
@@ -69,7 +69,7 @@ _MCP_CLIENT_SOURCE = (
 
 
 def _suffix(restore_user: str | None) -> str:
-    suffix = build_python_sidecar_suffix(marker=_MARKER, restore_user=None)
+    suffix = build_python_harness_suffix(marker=_MARKER, restore_user=None)
     suffix += _MIMOAGENT_INSTALL
     if restore_user is not None:
         suffix += f"USER {restore_user}\n"

@@ -1,18 +1,20 @@
-"""Run long harness commands without depending on a long-lived exec stream."""
+"""Stage and run harness commands in a Harbor task environment."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shlex
+import tempfile
 import uuid
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import httpcore
 import httpx
 import pyqwest
 
-from ..tito.sidecar import SIDECAR_PYTHON
 
 _POLL_SECONDS = 5.0
 _RPC_TIMEOUT_SECONDS = 20
@@ -142,7 +144,7 @@ async def exec_harness(
     the harness itself is never re-executed after a transport failure.
     """
     directory = f"/tmp/fireworks-harness-{uuid.uuid4().hex}"
-    prefix = f"{shlex.quote(SIDECAR_PYTHON)} -I -c {shlex.quote(_CONTROL)}"
+    prefix = f"python3 -I -c {shlex.quote(_CONTROL)}"
 
     async def control(mode: str) -> dict[str, Any]:
         args = [mode, directory]
@@ -194,3 +196,108 @@ async def exec_harness(
         except Exception as cleanup_error:
             error.add_note(f"harness process cleanup failed: {cleanup_error}")
         raise
+
+
+def harness_command(
+    command: str,
+    *,
+    status_path: str,
+    log_path: str,
+    log_filter: str = "",
+) -> str:
+    """Wrap one harness CLI invocation for an in-sandbox ``exec``.
+
+    The combined output is teed to ``log_path`` (optionally through
+    ``log_filter``), the CLI exit status survives the pipe through
+    ``status_path``. The controller checks TITO terminal state separately.
+    """
+
+    status = shlex.quote(status_path)
+    status_dir = shlex.quote(str(Path(status_path).parent))
+    log_pipe = f"| {log_filter} " if log_filter else ""
+    return (
+        f"mkdir -p {status_dir}; rm -f {status}; "
+        f"( ( {command} ) </dev/null; printf '%s\\n' \"$?\" > {status}; ) 2>&1 "
+        f"{log_pipe}| stdbuf -oL tee {shlex.quote(log_path)}; "
+        f"test -s {status} || exit 127; "
+        f"agent_status=$(cat {status}); "
+        'exit "$agent_status"'
+    )
+
+
+async def quiesce_harness_process(
+    environment: Any,
+    *,
+    process_pattern: str,
+) -> None:
+    """Stop an orphaned in-sandbox harness before terminalizing TITO state.
+
+    Cancelling Harbor's host-side ``docker compose exec`` does not guarantee
+    that the command inside the container exits.  If that process keeps using
+    the loopback endpoint while the sidecar is being abandoned, terminal
+    artifact publication can race or hang.  Each adapter supplies a narrow
+    process signature for its own CLI; the bracketed signature also avoids
+    matching this cleanup command's ``pgrep`` invocation.
+    """
+
+    if not process_pattern or "\n" in process_pattern:
+        raise ValueError("process_pattern must be a non-empty single line")
+    result = await environment.exec(
+        command=(
+            "if command -v pgrep >/dev/null 2>&1; then "
+            f"pattern={shlex.quote(process_pattern)}; "
+            'pids=$(pgrep -f -- "$pattern" || true); '
+            'if test -n "$pids"; then '
+            "kill -TERM $pids 2>/dev/null || true; "
+            "for _attempt in {1..50}; do "
+            'pgrep -f -- "$pattern" >/dev/null 2>&1 || break; '
+            "sleep 0.1; "
+            "done; "
+            'pids=$(pgrep -f -- "$pattern" || true); '
+            'test -z "$pids" || kill -KILL $pids 2>/dev/null || true; '
+            "fi; "
+            "fi"
+        ),
+        cwd="/",
+    )
+    if result.return_code != 0:
+        detail = (result.stdout or result.stderr or "").strip()
+        raise RuntimeError(f"failed to stop the sandbox harness: {detail[-4096:]}")
+
+
+def _temporary_private_file(payload: str) -> Path:
+    descriptor, raw_path = tempfile.mkstemp(prefix="tito-sidecar-", suffix=".json")
+    path = Path(raw_path)
+    try:
+        path.write_text(payload, encoding="utf-8")
+        path.chmod(0o600)
+    finally:
+        # ``mkstemp`` returns an open descriptor; Path.write_text opens its own
+        # descriptor and does not close this one.
+        os.close(descriptor)
+    return path
+
+
+async def upload_private_text(
+    environment: Any,
+    *,
+    content: str,
+    remote_path: str,
+) -> None:
+    """Upload generated private configuration without logging its contents."""
+
+    local_path = _temporary_private_file(content)
+    try:
+        await environment.upload_file(local_path, remote_path)
+        owner = getattr(environment, "default_user", None)
+        if owner is not None:
+            target = shlex.quote(remote_path)
+            result = await environment.exec(
+                f"test -f {target} && test ! -L {target} && chmod 600 -- {target} && "
+                f"chown -h -- {shlex.quote(str(owner))} {target}",
+                user="root",
+            )
+            if result.return_code:
+                raise RuntimeError("Could not set the private harness configuration owner")
+    finally:
+        local_path.unlink(missing_ok=True)

@@ -385,8 +385,6 @@ def test_progressive_dabstep_prepares_only_sequential_training_waves(tmp_path):
         dataset,
         run_root=tmp_path / "run",
         wave_size=2,
-        context_limit=4096,
-        output_limit=1024,
     )
     prepared: list[int] = []
 
@@ -433,8 +431,6 @@ def test_progressive_rollout_factory_keeps_harness_out_of_dataset_logic(tmp_path
     waves = ProgressiveDABstepTasks(
         dataset,
         run_root=tmp_path / "run",
-        context_limit=4096,
-        output_limit=1024,
     )
 
     async def row_for(placeholder, *, evaluation):

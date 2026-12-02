@@ -11,21 +11,21 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 from training.examples.harbor_rl.harnesses.exec import exec_harness
-from training.examples.harbor_rl.tito.sidecar import (
-    install_sidecar,
-    run_harness_with_sidecar,
-    sidecar_failure_disposition,
-)
+from training.examples.harbor_rl.tito.harness import TitoHarnessMixin
+
+from .constants import _MINI_SWE_VENV, PINNED_MINI_SWE_VERSION
 
 
-class ConfigurableMiniSweAgent(MiniSweAgent):
+class ConfigurableMiniSweAgent(TitoHarnessMixin, MiniSweAgent):
     """Run Mini-SWE inside Harbor while keeping policy state in the sandbox."""
+
+    # Harbor records model metadata before install. The isolated TITO
+    # connection is available only after install opens the trusted runtime.
+    MODEL_CONNECTION = None
 
     def __init__(
         self,
         *args: Any,
-        sidecar_bundle_path: str,
-        sidecar_launch_spec: str,
         context_limit: int,
         output_limit: int,
         tool_timeout_seconds: int,
@@ -44,37 +44,42 @@ class ConfigurableMiniSweAgent(MiniSweAgent):
             },
             **kwargs,
         )
-        self._sidecar_bundle_path = sidecar_bundle_path
-        self._sidecar_launch_spec = sidecar_launch_spec
-        self._policy_base_url = ""
-        self._policy_api_key = ""
 
     @property
     def model_connection(self) -> ResolvedModelConnection:
         if not self._policy_base_url or not self._policy_api_key:
-            return super().model_connection
+            raise RuntimeError("Mini-SWE requires an authenticated TITO endpoint")
+        env = {
+            "MSWEA_API_KEY": self._policy_api_key,
+            "OPENAI_API_KEY": self._policy_api_key,
+            "OPENAI_BASE_URL": self._policy_base_url,
+            "OPENAI_API_BASE": self._policy_base_url,
+            "LITELLM_LOCAL_MODEL_COST_MAP": "true",
+        }
         return ResolvedModelConnection(
             provider="openai",
             api_key=self._policy_api_key,
             base_url=self._policy_base_url,
             configured_base_url=self._policy_base_url,
-            env={
-                "MSWEA_API_KEY": self._policy_api_key,
-                "OPENAI_API_KEY": self._policy_api_key,
-                "OPENAI_BASE_URL": self._policy_base_url,
-                "OPENAI_API_BASE": self._policy_base_url,
-            },
+            env=env,
+        )
+
+    def get_version_command(self) -> str:
+        return (
+            "command -v python3 >/dev/null && command -v mini-swe-agent >/dev/null 2>&1 && "
+            f"{_MINI_SWE_VENV}/bin/python -c "
+            "'from importlib.metadata import version; print(version(\"mini-swe-agent\"))'"
         )
 
     async def install(self, environment: BaseEnvironment) -> None:
-        await super().install(environment)
-        endpoint = await install_sidecar(
-            environment,
-            bundle_path=self._sidecar_bundle_path,
-            launch_spec=self._sidecar_launch_spec,
-        )
-        self._policy_base_url = endpoint["openai_base_url"]
-        self._policy_api_key = endpoint["api_key"]
+        present = await environment.exec(command=self.get_version_command())
+        expected = self._version or PINNED_MINI_SWE_VERSION
+        if present.return_code or (present.stdout or "").strip() != expected:
+            raise RuntimeError(
+                f"Mini-SWE {expected} and Python 3 are required in the prepared task image"
+            )
+        self._version = expected
+        await self._open_tito(environment)
 
     async def run(
         self,
@@ -82,10 +87,11 @@ class ConfigurableMiniSweAgent(MiniSweAgent):
         environment: BaseEnvironment,
         context: AgentContext,
     ) -> None:
-        await run_harness_with_sidecar(
+        await self._run_with_tito(
             environment,
-            self._run_mini_swe(instruction, environment, context),
+            super().run(instruction, environment, context),
             process_pattern="[m]ini-swe-agent --yolo",
+            context_error=RuntimeError,
         )
 
     async def exec_as_agent(
@@ -99,7 +105,9 @@ class ConfigurableMiniSweAgent(MiniSweAgent):
         executor = super().exec_as_agent
         # Harbor generates this CLI pipeline; install/config writes remain
         # short execs. The upstream-run regression checks this adapter seam.
-        if "mini-swe-agent --yolo " in command and command.endswith("| tee /logs/agent/mini-swe-agent.txt"):
+        if "mini-swe-agent --yolo " in command and command.endswith(
+            "| tee /logs/agent/mini-swe-agent.txt"
+        ):
             return await exec_harness(
                 partial(executor, cwd=cwd),
                 environment,
@@ -108,20 +116,8 @@ class ConfigurableMiniSweAgent(MiniSweAgent):
                 env=env,
                 timeout_sec=timeout_sec,
             )
-        return await executor(environment, command=command, env=env, cwd=cwd, timeout_sec=timeout_sec)
-
-    async def _run_mini_swe(
-        self,
-        instruction: str,
-        environment: BaseEnvironment,
-        context: AgentContext,
-    ) -> None:
-        await super().run(instruction, environment, context)
-        # Harbor's Mini-SWE command has no context-overflow exit status, so a
-        # typed sidecar disposition turns a clean exit into a failed agent.
-        disposition = await sidecar_failure_disposition(environment)
-        if disposition is not None:
-            raise RuntimeError(disposition)
-
+        return await executor(
+            environment, command=command, env=env, cwd=cwd, timeout_sec=timeout_sec
+        )
 
 __all__ = ["ConfigurableMiniSweAgent"]

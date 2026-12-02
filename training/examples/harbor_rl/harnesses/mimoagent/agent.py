@@ -15,13 +15,12 @@ from harbor.agents.installed.base import BaseInstalledAgent
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
-from training.examples.harbor_rl.harnesses.exec import exec_harness
-from training.examples.harbor_rl.tito.sidecar import (
+from training.examples.harbor_rl.harnesses.exec import (
+    exec_harness,
     harness_command,
-    install_sidecar,
-    run_harness_with_sidecar,
     upload_private_text,
 )
+from training.examples.harbor_rl.tito.harness import TitoHarnessMixin
 
 from .constants import PINNED_MIMOAGENT_VERSION
 
@@ -31,14 +30,12 @@ _TASK_PATH = "/logs/agent/mimoagent-task.txt"
 _STATUS_PATH = "/tmp/fireworks-tito-mimoagent/agent-status"
 
 
-class ConfigurableMimoAgent(BaseInstalledAgent):
+class ConfigurableMimoAgent(TitoHarnessMixin, BaseInstalledAgent):
     """mimoagent inside a Harbor task container, policy traffic via TITO."""
 
     def __init__(
         self,
         *args: Any,
-        sidecar_bundle_path: str,
-        sidecar_launch_spec: str,
         context_limit: int,
         output_limit: int,
         tool_timeout_seconds: int,
@@ -52,13 +49,9 @@ class ConfigurableMimoAgent(BaseInstalledAgent):
         if arm not in {"bash", "cc"}:
             raise ValueError(f"unsupported mimoagent arm: {arm!r}")
         self._arm = arm
-        self._sidecar_bundle_path = sidecar_bundle_path
-        self._sidecar_launch_spec = sidecar_launch_spec
         self._output_limit = int(output_limit)
         self._tool_timeout_seconds = int(tool_timeout_seconds)
         self._step_limit = int(step_limit)
-        self._policy_base_url = ""
-        self._policy_api_key = ""
 
     @staticmethod
     def name() -> str:
@@ -73,10 +66,12 @@ class ConfigurableMimoAgent(BaseInstalledAgent):
         )
 
     async def install(self, environment: BaseEnvironment) -> None:
-        present = await environment.exec(command=self.get_version_command())
+        present = await environment.exec(
+            command=f"command -v python3 >/dev/null && {self.get_version_command()}"
+        )
         if present.return_code != 0:
             raise RuntimeError(
-                "mimoagent is not installed in the Harbor task image; prepare "
+                "mimoagent and Python 3 are required in the Harbor task image; prepare "
                 "the image with harbor.mimoagent.prepare_tasks before RL"
             )
         installed_version = (present.stdout or "").strip()
@@ -86,13 +81,7 @@ class ConfigurableMimoAgent(BaseInstalledAgent):
                 f"baked mimoagent version mismatch: expected {expected}, "
                 f"found {installed_version or 'unknown'}"
             )
-        endpoint = await install_sidecar(
-            environment,
-            bundle_path=self._sidecar_bundle_path,
-            launch_spec=self._sidecar_launch_spec,
-        )
-        self._policy_base_url = endpoint["openai_base_url"]
-        self._policy_api_key = endpoint["api_key"]
+        await self._open_tito(environment)
 
     async def run(
         self,
@@ -101,7 +90,7 @@ class ConfigurableMimoAgent(BaseInstalledAgent):
         context: AgentContext,
     ) -> None:
         del context
-        await run_harness_with_sidecar(
+        await self._run_with_tito(
             environment,
             self._run_driver(instruction, environment),
             process_pattern="[m]imoagent-driver",

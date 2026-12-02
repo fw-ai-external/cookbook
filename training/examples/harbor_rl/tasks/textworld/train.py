@@ -21,8 +21,6 @@ from functools import partial
 from pathlib import Path
 
 from training.examples.harbor_rl.harnesses.pi.constants import (
-    PI_AGENT_PROVIDER,
-    PI_HARBOR_IMPORT_PATH,
     PINNED_PI_VERSION,
 )
 from training.examples.harbor_rl.harnesses.pi.prepare_tasks import prepare as prepare_pi_tasks
@@ -30,7 +28,11 @@ from training.examples.harbor_rl.harnesses.pi.rollout import make_rollout_fn
 from training.examples.harbor_rl import common
 from training.examples.harbor_rl.records import select_rows, write_json
 from training.examples.harbor_rl.tasks.textworld.dataset import load_frozen_dataset
-from training.examples.harbor_rl.sandboxes.e2b.templates import prebuild_e2b_templates
+from training.examples.harbor_rl.sandboxes.e2b.templates import (
+    bind_e2b_templates,
+    load_prepared_task_images,
+    prebuild_e2b_templates,
+)
 from training.examples.harbor_rl.tito.evaluate import make_fixed_evaluation
 from training.examples.harbor_rl.tito.trial import load_harbor_rows
 from training.recipes.async_rl_loop import Config, RolloutFnFactory, main
@@ -52,6 +54,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     common.add_resource_args(parser, replica_count=2, sample_timeout=1800, weight_sync_timeout=1800)
     common.add_wandb_args(parser, project="harbor-rl-textworld")
     parser.add_argument("--textworld-dataset", required=True, type=Path)
+    parser.add_argument(
+        "--prepared-images", type=Path, help="JSON mapping task names to local Pi image digests"
+    )
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument(
         "--sampling-only",
@@ -142,30 +147,29 @@ def build_config(args: argparse.Namespace, *, run_dir: Path, row_count: int) -> 
 
 
 def prebuild_templates(
-    rows: list[dict], args: argparse.Namespace, run_dir: Path
+    rows: list[dict], args: argparse.Namespace, run_dir: Path,
+    prepared_task_images: dict[str, str],
 ) -> None:
     """Build each content-addressed E2B template once before rollout fan-out."""
-    asyncio.run(
+    records = asyncio.run(
         prebuild_e2b_templates(
             rows,
             trials_dir=run_dir / "trials",
-            agent_import_path=PI_HARBOR_IMPORT_PATH,
-            agent_version=PINNED_PI_VERSION,
-            agent_provider=PI_AGENT_PROVIDER,
-            context_limit=args.max_seq_len,
-            output_limit=args.max_completion_tokens,
             trial_config=args.harbor_trial_config,
+            prepared_task_images=prepared_task_images,
             max_concurrency=args.template_concurrency,
-            tool_timeout_seconds=args.harness_tool_timeout_seconds,
         )
     )
-
+    bind_e2b_templates(rows, records)
 
 def run() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
     )
     args = parse_args()
+    if args.prepared_images is None:
+        raise ValueError("--prepared-images is required for isolated E2B rollouts")
+    prepared_task_images = load_prepared_task_images(args.prepared_images)
     validate_args(args)
     common.set_e2b_request_timeout(args.e2b_request_timeout)
     dataset = load_frozen_dataset(args.textworld_dataset)
@@ -178,7 +182,7 @@ def run() -> None:
     factory = rollout_fn_factory(args, run_dir)
 
     if args.sampling_only:
-        prebuild_templates(evaluation_rows, args, run_dir)
+        prebuild_templates(evaluation_rows, args, run_dir, prepared_task_images)
         common.run_sampling_only(
             args,
             factory,
@@ -192,7 +196,7 @@ def run() -> None:
 
     random.Random(args.shuffle_seed).shuffle(train_rows)
     train_rows = train_rows[: args.max_rows]
-    prebuild_templates([*train_rows, *evaluation_rows], args, run_dir)
+    prebuild_templates([*train_rows, *evaluation_rows], args, run_dir, prepared_task_images)
     config = build_config(args, run_dir=run_dir, row_count=len(train_rows))
     write_json(
         run_dir / "launch.json",

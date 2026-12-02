@@ -23,11 +23,9 @@ the rollout failure or changing its retry/discard classification. Missing
 required SDK retention support fails before proxy startup, not on a later
 failure path; there is no global-store fallback.
 
-The Harbor E2B transport default requires an E2B SDK that implements
-`E2B_HTTP_VERSION` (use the example pin, 2.55.0, compatible with the cookbook's
-`pyqwest==0.10.0`; E2B 2.56 instead requires pyqwest 0.12). Unsupported SDKs fail before sandbox
-creation rather than recording an unverified HTTP version. An empty variable
-uses the HTTP/1.1 default, just like an unset variable.
+The isolated Harbor E2B environment uses the validated E2B 2.62.0 SDK and
+`pyqwest==0.12.0`. It checks the SDK version and transport selection before
+starting a sandbox. An empty `E2B_HTTP_VERSION` uses the HTTP/1.1 default.
 
 Read `error.code` and `error.origin` before investigating. HTTP status alone
 does not identify a backend failure. Streaming can return HTTP 200 followed by

@@ -5,16 +5,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import sys
 from collections.abc import Callable
-from types import SimpleNamespace
+from contextlib import aclosing
+from functools import partial
 
 import pytest
 
 from fireworks.training.sdk import TITOError, TITOMetricSummary, TITOTrajectoryArtifact
 
-from training.examples.harbor_rl.sandboxes.daytona.artifacts import artifact_reader as daytona_reader
-from training.examples.harbor_rl.sandboxes.e2b.artifacts import artifact_reader as e2b_reader
+from training.examples.harbor_rl.sandboxes.e2b.artifacts import _e2b_stream
 from training.examples.harbor_rl.tito import _artifact_transfer
 from training.examples.harbor_rl.tito._artifact_transfer import (
     collect_trajectory,
@@ -29,20 +28,6 @@ from training.utils.rl.async_rl.errors import (
     DiscardTrajectoryError,
     RecoverableRolloutError,
 )
-
-
-class _DaytonaNotFoundError(Exception):
-    pass
-
-
-@pytest.fixture(autouse=True)
-def _stub_daytona_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    # These tests exercise the adapter with a fake Daytona filesystem.
-    monkeypatch.setitem(
-        sys.modules,
-        "daytona.common.errors",
-        SimpleNamespace(DaytonaNotFoundError=_DaytonaNotFoundError),
-    )
 
 
 def _artifact_files():
@@ -91,7 +76,7 @@ class Files:
         try:
             payload = self.files[path]
         except KeyError as exc:
-            raise _DaytonaNotFoundError(path) from exc
+            raise FileNotFoundError(path) from exc
 
         async def stream():
             try:
@@ -115,9 +100,18 @@ class Files:
 
 
 async def _receive(files, measurements, tmp_path):
+    async def stream(path):
+        source = await files.download_file_stream(path)
+        async with aclosing(source):
+            async for block in source:
+                yield block
+
+    async def reader(_environment, _timeout):
+        return stream
+
     return await collect_trajectory(
-        SimpleNamespace(_sandbox=SimpleNamespace(fs=files)),
-        daytona_reader,
+        None,
+        reader,
         trajectory_id="current-attempt",
         bundle_digest="expected-bundle",
         spool=tmp_path / "trajectory.tito",
@@ -431,8 +425,8 @@ def test_e2b_stream_uses_shared_retry_and_abandons_a_gone_sandbox(
     e2b = pytest.importorskip("e2b.exceptions")
 
     class E2BFiles(Files):
-        async def read(self, path, *, format, request_timeout):
-            assert format == "stream" and request_timeout > 0
+        async def read(self, path, *, format, request_timeout, user):
+            assert format == "stream" and request_timeout > 0 and user == "root"
             if sandbox_lost and path == SIDECAR_ARTIFACT_PATH:
                 self.calls.append(path)
                 raise e2b.SandboxNotFoundException("sandbox gone")
@@ -441,11 +435,13 @@ def test_e2b_stream_uses_shared_retry_and_abandons_a_gone_sandbox(
     async def run():
         artifact, payloads = _artifact_files()
         files = E2BFiles(payloads, fault="truncate_once")
-        environment = SimpleNamespace(_sandbox=SimpleNamespace(files=files))
+        async def reader(_environment, timeout):
+            return partial(_e2b_stream, files, timeout=timeout, user="root")
+
         timings = {}
         receive = collect_trajectory(
-            environment,
-            e2b_reader,
+            None,
+            reader,
             trajectory_id="current-attempt",
             bundle_digest="expected-bundle",
             spool=tmp_path / "trajectory.tito",

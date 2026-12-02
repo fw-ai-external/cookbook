@@ -23,6 +23,7 @@ from training.examples.harbor_rl.harnesses.pi import rollout as pi_rollout
 from training.examples.harbor_rl.harnesses.opencode import rollout
 from training.examples.harbor_rl.tito import sidecar as sidecar_runtime
 from training.examples.harbor_rl.tito import rollout as tito_rollout
+from training.examples.harbor_rl.tito._runtime_config import build_call_classifier
 from training.examples.harbor_rl.tito.trial import HarborTrialOutcome
 from training.utils.rl.rollout import RolloutRun, RolloutSample
 
@@ -110,7 +111,7 @@ def test_harbor_sampling_overrides_agent_requests_at_sampler_boundary(
             max_context_tokens=spec["max_context_tokens"],
             max_output_tokens=spec["max_output_tokens"],
             sampling_defaults=spec["sampling_defaults"],
-            call_classifier=sidecar_runtime.build_call_classifier(spec["call_classifier"]),
+            call_classifier=build_call_classifier(spec["call_classifier"]),
         )
         await sidecar.start()
         try:

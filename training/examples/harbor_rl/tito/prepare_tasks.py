@@ -50,25 +50,6 @@ _PYTHON_INSTALL = r"""RUN set -eu; \
    exit 1; \
  fi; \
 """
-# The sidecar interpreter is a venv over the task image's python3, so its
-# stdlib is the image's. `lzma` is checked explicitly because the sidecar
-# bundle ships LZMA-compressed: a base image built without liblzma would
-# otherwise fail per trial at bundle extraction instead of here, at build.
-_SIDECAR_PYTHON_INSTALL = r"""python3 -c 'import sys; assert sys.version_info >= (3, 10), sys.version'; \
- python3 -m venv /opt/fireworks-tito; \
- /opt/fireworks-tito/bin/python -m pip install --no-cache-dir \
-   aiohttp==3.14.3 \
-   httpx==0.28.1 \
-   urllib3==2.7.0 \
-   jinja2==3.1.6 \
-   tokenizers==0.22.2 \
-   transformers==5.10.4 \
-   numpy==2.4.6; \
- /opt/fireworks-tito/bin/python -c 'import aiohttp, httpx, jinja2, numpy, tokenizers, transformers, urllib3'; \
- /opt/fireworks-tito/bin/python -c 'import lzma'; \
-"""
-
-
 def _marker_instruction(marker: str) -> str:
     """Encode comment-style idempotence markers as portable Docker syntax."""
     if marker.lstrip().startswith("#"):
@@ -79,11 +60,11 @@ def _marker_instruction(marker: str) -> str:
     return marker
 
 
-def build_python_sidecar_suffix(*, marker: str, restore_user: str | None) -> str:
+def build_python_harness_suffix(*, marker: str, restore_user: str | None) -> str:
     """Build a Python-only image layer for a harness installed by Harbor."""
     suffix = (
         f"\n\n{_marker_instruction(marker)}\n"
-        f"USER root\n{_PYTHON_INSTALL}{_SIDECAR_PYTHON_INSTALL}true\n"
+        f"USER root\n{_PYTHON_INSTALL}true\n"
     )
     if restore_user is not None:
         suffix += f"USER {restore_user}\n"
@@ -101,7 +82,7 @@ def build_node_22_harness_suffix(
     suffix = (
         f"\n\n{_marker_instruction(marker)}\n"
         "USER root\n"
-        f"{_NODE_22_INSTALL}{_SIDECAR_PYTHON_INSTALL}{package_install}; \\\n"
+        f"{_NODE_22_INSTALL}{package_install}; \\\n"
         f" {version_check}\n"
     )
     if restore_user is not None:
@@ -293,7 +274,7 @@ def prepare_with_installer(
 
 __all__ = [
     "build_node_22_harness_suffix",
-    "build_python_sidecar_suffix",
+    "build_python_harness_suffix",
     "prepare_with_installer",
     "task_output_path",
 ]

@@ -20,15 +20,14 @@ so `-2.18` can match a `+2.18` reference. Both recipes make the copied scorer
 sign-sensitive and fail closed if the upstream scorer no longer has the known
 form.
 
-Install Harbor plus the example-only hash dependency. The E2B pin supports HTTP
-version selection and the cookbook's `pyqwest==0.10.0`; E2B 2.56 requires a
-different pyqwest version and must not be upgraded independently:
+Install Harbor, the E2B SDK that supports the isolated network policy, and
+the example-only hash dependency.
 
 ```bash
 cd training
 uv sync
 uv pip install --python .venv/bin/python \
-  'harbor[e2b]==0.21.0' 'e2b==2.55.0' 'dirhash>=0.5,<1'
+  'harbor[e2b]==0.21.0' 'e2b==2.62.0' 'dirhash>=0.5,<1'
 ```
 
 ## OpenCode serverless recipe
@@ -92,8 +91,11 @@ follows all successful backwards in the window.
 
 The input directory must be a materialized Harbor DABstep default split with
 its `.fw-ai-package-snapshot.json`. The recipe verifies all 450 tasks, freezes
-and shuffles their order, repairs the numeric scorer, and prepares Pi E2B
-images in ordered waves of 64 just before their first rollout. Four tasks from
+and shuffles their order, repairs the numeric scorer, and prepares E2B
+templates from prebuilt Pi images in waves of 64 just before their first rollout.
+Build the Pi task images in a separate build environment and load them on the
+runner. Pass `--prepared-images` a JSON object mapping task names to their image
+IDs or digest-pinned image references. Four tasks from
 the same split provide diagnostic evaluation and remain in training.
 
 ```bash
@@ -103,6 +105,7 @@ export WANDB_API_KEY=...  # only when --wandb-entity is set
 
 uv run python -m training.examples.harbor_rl.train_pi \
   --harbor-dataset ./datasets/dabstep \
+  --prepared-images ./datasets/prepared-images.json \
   --run-dir ./runs/dabstep-pi \
   --shuffle-seed 42 \
   --base-model accounts/example/models/policy \
