@@ -19,9 +19,50 @@ _ARTIFACT_EXECUTOR = ThreadPoolExecutor(
 )
 _DRAIN_TIMEOUT_SECONDS = 300.0
 _DEFAULT_MAX_TASKS_PER_WORKER = 256
+_CLOSED_ERROR = "artifact process pool is closed"
 
 
 class ArtifactProcessPool:
+    """Process up to two completed artifacts concurrently for a Harbor rollout."""
+
+    def __init__(
+        self, *, max_tasks_per_worker: int = _DEFAULT_MAX_TASKS_PER_WORKER
+    ) -> None:
+        self._workers = (
+            _ArtifactWorker(max_tasks_per_worker=max_tasks_per_worker),
+            _ArtifactWorker(max_tasks_per_worker=max_tasks_per_worker),
+        )
+        self._idle_workers = list(self._workers)
+        self._capacity = asyncio.Semaphore(len(self._workers))
+        self._closed = False
+
+    async def run(
+        self, function: Callable[..., _Result], *args: Any, **kwargs: Any
+    ) -> _Result:
+        if self._closed:
+            raise RuntimeError(_CLOSED_ERROR)
+        async with self._capacity:
+            if self._closed:
+                raise RuntimeError(_CLOSED_ERROR)
+            # Reuse the most recently returned worker. The second process
+            # starts only when artifact conversions overlap.
+            worker = self._idle_workers.pop()
+            try:
+                return await worker.run(function, *args, **kwargs)
+            finally:
+                self._idle_workers.append(worker)
+
+    async def aclose(self) -> None:
+        self._closed = True
+        results = await asyncio.gather(
+            *(worker.aclose() for worker in self._workers), return_exceptions=True
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+
+
+class _ArtifactWorker:
     """Own a bounded CPU process for complete artifact-to-rollout conversion.
 
     Submit paths and small trial metadata, not decoded artifacts. The worker
@@ -54,7 +95,7 @@ class ArtifactProcessPool:
         broken_retries = 0
         while True:
             if self._closed:
-                raise RuntimeError("artifact process pool is closed")
+                raise RuntimeError(_CLOSED_ERROR)
             executor = self._ensure_executor()
             try:
                 value = await self._run_once(executor, function, *args, **kwargs)
