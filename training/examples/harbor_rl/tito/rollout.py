@@ -116,7 +116,7 @@ async def run_with_fresh_trajectory_retries(
         trial_events.record_trial_attempt()
         try:
             return await operation(attempt)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, UserConfigError):
             raise
         except DiscardTrajectoryError as exc:
             trial_events.record_trial_discarded(exc.code)

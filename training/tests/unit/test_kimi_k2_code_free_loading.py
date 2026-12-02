@@ -1,4 +1,4 @@
-"""Actual renderer/recipe entrypoints and older-SDK fallback on pinned plain data."""
+"""Exercise the renderer and recipe entry points on pinned plain data."""
 
 from __future__ import annotations
 
@@ -17,10 +17,11 @@ from tiktoken.load import load_tiktoken_bpe
 from transformers import AutoTokenizer, dynamic_module_utils
 
 from training.renderer import _tokenizer_utils as renderer
-from training.utils import _kimi_k2_tokenizer_snapshot, kimi_k2_tokenizer as installed, tokenizers as recipes
+from fireworks.training.sdk.kimi_k2_tokenizer import TikTokenTokenizer
+
+from training.utils import tokenizers as recipes
 from training.kimi_k2_identity import BASE, PROFILE_KEY, PROFILES, THINKING, COOKBOOK_THINKING_REVISION
 from training.utils.kimi_native_tokenizer import KIMI_K3_K31_PAT_STR
-from training.tests._tokenizer_identity_snapshot_generator import generate_k2_snapshot_text
 
 
 @pytest.fixture(scope="module", params=list(PROFILES))
@@ -54,15 +55,6 @@ def data(request: pytest.FixtureRequest) -> tuple[str, Path, Any]:
     return key, source, oracle
 
 
-@pytest.fixture(params=["sdk", "missing-sdk", "old-sdk"])
-def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
-    if request.param == "missing-sdk":
-        monkeypatch.setattr(installed, "_load_sdk_module", lambda: None)
-    elif request.param == "old-sdk":
-        monkeypatch.setattr(installed, "_load_sdk_module", lambda: SimpleNamespace(KIMI_K2_TOKENIZER_CAPABILITY="old"))
-    return request.param
-
-
 def load(boundary: str, source: str) -> Any:
     if boundary == "renderer":
         return renderer.get_tokenizer(source)
@@ -70,21 +62,16 @@ def load(boundary: str, source: str) -> Any:
 
 
 @pytest.fixture
-def reader_probe(backend: str, monkeypatch: pytest.MonkeyPatch) -> str:
-    """Keep source resolution, digest checks and SDK selection real; skip BPE construction."""
+def reader_probe(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Keep source resolution, digest checks and SDK dispatch real; skip BPE construction."""
 
     def construct(cls: type, root: Path, **kwargs: Any) -> SimpleNamespace:
         assert kwargs["trust_remote_code"] is False
         assert kwargs["local_files_only"] is True
         return SimpleNamespace(reader=cls.__module__, profile=kwargs[PROFILE_KEY], directory=root.resolve())
 
-    readers = [_kimi_k2_tokenizer_snapshot.TikTokenTokenizer]
-    sdk_reader = getattr(installed._load_sdk_module(), "TikTokenTokenizer", None)
-    if sdk_reader is not None:
-        readers.append(sdk_reader)
-    for reader in readers:
-        monkeypatch.setattr(reader, "from_pretrained", classmethod(construct))
-    return "fireworks.training.sdk.kimi_k2_tokenizer" if backend == "sdk" else _kimi_k2_tokenizer_snapshot.__name__
+    monkeypatch.setattr(TikTokenTokenizer, "from_pretrained", classmethod(construct))
+    return TikTokenTokenizer.__module__
 
 
 @pytest.mark.parametrize("boundary", ["renderer", "recipe"])
@@ -142,7 +129,6 @@ def test_real_loaders_ignore_checkpoint_code_and_folder_spelling(
 @pytest.mark.parametrize("boundary", ["renderer", "recipe"])
 def test_saved_bundles_work_without_checkpoint_python(
     data: tuple[str, Path, Any],
-    backend: str,
     boundary: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -158,10 +144,7 @@ def test_saved_bundles_work_without_checkpoint_python(
     renderer._get_hf_tokenizer.cache_clear()
     original = load(boundary, str(inputs))
     assert not marker.exists()
-    expected_module = (
-        "fireworks.training.sdk.kimi_k2_tokenizer" if backend == "sdk" else _kimi_k2_tokenizer_snapshot.__name__
-    )
-    assert type(original).__module__ == expected_module
+    assert isinstance(original, TikTokenTokenizer)
     for text in ["Hello 世界🙂\n", "[BOS]<think>x</think>[EOS]", "<|media_begin|>"]:
         for allow in [False, True]:
             ids = oracle.encode(text, allowed_special="all" if allow else set(), disallowed_special=())
@@ -230,21 +213,8 @@ def test_canonical_sources_keep_component_pins(
     renderer._get_hf_tokenizer.cache_clear()
 
 
-def test_import_failures_are_not_silently_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
-    error = ModuleNotFoundError("transitive dependency missing", name="tiktoken")
-
-    def fail(_name: str) -> None:
-        raise error
-
-    monkeypatch.setattr(installed.importlib, "import_module", fail)
-    with pytest.raises(ModuleNotFoundError) as raised:
-        installed._load_sdk_module()
-    assert raised.value is error
-
-
 @pytest.mark.parametrize("revision", [None, "", "mirror-owned-revision"])
 def test_thinking_base_preserves_foreign_tokenizer_revision(
-    backend: str,
     revision: str | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -299,18 +269,3 @@ def test_explicit_tokenizer_profile_precedes_local_base(
         )
     finally:
         renderer._get_hf_tokenizer.cache_clear()
-
-
-def test_generated_snapshots_match_sdk_source() -> None:
-    public = Path(__file__).resolve().parents[4]
-    sdk = public / "python-sdk/src/fireworks/training/sdk"
-    if not sdk.is_dir():
-        # The external Cookbook distribution has no sibling SDK source checkout.
-        return
-    for source, target, identity in [
-        ("kimi_k2_identity.py", "kimi_k2_identity.py", True),
-        ("kimi_k2_tokenizer.py", "_kimi_k2_tokenizer_snapshot.py", False),
-    ]:
-        expected = generate_k2_snapshot_text((sdk / source).read_text(), identity=identity)
-        folder = "cookbook/training" if identity else "cookbook/training/utils"
-        assert (public / folder / target).read_text() == expected

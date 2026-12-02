@@ -25,7 +25,9 @@ def test_loader_imports_have_no_cycle_or_new_sdk_requirement(renderer_first: boo
         f"for name in {modules!r}: importlib.import_module(name)\n"
         "import training.utils.tokenizers as loaders\n"
         "import training.tokenizer_identity as identity\n"
-        "assert loaders.requires_code_free_tokenizer_loading.__module__ == 'training.tokenizer_identity'\n"
+        "from fireworks.training.sdk import tokenizer_identity as sdk_identity\n"
+        "assert loaders.requires_code_free_tokenizer_loading is identity.requires_code_free_tokenizer_loading\n"
+        "assert identity.requires_code_free_tokenizer_loading is sdk_identity.requires_code_free_tokenizer_loading\n"
         "assert identity.is_deepseek_v4_tokenizer_source(None) is False\n"
         "print('OK')\n"
     )

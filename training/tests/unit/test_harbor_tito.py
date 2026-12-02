@@ -715,6 +715,12 @@ def test_context_limit_is_shared_by_inference_and_training_retention(
 
 @pytest.mark.parametrize("configured,expected", [(None, "1.1"), ("", "1.1"), ("1.1", "1.1"), ("2", "2")])
 def test_e2b_transport_default_and_explicit_override(monkeypatch, tmp_path, configured, expected) -> None:
+    monkeypatch.setattr(e2b_config, "require_e2b_versions", lambda: None)
+    monkeypatch.setitem(
+        sys.modules,
+        "e2b.connection_config",
+        SimpleNamespace(resolve_http_version=lambda: os.environ["E2B_HTTP_VERSION"]),
+    )
     monkeypatch.delenv("E2B_HTTP_VERSION", raising=False)
     if configured is not None:
         monkeypatch.setenv("E2B_HTTP_VERSION", configured)
@@ -747,11 +753,12 @@ def test_unsupported_e2b_sdk_does_not_claim_transport_selection(monkeypatch, tmp
     assert "E2B_HTTP_VERSION" not in os.environ
 
 
-def test_installed_e2b_sdk_reads_the_selected_environment(monkeypatch) -> None:
-    from e2b import connection_config as config
+@pytest.mark.parametrize("http_version", ["1.1", "2"])
+def test_installed_e2b_sdk_reads_the_selected_environment(monkeypatch: pytest.MonkeyPatch, http_version: str) -> None:
+    config = pytest.importorskip("e2b.connection_config")
 
-    monkeypatch.setenv("E2B_HTTP_VERSION", "1.1")
-    assert config.resolve_http_version() == "1.1"
+    monkeypatch.setenv("E2B_HTTP_VERSION", http_version)
+    assert config.resolve_http_version() == http_version
 
 
 def test_full_sequence_router_replay_enables_incremental_prompt_capture(monkeypatch, tmp_path) -> None:
@@ -967,8 +974,8 @@ def test_moe_sampling_only_sidecar_starts_and_closes_on_trajectory_failure(
     assert FakeSampler.instance.closed
     # Checked after serve() so a missing or failed policy check cannot be
     # hidden by the expected RuntimeError.
-    assert [request.get("lineage_mode") for request in policy_requests] == ["tree"]
-    assert len(built_policies) == len(sidecar_policies) == 1
+    assert len(policy_requests) == len(built_policies) == len(sidecar_policies) == 1
+    assert "lineage_mode" not in policy_requests[0]
     assert sidecar_policies[0] is built_policies[0]
 
 
@@ -1194,6 +1201,7 @@ def test_only_local_docker_trial_starts_are_paced(
 ) -> None:
     setup = _setup(tmp_path)
     if environment == "e2b":
+        monkeypatch.setattr(e2b_config, "require_e2b_versions", lambda: None)
         monkeypatch.setenv("E2B_HTTP_VERSION", "1.1")
         monkeypatch.setitem(
             sys.modules,
@@ -1715,6 +1723,17 @@ def test_parser_failure_is_discarded_without_fresh_trajectory_retries() -> None:
     assert attempts == [0]
 
 
+def test_user_config_error_escapes_without_retry_or_discard() -> None:
+    from training.utils.errors import UserConfigError
+
+    async def operation(attempt):
+        assert attempt == 0
+        raise UserConfigError("invalid Harbor setup")
+
+    with pytest.raises(UserConfigError, match="invalid Harbor setup"):
+        asyncio.run(tito_rollout.run_with_fresh_trajectory_retries(operation, task_name="test", retries=3))
+
+
 def test_missing_or_corrupt_collected_artifact_is_retryable(tmp_path) -> None:
     with pytest.raises(RecoverableRolloutError, match="did not collect"):
         harbor_adapter._load_sidecar_artifact(tmp_path / "artifacts/tito/compact")
@@ -1916,7 +1935,9 @@ def test_e2b_sidecar_readiness_timeout_requires_exact_wrapped_traceback() -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize("debug_enabled", [True, False])
 async def test_e2b_retains_enabled_tito_debug_artifacts(tmp_path, debug_enabled) -> None:
-    # lazy: the E2B stage is only needed for this transport test.
+    pytest.importorskip("e2b")
+    pytest.importorskip("harbor")
+    # lazy: this integration test needs the optional E2B and Harbor packages.
     from training.examples.harbor_rl.sandboxes.e2b.tito import E2BTitoStage
 
     fetched = []

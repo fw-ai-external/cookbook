@@ -119,6 +119,7 @@ async def test_service_failure_releases_private_launch_file(monkeypatch, tmp_pat
 
 
 def test_isolated_launch_spec_never_enters_harbor_config(tmp_path):
+    pytest.importorskip("harbor")
     from training.examples.harbor_rl.tito import trial
 
     harbor = trial._require_harbor()
@@ -344,6 +345,7 @@ async def test_isolated_runtime_seals_each_harness(
     from importlib import import_module
     from types import SimpleNamespace
 
+    pytest.importorskip("harbor")
     from harbor.models.agent.context import AgentContext
 
     from training.examples.harbor_rl.tito import harness
@@ -411,6 +413,7 @@ async def test_harness_owns_terminal_seal_through_repeated_cancellation(
 ):
     import asyncio
 
+    pytest.importorskip("harbor")
     from training.examples.harbor_rl.harnesses.pi.agent import ConfigurablePi
     from training.examples.harbor_rl.tito import harness
 
@@ -549,6 +552,7 @@ async def test_isolated_mini_swe_checks_baked_version_before_opening(
 ):
     from types import SimpleNamespace
 
+    pytest.importorskip("harbor")
     from training.examples.harbor_rl.harnesses.mini_swe.agent import (
         ConfigurableMiniSweAgent,
     )
@@ -655,6 +659,7 @@ def test_docker_isolation_rejects_out_of_scope_compose_service(tmp_path, field):
 def test_docker_isolation_compose_excludes_original_task_file_and_env(
     tmp_path, monkeypatch
 ):
+    pytest.importorskip("harbor")
     from harbor.environments.docker.docker import DockerEnvironment
 
     from training.examples.harbor_rl.sandboxes.docker.isolated import (

@@ -183,5 +183,7 @@ def test_text_config_context_restricts_unknown_bytes(staged: Path, tmp_path: Pat
     ],
 )
 def test_hub_restriction_and_semantic_identity_are_separate(etag: str) -> None:
-    assert identity._identity._metadata_decision(None, etag, include_v41=True) is True
-    assert identity._identity._metadata_decision(None, etag) is False
+    from fireworks.training.sdk import tokenizer_identity
+
+    assert tokenizer_identity._metadata_decision(None, etag, include_v41=True) is True
+    assert tokenizer_identity._metadata_decision(None, etag) is False
