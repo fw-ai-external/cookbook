@@ -108,29 +108,38 @@ def load_sidecar_tokenizer(path: str | Path, *, renderer_name: str | None = None
     renderers whose prompt contract ships as reviewed package source rather
     than as a hash-pinned artifact or a chat template.
     """
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
-
-    root = Path(path)
-    if not (root / "tokenizer.json").is_file():
-        raise ValueError(f"TITO sidecar bundle is missing tokenizer.json: {root}")
-    tokenizer = TokenizersBackend.from_pretrained(
-        root,
-        local_files_only=True,
-        trust_remote_code=False,
-    )
-    chat_template = getattr(tokenizer, "chat_template", None)
-    artifacts = {}
+    tokenizer = _load_sidecar_bundle_tokenizer(path)
     certification = None
     if renderer_name is not None:
         # lazy: registry imports this module; resolve after it has initialized.
         from training.renderer.tito.registry import get_tito_renderer_certification
 
         certification = get_tito_renderer_certification(renderer_name, tokenizer)
-        artifacts = renderer_artifacts(tokenizer, certification)
+    _require_sidecar_tokenizer_contract(tokenizer, certification)
+    return tokenizer
+
+
+def _load_sidecar_bundle_tokenizer(path: str | Path) -> Any:
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+    root = Path(path)
+    if not (root / "tokenizer.json").is_file():
+        raise ValueError(f"TITO sidecar bundle is missing tokenizer.json: {root}")
+    return TokenizersBackend.from_pretrained(
+        root, local_files_only=True, trust_remote_code=False
+    )
+
+
+def _require_sidecar_tokenizer_contract(
+    tokenizer: Any, certification: TITORendererCertification | None
+) -> None:
+    chat_template = getattr(tokenizer, "chat_template", None)
+    artifacts = (
+        renderer_artifacts(tokenizer, certification) if certification is not None else {}
+    )
     packaged_contract = certification is not None and certification.packaged_contract
     if not chat_template and not artifacts and not packaged_contract:
         raise ValueError("TITO sidecar tokenizer has no bundled chat template")
-    return tokenizer
 
 
 def _tokenizer_fingerprint(tokenizer: Any) -> str:

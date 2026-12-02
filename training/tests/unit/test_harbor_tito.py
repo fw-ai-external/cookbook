@@ -327,7 +327,7 @@ import sys
 from pathlib import Path
 
 from training.examples.harbor_rl.tito import sidecar
-from training.renderer import tito as renderer_runtime
+from training.renderer.tito import registry as renderer_runtime
 
 
 class UnusedRenderer:
@@ -356,8 +356,7 @@ for name, relative in {
 sidecar.SIDECAR_BUNDLE_ROOT = str(bundle_root)
 (run_root / "logs").mkdir(parents=True)
 (run_root / "terminal.json").write_text(json.dumps({"status": "completed"}))
-renderer_runtime.load_sidecar_tokenizer = lambda path, **_kwargs: Path(path)
-renderer_runtime.build_sidecar_tito_renderer = lambda _tokenizer, name: UnusedRenderer(name)
+renderer_runtime._load_sidecar_tito_runtime = lambda path, name: (Path(path), UnusedRenderer(name))
 with socket.socket() as listener:
     listener.bind(("127.0.0.1", 0))
     os.environ[sidecar.SIDECAR_PORT_ENV] = str(listener.getsockname()[1])
@@ -867,7 +866,7 @@ def test_moe_sampling_only_sidecar_starts_and_closes_on_trajectory_failure(
     monkeypatch, tmp_path
 ) -> None:
     from training.examples.harbor_rl.tito import _ingress
-    from training.renderer import tito as renderer_runtime
+    from training.renderer.tito import registry as renderer_runtime
 
     bundle_root = tmp_path / "bundle"
     bundle = _fake_bundle(bundle_root)
@@ -933,11 +932,10 @@ def test_moe_sampling_only_sidecar_starts_and_closes_on_trajectory_failure(
     monkeypatch.setenv(sidecar_runtime.SIDECAR_PORT_ENV, "18790")
     monkeypatch.setattr(training_sdk, "DeploymentSampler", FakeSampler)
     monkeypatch.setattr(_ingress, "HarborTITOSidecar", FakeSidecar)
-    monkeypatch.setattr(renderer_runtime, "load_sidecar_tokenizer", lambda _path, **_kwargs: object())
     monkeypatch.setattr(
         renderer_runtime,
-        "build_sidecar_tito_renderer",
-        lambda *_args, **_kwargs: object(),
+        "_load_sidecar_tito_runtime",
+        lambda _path, _name: (object(), object()),
     )
 
     with recipe_common.deployment_rollout_setup(

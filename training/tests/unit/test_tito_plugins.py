@@ -87,12 +87,16 @@ def test_unknown_renderer_still_fails_closed(package_root) -> None:
         tito_registry.get_tito_renderer_certification("other_model", object())
 
 
-def test_extension_may_not_shadow_a_builtin(package_root) -> None:
+def test_extension_may_not_shadow_a_builtin(package_root, monkeypatch) -> None:
     builtin_name = next(iter(tito_registry._TITO_CERTIFICATION_BY_RENDERER))
     register_tito_extension(_extension(package_root, builtin_name))
 
     with pytest.raises(ValueError, match="may not redefine built-in"):
         tito_registry.get_tito_renderer_certification("other_model", object())
+
+    monkeypatch.setattr(tito_shared, "_load_sidecar_bundle_tokenizer", lambda _: object())
+    with pytest.raises(ValueError, match="may not redefine built-in"):
+        tito_registry._load_sidecar_tito_runtime(package_root, "other_model")
 
 
 def test_conflicting_extensions_are_rejected(package_root, tmp_path) -> None:

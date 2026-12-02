@@ -12,6 +12,7 @@ is rejected rather than silently ignored.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fireworks.training.sdk import TITORenderer
@@ -233,3 +234,13 @@ def build_sidecar_tito_renderer(
     """Build a renderer admitted to the lightweight agent-sidecar runtime."""
     certification = get_tito_renderer_certification(renderer_name, tokenizer)
     return certification.renderer_factory(tokenizer, certification)
+
+
+def _load_sidecar_tito_runtime(
+    path: Path, renderer_name: str
+) -> tuple[Any, TITORenderer]:
+    """Verify the loaded tokenizer once before building its renderer."""
+    tokenizer = shared._load_sidecar_bundle_tokenizer(path)
+    certification = get_tito_renderer_certification(renderer_name, tokenizer)
+    shared._require_sidecar_tokenizer_contract(tokenizer, certification)
+    return tokenizer, certification.renderer_factory(tokenizer, certification)
