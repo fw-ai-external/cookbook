@@ -1092,7 +1092,7 @@ wheels = [
 
 [[package]]
 name = "fireworks-training-cookbook"
-version = "2026.12.2.1"
+version = "2026.12.2.2"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
