@@ -9,15 +9,32 @@ from training.renderer.tito.glm52 import GLM52TITORenderer
 from training.renderer.tito.shared import TITORendererCertification
 
 GLM53_FLASH_RENDERER_NAME = "glm53_flash_preserve_thinking"
+REASONING_EFFORTS = ("low", "high", "max")
 GLM53_FLASH_REPOSITORY = "zai-org/GLM-5.3-Flash"
 GLM53_FLASH_REVISION = "690b705278a3a58e538fcb37c2ca8b5f9511213c"
 GLM53_FLASH_TOKENIZER_FINGERPRINT = "3ca8f70498142219fa2bf835e20440c32a58d63624a96e05024ce6881ab3b6bf"
 
 
 class GLM53FlashTITORenderer(GLM52TITORenderer):
-    def __init__(self, tokenizer: Any, *, certification: TITORendererCertification) -> None:
-        super().__init__(tokenizer, certification=certification)
-        self.renderer_id = GLM53_FLASH_RENDERER_NAME
+    def __init__(
+        self,
+        tokenizer: Any,
+        *,
+        certification: TITORendererCertification,
+        reasoning_effort: str = "max",
+    ) -> None:
+        if reasoning_effort not in REASONING_EFFORTS:
+            raise ValueError(
+                "GLM-5.3 Flash reasoning_effort must be one of "
+                + ", ".join(REASONING_EFFORTS)
+                + f"; got {reasoning_effort!r}"
+            )
+        super().__init__(tokenizer, certification=certification, reasoning_effort=reasoning_effort)
+        self.renderer_id = (
+            next(iter(certification.renderer_names))
+            if len(certification.renderer_names) == 1
+            else GLM53_FLASH_RENDERER_NAME
+        )
 
     def prepare_incremental_prompt(self, *args: Any, **kwargs: Any) -> None:
         return None
@@ -50,3 +67,35 @@ class GLM53FlashTITORenderer(GLM52TITORenderer):
                 ):
                     continue
             raise TITOError("tito_invalid_request", 400, "GLM-5.3 Flash TITO supports text only")
+
+
+def _build_renderer(reasoning_effort: str):
+    def factory(tokenizer: Any, certification: TITORendererCertification) -> GLM53FlashTITORenderer:
+        return GLM53FlashTITORenderer(
+            tokenizer,
+            certification=certification,
+            reasoning_effort=reasoning_effort,
+        )
+
+    return factory
+
+
+def glm53_flash_certifications() -> tuple[TITORendererCertification, ...]:
+    certifications = [
+        TITORendererCertification(
+            certification_id="glm-5.3-flash-preserved@690b7052-full-history-v1",
+            renderer_names=frozenset({GLM53_FLASH_RENDERER_NAME}),
+            tokenizer_fingerprint=GLM53_FLASH_TOKENIZER_FINGERPRINT,
+            renderer_factory=_build_renderer("max"),
+        )
+    ]
+    for effort in REASONING_EFFORTS:
+        certifications.append(
+            TITORendererCertification(
+                certification_id=f"glm-5.3-flash-preserved@690b7052-{effort}-full-history-v1",
+                renderer_names=frozenset({f"{GLM53_FLASH_RENDERER_NAME}_{effort}"}),
+                tokenizer_fingerprint=GLM53_FLASH_TOKENIZER_FINGERPRINT,
+                renderer_factory=_build_renderer(effort),
+            )
+        )
+    return tuple(certifications)
