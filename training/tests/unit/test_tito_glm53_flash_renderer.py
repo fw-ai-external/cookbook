@@ -126,3 +126,47 @@ def test_rejects_nonobject_historical_arguments(flash: tuple[Any, GLM53FlashTITO
     with pytest.raises(TITOError, match="must be JSON objects") as error:
         renderer.render_conversation_tokens(request)
     assert error.value.status == 400
+
+
+@pytest.mark.parametrize("effort", ["low", "high", "max"])
+def test_reasoning_effort_variants_match_hf_template(flash: tuple[Any, GLM53FlashTITORenderer], effort: str) -> None:
+    tokenizer, default_renderer = flash
+    renderer_name = f"{GLM53_FLASH_RENDERER_NAME}_{effort}"
+    renderer = build_sidecar_tito_renderer(tokenizer, renderer_name)
+    assert isinstance(renderer, GLM53FlashTITORenderer)
+    assert renderer.renderer_id == renderer_name
+    assert renderer.reasoning_effort == effort
+
+    messages = _history()
+    expected = copy.deepcopy(messages)
+    expected[1]["content"] = ""
+    for call in expected[1]["tool_calls"]:
+        call["function"]["arguments"] = json.loads(call["function"]["arguments"])
+    ids = tokenizer.apply_chat_template(
+        expected,
+        tools=[TOOL],
+        tokenize=True,
+        return_dict=False,
+        add_generation_prompt=True,
+        clear_thinking=False,
+        reasoning_effort=effort,
+    )
+    request = TITOChatRequest.from_openai({"messages": messages, "tools": [TOOL]})
+    rendered = tuple(renderer.render_conversation_tokens(request))
+    assert rendered == tuple(ids)
+    text = tokenizer.decode(rendered, skip_special_tokens=False)
+    assert f"<|system|>Reasoning Effort: {effort.capitalize()}" in text
+    assert renderer.render_contract_id(request) != default_renderer.render_contract_id(request)
+    if effort != "max":
+        assert rendered != tuple(default_renderer.render_conversation_tokens(request))
+
+
+def test_rejects_unknown_reasoning_effort(flash: tuple[Any, GLM53FlashTITORenderer]) -> None:
+    tokenizer, renderer = flash
+    cert = build_sidecar_tito_renderer(tokenizer, GLM53_FLASH_RENDERER_NAME)
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        GLM53FlashTITORenderer(
+            tokenizer,
+            certification=type("C", (), {"certification_id": cert.certification_id, "tokenizer_fingerprint": cert.tokenizer_fingerprint, "renderer_names": frozenset({GLM53_FLASH_RENDERER_NAME})})(),
+            reasoning_effort="medium",
+        )

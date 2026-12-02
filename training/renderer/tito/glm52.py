@@ -46,11 +46,13 @@ class GLM52TITORenderer:
         tokenizer: Any,
         *,
         certification: TITORendererCertification,
+        reasoning_effort: str = "max",
     ) -> None:
         self.tokenizer = tokenizer
         self.renderer_id = GLM52_RENDERER_NAME
         self.certification_id = certification.certification_id
         self.tokenizer_fingerprint = certification.tokenizer_fingerprint
+        self.reasoning_effort = reasoning_effort
         self._user_token = self._single_token("<|user|>")
         self._observation_token = self._single_token("<|observation|>")
         self._stop = (self._user_token, self._observation_token)
@@ -120,7 +122,7 @@ class GLM52TITORenderer:
             tokenize=tokenize,
             add_generation_prompt=add_generation_prompt,
             clear_thinking=False,
-            reasoning_effort="max",
+            reasoning_effort=self.reasoning_effort,
         )
 
     def _render(self, request: TITOChatRequest) -> tuple[int, ...]:
