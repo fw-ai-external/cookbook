@@ -6,14 +6,16 @@ import asyncio
 import hashlib
 import json
 import sys
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
 
-from fireworks.training.sdk import TITOMetricSummary, TITOTrajectoryArtifact
+from fireworks.training.sdk import TITOError, TITOMetricSummary, TITOTrajectoryArtifact
 
 from training.examples.harbor_rl.sandboxes.daytona.artifacts import artifact_reader as daytona_reader
 from training.examples.harbor_rl.sandboxes.e2b.artifacts import artifact_reader as e2b_reader
+from training.examples.harbor_rl.tito import _artifact_transfer
 from training.examples.harbor_rl.tito._artifact_transfer import (
     collect_trajectory,
     decode_artifact,
@@ -210,14 +212,13 @@ def test_bad_receipts_never_publish_a_committed_file(
     asyncio.run(run())
 
 
-def test_current_cookbook_loads_an_artifact_with_published_sdk_decoder(monkeypatch):
+def test_stream_decoder_checks_an_unverified_artifact() -> None:
     artifact, payloads = _artifact_files()
     chunks = [payloads[SIDECAR_ARTIFACT_PATH]]
     manifest = json.loads(payloads[SIDECAR_ARTIFACT_MANIFEST_PATH])
-    monkeypatch.delattr(TITOTrajectoryArtifact, "unpack_stream")
     assert decode_artifact(chunks, manifest) == artifact
-    with pytest.raises(ValueError, match="checksum mismatch"):
-        decode_artifact([chunks[0][:-1] + bytes([chunks[0][-1] ^ 1])], manifest)
+    with pytest.raises(TITOError, match="checksum does not match manifest"):
+        decode_artifact(chunks, {**manifest, "sha256": "0" * 64})
 
 
 def test_running_materializer_drains_before_cancellation_releases_workspace(tmp_path):
@@ -326,29 +327,28 @@ def test_missing_stream_hook_preserves_the_original_agent_error(tmp_path, except
 @pytest.mark.parametrize(
     ("transform", "limit", "message"),
     [
+        (lambda data: b"X" + data[1:], 1024 * 1024, "missing TITO artifact magic/version"),
         (lambda data: data + b"x", 1024 * 1024, "trailing bytes"),
         (lambda data: data[:-1], 1024 * 1024, "incomplete"),
         (lambda data: data, 16, "expanded size"),
     ],
 )
-def test_old_sdk_still_requires_bounded_compression(
-    monkeypatch, transform, limit, message
-):
-    from training.examples.harbor_rl.tito import _artifact_transfer
-
+def test_stream_decoder_requires_bounded_compression(
+    monkeypatch: pytest.MonkeyPatch,
+    transform: Callable[[bytes], bytes],
+    limit: int,
+    message: str,
+) -> None:
     _, payloads = _artifact_files()
     encoded = transform(payloads[SIDECAR_ARTIFACT_PATH])
     manifest = json.loads(payloads[SIDECAR_ARTIFACT_MANIFEST_PATH])
     manifest.update(bytes=len(encoded), sha256=hashlib.sha256(encoded).hexdigest())
-    monkeypatch.delattr(TITOTrajectoryArtifact, "unpack_stream")
     monkeypatch.setattr(_artifact_transfer, "MAX_EXPANDED_ARTIFACT_BYTES", limit)
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(TITOError, match=message):
         decode_artifact([encoded], manifest)
 
 
 def test_retries_a_stalled_manifest_and_payload_separately(monkeypatch, tmp_path):
-    from training.examples.harbor_rl.tito import _artifact_transfer
-
     class StallOnce(Files):
         async def download_file_stream(self, path, **kwargs):
             stream = await super().download_file_stream(path, **kwargs)

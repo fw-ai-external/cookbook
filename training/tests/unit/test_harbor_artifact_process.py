@@ -3,6 +3,7 @@
 from training.tests._replay_refs import replay_refs, replay_rows
 import asyncio
 import hashlib
+import inspect
 import json
 import multiprocessing
 import os
@@ -125,6 +126,11 @@ def test_worker_crash_does_not_fail_queued_trials(pool, tmp_path):
         assert len(set(pids)) == 1
 
     asyncio.run(check())
+
+
+def test_default_artifact_worker_recycle_interval() -> None:
+    interval = inspect.signature(ArtifactProcessPool).parameters["max_tasks_per_worker"]
+    assert interval.default == 256
 
 
 def test_worker_is_recycled_before_unbounded_artifact_growth():

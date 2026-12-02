@@ -11,7 +11,6 @@ import os
 import re
 import shutil
 import time
-import zlib
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing
@@ -23,7 +22,6 @@ from weakref import WeakValueDictionary
 from fireworks.training.sdk import TITOTrajectoryArtifact
 
 from training.examples.harbor_rl.sandboxes._files import (
-    CHUNK_BYTES,
     ArtifactReader,
     ArtifactReaderFactory,
     ArtifactSourceUnavailable,
@@ -87,65 +85,15 @@ def read_manifest(payload: bytes) -> dict[str, Any]:
     return manifest
 
 
-def _check_legacy_compression(encoded: bytearray) -> None:
-    # SDKs before unpack_stream inflate the whole payload. Check the v1
-    # framing and expansion limit without retaining any plaintext first.
-    magic = b"TITOART\x01"
-    if not encoded.startswith(magic):
-        raise ValueError("missing TITO artifact magic/version")
-    inflater = zlib.decompressobj()
-    expanded = 0
-    wire = memoryview(encoded)
-    for offset in range(len(magic), len(wire), CHUNK_BYTES):
-        pending = wire[offset : offset + CHUNK_BYTES]
-        while pending:
-            if inflater.eof:
-                raise ValueError(
-                    "trailing bytes after TITO artifact compression stream"
-                )
-            block = inflater.decompress(
-                pending, min(CHUNK_BYTES, MAX_EXPANDED_ARTIFACT_BYTES - expanded + 1)
-            )
-            expanded += len(block)
-            if expanded > MAX_EXPANDED_ARTIFACT_BYTES:
-                raise ValueError("TITO artifact expanded size exceeds limit")
-            if inflater.unused_data:
-                raise ValueError(
-                    "trailing bytes after TITO artifact compression stream"
-                )
-            pending = inflater.unconsumed_tail
-    if not inflater.eof:
-        raise ValueError("incomplete TITO artifact compression stream")
-
-
 def decode_artifact(
     chunks: Iterable[bytes], manifest: Mapping[str, Any], *, verified: bool = False
 ) -> TITOTrajectoryArtifact:
-    expected_sha256 = None if verified else manifest["sha256"]
-    stream_unpack = getattr(TITOTrajectoryArtifact, "unpack_stream", None)
-    if stream_unpack is None:
-        # The Cookbook's declared SDK minimum predates the incremental codec.
-        encoded = bytearray()
-        for block in chunks:
-            if len(block) > manifest["bytes"] - len(encoded):
-                raise ValueError("TITO sidecar artifact byte count mismatch")
-            encoded.extend(block)
-        if len(encoded) != manifest["bytes"]:
-            raise ValueError("TITO sidecar artifact byte count mismatch")
-        if (
-            expected_sha256 is not None
-            and hashlib.sha256(encoded).hexdigest() != expected_sha256
-        ):
-            raise ValueError("TITO sidecar artifact checksum mismatch")
-        _check_legacy_compression(encoded)
-        artifact = TITOTrajectoryArtifact.unpack(bytes(encoded))
-    else:
-        artifact = stream_unpack(
-            chunks,
-            expected_bytes=manifest["bytes"],
-            expected_sha256=expected_sha256,
-            max_expanded_bytes=MAX_EXPANDED_ARTIFACT_BYTES,
-        )
+    artifact = TITOTrajectoryArtifact.unpack_stream(
+        chunks,
+        expected_bytes=manifest["bytes"],
+        expected_sha256=None if verified else manifest["sha256"],
+        max_expanded_bytes=MAX_EXPANDED_ARTIFACT_BYTES,
+    )
     for field, description in (
         ("trajectory_id", "trajectory identity"),
         ("status", "terminal status"),

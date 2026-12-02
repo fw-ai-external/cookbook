@@ -18,7 +18,7 @@ _ARTIFACT_EXECUTOR = ThreadPoolExecutor(
     max_workers=1, thread_name_prefix="harbor-artifact"
 )
 _DRAIN_TIMEOUT_SECONDS = 300.0
-_DEFAULT_MAX_TASKS_PER_WORKER = 64
+_DEFAULT_MAX_TASKS_PER_WORKER = 256
 
 
 class ArtifactProcessPool:

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from fireworks.training.sdk import TITOChatRequest
+
 from training.renderer.tito.qwen38 import Qwen38TITORenderer
 from training.renderer.tito.shared import TITORendererCertification
 
 QWEN36_RENDERER_NAME = "qwen3_6_preserved"
+QWEN36_CERTIFICATION_ID = "qwen3.6-35b-a3b-preserved@995ad96e-candidate"
 QWEN36_REPOSITORY = "Qwen/Qwen3.6-35B-A3B"
 QWEN36_REVISION = "995ad96eacd98c81ed38be0c5b274b04031597b0"
 QWEN36_TOKENIZER_FINGERPRINT = "67d2bb2f9adc67c31beffe22b3b3f4bad530d5a1b22e6ab9e15fcb6e357d20a7"
@@ -37,3 +40,14 @@ class Qwen36TITORenderer(Qwen38TITORenderer):
             enable_thinking=True,
             preserve_thinking=True,
         )
+
+    @property
+    def prompt_prefix_boundaries(self) -> tuple[str, ...]:
+        if self.certification_id == QWEN36_CERTIFICATION_ID:
+            return ("<|im_start|>",)
+        return ()
+
+    def render_conversation_text(self, request: TITOChatRequest) -> str:
+        self._validate_request(request)
+        messages, tools = self._template_inputs(request)
+        return self._render_template(messages, tools, tokenize=False, add_generation_prompt=True)
