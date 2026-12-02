@@ -1,4 +1,11 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://docs.fireworks.ai/brand-v2/logos/Fireworks_Logo_Lockup_Core_White_RGB.svg">
+  <img src="https://docs.fireworks.ai/brand-v2/logos/Fireworks_Logo_Lockup_Core_Ember_RGB.svg" width="216" alt="Fireworks">
+</picture>
+
 # Fireworks AI Cookbook
+
+[![Cookbook version on PyPI](https://img.shields.io/pypi/v/fireworks-training-cookbook.svg?label=PyPI)](https://pypi.org/project/fireworks-training-cookbook/)
 
 Training loops and worked examples for RL (GRPO, IGPO, SAO/PPO), preference
 optimization (DPO, ORPO), SFT, distillation and embedding fine-tuning on
