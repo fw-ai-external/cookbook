@@ -51,12 +51,13 @@ from training.utils import (
 from training.utils import fileio
 from training.utils.checkpoint_legacy import LegacyCheckpoint, manual_serverless_cursor, validate_manual_offsets
 from training.utils.checkpoint_manifest import CheckpointClientState, DATALOADER_BASE_NAME, commit_cursor, read_manifest
+from training.utils.data import compute_advantages
 from training.utils.dataloader import CursorDataLoader, CursorState, dataset_signature
 from training.utils.logging import ASYNC_RL_WANDB_METRIC_STEPS
 from training.utils.metrics import sampler_metrics
 from training.utils.phase_tracing import phase_span
 from training.utils.progress import ProgressFn
-from training.utils.rl.algorithm import grpo as objective
+from training.utils.rl.algorithm import grpo, server_reinforce
 from training.utils.rl.async_rl import (
     AsyncRLCoordinator,
     AsyncRLTelemetry,
@@ -142,6 +143,8 @@ class Config:
     eps_clip: float = 0.2
     """GRPO lower clip epsilon; also the upper one unless ``eps_clip_high`` is set."""
     eps_clip_high: float | None = None
+    reinforce: server_reinforce.ReinforceConfig | None = None
+    """Built-in REINFORCE on the GRPO advantages instead of the clipped GRPO loss."""
     sample_timeout: float = 2400.0
     snapshot_prefix: str = "async-rl"
     metrics_file: str | None = None
@@ -281,6 +284,8 @@ def _validate_config(cfg: Config) -> None:
         raise ValueError("weight_decay must be >= 0")
     if cfg.dcp_save_interval < 0:
         raise ValueError("dcp_save_interval must be >= 0")
+    if cfg.reinforce is not None and cfg.temperature != 1.0:
+        raise ValueError("Built-in REINFORCE currently requires temperature=1")
 
 
 def _start_cursor(cfg: Config) -> int:
@@ -335,6 +340,7 @@ def _create_snapshot_sampling_client(
 
 
 def _wandb_config(cfg: Config, *, mode: str) -> dict[str, Any]:
+    objective = grpo if cfg.reinforce is None else server_reinforce
     return {
         "mode": mode,
         "algorithm": "grpo",
@@ -360,8 +366,11 @@ def _wandb_config(cfg: Config, *, mode: str) -> dict[str, Any]:
         "step_offset": cfg.step_offset,
         "resolved_rows_offset": _start_cursor(cfg),
         "dcp_save_interval": cfg.dcp_save_interval,
-        "eps_clip": cfg.eps_clip,
-        "eps_clip_high": cfg.eps_clip_high,
+        **(
+            {"eps_clip": cfg.eps_clip, "eps_clip_high": cfg.eps_clip_high}
+            if cfg.reinforce is None
+            else {"loss_fn_config": server_reinforce.loss_fn_config(cfg.reinforce)}
+        ),
     }
 
 
@@ -397,17 +406,20 @@ def _rollout_setup(
     api_key: str,
     router_replay_enabled: bool,
 ) -> RolloutSetup:
+    sample_kwargs = default_sample_kwargs(
+        max_tokens=cfg.max_completion_tokens,
+        temperature=cfg.temperature,
+        max_seq_len=cfg.max_seq_len,
+        http_timeout=cfg.sample_timeout,
+        router_replay=router_replay_enabled,
+    )
+    if cfg.reinforce is not None:
+        sample_kwargs.update(server_reinforce.sampling_kwargs(cfg.reinforce))
     return RolloutSetup(
         sampler=sampler,
         tokenizer=tokenizer,
         tokenizer_id=cfg.tokenizer_model,
-        sample_kwargs=default_sample_kwargs(
-            max_tokens=cfg.max_completion_tokens,
-            temperature=cfg.temperature,
-            max_seq_len=cfg.max_seq_len,
-            http_timeout=cfg.sample_timeout,
-            router_replay=router_replay_enabled,
-        ),
+        sample_kwargs=sample_kwargs,
         completions_per_prompt=cfg.completions_per_prompt,
         inference_base_url=sampler.base_url,
         api_key=api_key,
@@ -508,6 +520,7 @@ async def main(
     config: Config,
     *,
     rollout_fn_factory: RolloutFnFactory,
+    advantage_fn: Callable[[list[float]], list[float]] = compute_advantages,
     dynamic_filter_fn: DynamicFilterFn | None = None,
     rollout_buffer_selector: RolloutBufferSelector | None = None,
     evaluation_fn: RolloutEvaluationFn | None = None,
@@ -539,7 +552,10 @@ async def main(
     cfg = config
     _validate_selector(rollout_buffer_selector, cfg.sampling_steps_ahead)
     _validate_config(cfg)
-    policy_loss = objective.GRPOConfig(eps_clip=cfg.eps_clip, eps_clip_high=cfg.eps_clip_high)
+    if cfg.reinforce is None:
+        objective, policy_loss = grpo, grpo.GRPOConfig(eps_clip=cfg.eps_clip, eps_clip_high=cfg.eps_clip_high)
+    else:
+        objective, policy_loss = server_reinforce, cfg.reinforce
     if evaluation_interval < 1:
         raise ValueError("evaluation_interval must be >= 1")
 
@@ -596,6 +612,8 @@ async def main(
             rank=cfg.lora_rank,
             alpha=cfg.lora_alpha,
         )
+        if cfg.reinforce is not None:
+            server_reinforce.check_trainer_support(training_client, cfg.reinforce)
         session, run = _session_and_run(service, training_client)
         notify("session_started", session=session, run=run)
         if cfg.init_from_checkpoint:
@@ -791,6 +809,7 @@ async def main(
             )
             coordinator = AsyncRLCoordinator(
                 rows=make_row_requests(),
+                advantage_fn=advantage_fn,
                 completions_per_prompt=cfg.completions_per_prompt,
                 prompt_groups_per_step=cfg.prompt_groups_per_step,
                 sampling_steps_ahead=cfg.sampling_steps_ahead,
