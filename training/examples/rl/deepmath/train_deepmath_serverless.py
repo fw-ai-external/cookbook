@@ -28,7 +28,7 @@ import argparse
 import functools
 import json
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,9 +36,16 @@ from training.examples.rl.deepmath.train_deepmath import DEFAULT_DATASET, make_r
 from training.recipes.experiment import async_rl_loop_serverless
 from training.recipes.experiment.async_rl_loop_serverless import Config
 from training.utils import WandBConfig, load_jsonl_dataset
+from training.utils.data import compute_advantages
 from training.utils.progress import TerminalProgress
+from training.utils.rl.algorithm import server_reinforce
 from training.utils.rl.heldout import HeldoutRuns, make_heldout_evaluation
 from training.utils.rl.losses import has_reward_variance
+
+
+def _mean_only_advantages(rewards: list[float]) -> list[float]:
+    mean = sum(rewards) / len(rewards)
+    return [r - mean for r in rewards]
 
 
 def deepmath_eval_metrics(_rows: Sequence[Mapping[str, Any]], runs: HeldoutRuns) -> dict[str, float]:
@@ -56,6 +63,7 @@ def train(
     config: Config,
     *,
     renderer_name: str = "",
+    advantage_fn: Callable[[list[float]], list[float]] = compute_advantages,
     eval_rows: int = 16,
     evaluation_interval: int = 5,
     progress: TerminalProgress | None = None,
@@ -80,7 +88,12 @@ def train(
     return async_rl_loop_serverless.main(
         config,
         rollout_fn_factory=functools.partial(make_rollout_fn, renderer_name=renderer_name),
-        dynamic_filter_fn=has_reward_variance,
+        advantage_fn=advantage_fn,
+        dynamic_filter_fn=(
+            None
+            if config.reinforce is not None and config.reinforce.sampler_kl_coeff > 0
+            else has_reward_variance
+        ),
         evaluation_fn=evaluation_fn,
         evaluation_interval=evaluation_interval,
         rows=train_rows,
@@ -90,9 +103,11 @@ def train(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Serverless GRPO on DeepMath",
+        description="Serverless GRPO/REINFORCE on DeepMath",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    server_reinforce.add_cli_args(parser)
+    parser.add_argument("--advantage-mode", choices=("grpo", "mean_only"), default="grpo")
     parser.add_argument("--base-model", default="accounts/fireworks/models/kimi-k3")
     parser.add_argument("--tokenizer-model", default="moonshotai/Kimi-K3")
     parser.add_argument("--renderer-name", default="", help="Empty resolves it from the tokenizer.")
@@ -102,6 +117,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--prompt-groups-per-step", type=int, default=16)
     parser.add_argument("--completions-per-prompt", type=int, default=8)
+    parser.add_argument("--sampling-steps-ahead", type=int, default=0)
+    parser.add_argument("--random-rollout-buffer", action="store_true")
     parser.add_argument("--max-concurrency-rollout-sample", type=int, default=64)
     parser.add_argument("--max-completion-tokens", type=int, default=8192)
     parser.add_argument("--max-seq-len", type=int, default=32768)
@@ -146,8 +163,11 @@ def config_from_args(args: argparse.Namespace) -> Config:
         lora_rank=args.lora_rank,
         lora_alpha=args.lora_alpha,
         weight_decay=0.0,
+        sampling_steps_ahead=args.sampling_steps_ahead,
+        random_rollout_buffer=args.random_rollout_buffer,
         max_concurrency_rollout_sample=args.max_concurrency_rollout_sample,
         min_group_size=2,
+        reinforce=server_reinforce.from_cli_args(args),
         sample_timeout=args.sample_timeout,
         snapshot_prefix=args.snapshot_prefix,
         log_path=str(args.run_dir),
@@ -168,10 +188,12 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     args = parse_args(argv)
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
+    advantage_fn = _mean_only_advantages if args.advantage_mode == "mean_only" else compute_advantages
     with TerminalProgress(accuracy_metric="eval/accuracy") as progress:
         result = train(
             config_from_args(args),
             renderer_name=args.renderer_name,
+            advantage_fn=advantage_fn,
             eval_rows=args.eval_rows,
             evaluation_interval=args.evaluation_interval,
             progress=progress,
