@@ -30,8 +30,9 @@ friction, and you can run the work yourself through **configure**.
 - Pick the easiest path that fits: the Serverless Training API for SFT, DPO,
   custom loops, and RL. Use Dedicated Training for ORPO or when the run needs a dedicated trainer. Managed SFT, DPO,
   and ORPO no longer accept jobs.
-  Training surface is separate from serving: a tuned model is served only from
-  an on-demand deployment (table in `../fireworks-training/references/getting-started.md`).
+  Training surface is separate from serving: a tuned LoRA is served per token
+  on SMI when SMI supports it (base model, rank), otherwise from an on-demand
+  deployment (table in `../fireworks-training/references/getting-started.md`).
 - For RL, say Managed RFT has been removed and route to the Serverless Training API.
   Offer the dated Muse starter only when it is compatible and useful (for
   example greenfield, cost-sensitive, or reward-smoke-test intent).

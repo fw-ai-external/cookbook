@@ -1,12 +1,84 @@
 # Deploy your fine-tuned model + troubleshooting
 
-*Source of truth: [Deploying fine-tuned models](https://docs.fireworks.ai/fine-tuning/deploying-loras.md) · [numerics alignment](https://docs.fireworks.ai/fine-tuning/rl-rollout-integration.md) — defer to the live docs for current behavior.*
+*Source of truth: [Specialized Model Inference](https://docs.fireworks.ai/serverless/specialized-model-inference/overview.md) · [Deploying fine-tuned models](https://docs.fireworks.ai/fine-tuning/deploying-loras.md) · [numerics alignment](https://docs.fireworks.ai/fine-tuning/rl-rollout-integration.md) — defer to the live docs for current behavior.*
 
 Take a trained adapter live, smoke-test it, tear it down to stop spend, keep numerics aligned, and recover from common failures.
 
-## Deploy after training (LoRA → on-demand only)
+## Choose how to serve the trained model
 
-A fine-tuned LoRA **cannot run on serverless** — it needs an **on-demand (dedicated) deployment**. Two methods:
+After a run that promoted a model, offer the user both options. Recommend
+Specialized Model Inference (SMI) when SMI supports the adapter: the base model
+is in the SMI
+[supported models table](https://docs.fireworks.ai/serverless/specialized-model-inference/overview.md),
+the LoRA rank is within its limit, and the model is not encrypted with a
+customer-managed key (CMEK). Otherwise recommend an on-demand deployment.
+
+| Option | Use when | Cost |
+|---|---|---|
+| **SMI**: the LoRA on the shared serverless pool (access: see the SMI page) | The base model is on the SMI list; trying the model, or spiky traffic | Per token at the base model's serverless price; no charge to load it or keep it loaded |
+| **On-demand deployment**: live merge or multi-LoRA | Any other base model; steady heavy traffic; consistent latency, isolated GPUs, or higher-precision serving | Per GPU-hour while replicas run, even with no traffic |
+
+Loading onto SMI and creating a deployment both change the account. Get
+separate approval for the option the user picks.
+
+## Serve on SMI (serverless, per token)
+
+Read the [SMI page](https://docs.fireworks.ai/serverless/specialized-model-inference/overview.md) first for the current models, rank limit, adapter
+slots per account, and access. Load the promoted model:
+
+```python
+model = f"accounts/{account}/models/<FINE_TUNED_MODEL_ID>"
+dm = client.lora.load(model=model, serverless=True)
+deployed_model_id = dm.name.rsplit("/", 1)[-1]  # keep it: unloading needs it
+```
+
+The SDK docstring for `serverless` predates SMI. This call sends the same
+request as the REST example on the SMI page.
+
+- Loading takes under 5 minutes. Then call `model` like any serverless model,
+  with no `#` suffix.
+- The first request downloads the adapter and can take up to a minute. Set the
+  client timeout to 300 s. A `404` in the first minutes usually means it is
+  still loading: retry the same request once a minute for up to 5 minutes before
+  troubleshooting.
+- The copy can stay `DEPLOYING` until the first request, which completes the
+  load.
+- Load errors share status codes, so read the message:
+  - "serverless LoRA is not enabled for this account on base model ...": the
+    account has no SMI access for that base model (it may have access on
+    others). Tell the user to ask their account team or support@fireworks.ai,
+    and offer an on-demand deployment instead.
+  - "account has reached its serverless LoRA adapter quota": the account's SMI
+    slots for that base model are full. From `client.lora.list()`, show only
+    copies with `serverless=True` whose adapter is on that base model, and let
+    the user pick one to unload (see the unload rule below). Never offer a copy
+    on a dedicated deployment: unloading it stops that deployment serving the
+    adapter and frees no SMI slot.
+  - "serverless LoRA capacity for base model ... is full": the shared pool for
+    that base model is full, not the account's slots. Unloading an SMI copy on
+    that base model the account no longer uses can free a place (see the
+    unload rule below). Otherwise offer to try again later, or an on-demand
+    deployment.
+  - "maximum number of deployed models": the account-wide limit on loaded
+    models, counting dedicated copies too. Tell the user; they can unload a copy
+    they no longer use or ask support for a higher limit.
+  - Rank above the limit, a CMEK-encrypted model, or a base model SMI doesn't
+    support: SMI can't serve this adapter. Offer an on-demand deployment.
+- Unload with `client.lora.unload(deployed_model_id)`, only for a copy this
+  session loaded and only after the user approves. For a copy that was already
+  loaded, give the user the command to run themselves:
+  `firectl model unload-lora <FINE_TUNED_MODEL_ID> --serverless --wait -a <ACCOUNT_ID>`,
+  with the account the SDK client uses. A
+  loaded adapter costs nothing while idle, so unload only to free a slot or
+  when the user asks.
+- To show SMI before any training, call the public adapter
+  `accounts/fireworks/models/glm5p3-flash-us-caveman-lora`. Any account can
+  call it without loading it.
+
+## Serve on an on-demand deployment
+
+Use this when SMI doesn't support the base model, or the user picks it. Two
+methods:
 
 | | **Live merge** | **Multi-LoRA** |
 |---|---|---|
@@ -116,7 +188,8 @@ firectl deployment create accounts/fireworks/models/<MODEL> \
 
 `State: READY` does not prove the model serves. Send a **real request and confirm HTTP 200** before reporting success or running an eval. Right after `deployment create`, early routing errors are usually transient within the readiness window, so poll with a short backoff rather than failing on the first error.
 
-Fine-tuned LoRA serves from an **on-demand deployment** — serverless per-token serving of your *own* fine-tuned LoRA is not available yet. Addressing the inference `model` depends on the deployment type:
+Addressing the inference `model` depends on where the adapter is loaded:
+- **SMI:** the plain model ID, `accounts/<account>/models/<FINE_TUNED_MODEL_ID>`.
 - **Live-merge deployment:** the bare model id returns `NOT_FOUND` on a fresh deployment, and so does `model="<model>#<short-deployment-name>"`. Use the **full** reference `model="<full-model-path>#<full-deployment-resource-path>"` — e.g. `accounts/acme/models/my-tune#accounts/acme/deployments/my-tune-dep`.
 - **Multi-LoRA:** route `model="<model_name>#<deployment_name>"`.
 
@@ -196,9 +269,9 @@ Training and inference are different code paths; mismatched numerics cause logpr
 An absolute score means little without the before/after delta. Always compare the fine-tuned model against the base model on the **same held-out split**:
 
 1. Run the **base model** on the eval split first (this is the baseline; do it before or during training so you're not blocked).
-2. Run the **fine-tuned model** on the same split. Use preemptible only when the installed CLI exposes it; otherwise use a bounded on-demand deployment.
+2. Run the **fine-tuned model** on the same split. Use SMI when it supports the adapter (per token, no deployment to tear down). Otherwise use preemptible when the installed CLI exposes it, or a bounded on-demand deployment.
 3. Report the delta, per-label for classification (plus a confusion-matrix summary), and your evaluator/rubric score for open-ended tasks. A fine-tune that doesn't beat base on the held-out split is not ready, regardless of training loss.
-4. Tear down the eval deployment when done.
+4. Tear down the eval deployment when done. An SMI copy costs nothing while idle; unload it only to free a slot or when the user asks.
 
 ## Troubleshooting a failed or stuck job
 
@@ -206,7 +279,7 @@ Full field-observed error table, platform-vs-user triage, and debug steps are in
 
 ## Critical rules
 
-- **LoRA = on-demand only** (serverless won't serve fine-tuned LoRAs).
+- **Offer SMI first when SMI supports the adapter (base model, rank, no CMEK); otherwise on-demand.** Either one needs separate approval.
 - **One adapter → live merge; many → multi-LoRA on a BF16 shape.**
 - **Always tear down / `scale_to_zero` when done** — on-demand bills by GPU-second even when idle.
 - **Align numerics before trusting outputs** (precision + logprob divergence + R3 for MoE).

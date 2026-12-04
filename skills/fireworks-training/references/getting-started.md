@@ -26,14 +26,16 @@ Managed fine-tuning (SFT, DPO, ORPO, RFT) no longer accepts jobs:
 
 | Name | What it is | Serves | Cost |
 | --- | --- | --- | --- |
-| **Serverless inference** | Shared per-token endpoint | Selected base models only; never your trained LoRA | Per token |
+| **Serverless inference** | Shared per-token endpoint | Selected base models | Per token |
+| **Specialized Model Inference (SMI)** | Your LoRA on the shared serverless pool. Check the SMI page for access | LoRAs trained on a [supported base model](https://docs.fireworks.ai/serverless/specialized-model-inference/overview.md) | Per token at the base model's price |
 | **On-demand deployment** (the docs also say "dedicated deployment") | GPUs reserved for your deployment; live merge (one LoRA) or multi-LoRA | Base models and your trained models | Per GPU-hour while replicas run, even idle; delete or scale to zero |
 
 Rules that prevent the common mix-ups:
 
-- A trained LoRA is served only from an on-demand deployment, whichever
-  training surface produced it. Training serverless does not make it servable
-  serverless.
+- A trained LoRA can be served per token on SMI when its base model is on the
+  SMI list, its rank is within the limit, and it is not CMEK-encrypted,
+  whichever training surface produced it. Any other LoRA needs an on-demand
+  deployment.
 - To compare base and tuned without paying for a deployment, sample inside a
   Serverless Training session.
 - A Dedicated Training run can create deployments for rollouts. Those are
@@ -108,7 +110,7 @@ firectl quota list      # GPU quotas, rate limits, spend limit, usage
 - [ ] Local dataset passes validation (valid JSONL, every line has `messages` with `role`+`content`).
 - [ ] The training loop finishes and reports training loss in its run log.
 - [ ] Output model exists with `kind` `HF_PEFT_ADDON` (`client.models.get(...)`; `firectl model list` for the user).
-- [ ] Deploy it on-demand and get a sensible completion → `references/deploy-and-troubleshoot.md`.
+- [ ] Serve it (SMI when SMI supports the adapter, otherwise on-demand) and get a sensible completion → `references/deploy-and-troubleshoot.md`.
 
 > Wrong text learned or assistant turn ignored? Use Render Samples and `renderer-verification.md`.
 > For multimodal jobs, image-bearing records include ordered `rendered_chunks`,
