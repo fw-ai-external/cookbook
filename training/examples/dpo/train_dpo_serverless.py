@@ -25,12 +25,16 @@ Usage (from ``training/``)::
     python -m examples.dpo.train_dpo_serverless \\
         --log-path <first run's log path> \\
         --init-from-checkpoint <account>/<run-id>/step-4
+
+The terminal shows one line per milestone (connected, each step's loss,
+checkpoints, evaluations when the recipe has an evaluation set, promotion) and prints links to a live run page and
+an event log (``progress.jsonl``) in ``--log-path``. The recipe's detailed log
+goes to ``train.log`` there.
 """
 
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 import time
 from pathlib import Path
@@ -38,6 +42,7 @@ from pathlib import Path
 import training.recipes.dpo_loop as dpo_loop
 from training.model_defaults import resolve_tokenizer_model
 from training.utils import WandBConfig
+from training.utils import progress as progress_utils
 
 DATASET = Path(__file__).resolve().parent / "preference_train.jsonl"
 
@@ -101,16 +106,27 @@ def build_config(args: argparse.Namespace) -> dpo_loop.Config:
     )
 
 
-def main(argv: list[str] | None = None) -> dict:
-    cfg = build_config(parse_args(argv))
+def main(argv: list[str] | None = None, *, log_to_file: bool = False) -> dict:
+    args = parse_args(argv)
+    cfg = build_config(args)
     if not Path(cfg.dataset).exists():
         raise SystemExit(
             f"dataset not found: {cfg.dataset}\n"
             "Generate it first: python -m examples.dpo.prepare_data"
         )
-    return dpo_loop.main(cfg)
+    if log_to_file:
+        progress_utils.log_to_file(args.log_path)
+    return progress_utils.run_with_progress(
+        dpo_loop.main,
+        cfg,
+        run_dir=args.log_path,
+        method="dpo",
+        title=f"Serverless DPO · {Path(args.log_path).name}",
+        stop_hint="Ctrl-C stops the run. To continue, rerun with the same --log-path and --init-from-checkpoint.",
+        accuracy_metric="eval/accuracy",
+        accuracy_label="preference accuracy",
+    )
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    main()
+    main(log_to_file=True)

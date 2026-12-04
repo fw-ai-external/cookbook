@@ -63,6 +63,11 @@ Flags: `--base-model`, `--tokenizer-model`, `--renderer-name`, `--dataset`,
 `--log-path`, `--init-from-checkpoint`, `--output-model-id` (omit to skip
 promotion), `--wandb-entity` (enables W&B).
 
+While it runs, the terminal shows one line per milestone (connected, each
+step's loss, checkpoints, promotion) and links to a live run page
+and an event log (`progress.jsonl`) in `--log-path`. Cmd-click opens them. The
+recipe's detailed log goes to `train.log` in the same folder.
+
 `--tokenizer-model` is inferred from the exact `--base-model` for known catalog
 models. Pass an explicit matching HF repository or local tokenizer directory for
 an unlisted model or an override.

@@ -135,7 +135,12 @@ def test_enable_supervised_retry_uses_optional_sdk_hook():
             412,
             "Serverless training could not start. Check that the model supports serverless training or retry later.",
         ),
-        (429, "Serverless training limit reached. Wait for capacity and retry."),
+        (
+            429,
+            "Serverless training is at a run limit, usually your account's limit of concurrent runs. "
+            "Another run of yours, including one stopped without cleanup in the last 15 minutes, "
+            "may hold the slot. Wait for it to end or retry later.",
+        ),
         (502, None),
     ],
     ids=["precondition", "run-limit", "unrelated"],
@@ -292,7 +297,9 @@ def test_serverless_supervised_examples_run_recipe_in_serverless_mode(
     module = import_module(f"training.examples.{module_name}")
     recipe = import_module(f"training.recipes.{recipe_name}")
     received = []
-    monkeypatch.setattr(recipe, "main", lambda cfg: received.append(cfg) or {"steps": 0})
+    monkeypatch.setattr(
+        recipe, "main", lambda cfg, *, progress_fn: received.append(cfg) or progress_fn("phase", name="x") or {"steps": 0}
+    )
     dataset = tmp_path / "rows.jsonl"
     dataset.write_text("{}\n")
     reference = "acct/run-" + "a" * 32 + "/step-3"
@@ -322,6 +329,9 @@ def test_serverless_supervised_examples_run_recipe_in_serverless_mode(
     assert cfg.init_from_checkpoint == reference
     assert cfg.output_model_id == "triage-model"
     assert cfg.wandb.entity is None
+    # The example records its progress in the log directory.
+    assert (tmp_path / "logs" / "progress.jsonl").exists()
+    assert (tmp_path / "logs" / "run.html").exists()
 
 
 def test_serverless_sft_example_defaults_to_bundled_dataset():
@@ -448,3 +458,18 @@ def test_close_serverless_session_is_noop_for_legacy_sdk():
     serverless_utils.close_serverless_session(service)
 
     assert service.events == []
+
+
+def test_serverless_launch_hands_the_hint_to_on_error(capsys: pytest.CaptureFixture[str]) -> None:
+    response = httpx.Response(412, request=httpx.Request("POST", "https://example.test"))
+    error = APIStatusError("SDK diagnostic", response=response, body=None)
+    service = SimpleNamespace(create_lora_training_client=MagicMock(side_effect=error))
+    reported = []
+
+    with pytest.raises(APIStatusError):
+        serverless_utils.create_serverless_lora_training_client(
+            service, base_model="model", rank=8, on_error=lambda *args: reported.append(args)
+        )
+
+    assert reported == [("unsupported_model", serverless_utils.describe_serverless_start_error(error)[1], error)]
+    assert capsys.readouterr().err == ""

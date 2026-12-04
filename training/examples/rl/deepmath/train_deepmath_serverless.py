@@ -37,7 +37,7 @@ from training.recipes.experiment import async_rl_loop_serverless
 from training.recipes.experiment.async_rl_loop_serverless import Config
 from training.utils import WandBConfig, load_jsonl_dataset
 from training.utils.data import compute_advantages
-from training.utils.progress import TerminalProgress
+from training.utils.progress import TerminalProgress, progress_stop
 from training.utils.rl.algorithm import server_reinforce
 from training.utils.rl.heldout import HeldoutRuns, make_heldout_evaluation
 from training.utils.rl.losses import has_reward_variance
@@ -189,15 +189,22 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     advantage_fn = _mean_only_advantages if args.advantage_mode == "mean_only" else compute_advantages
-    with TerminalProgress(accuracy_metric="eval/accuracy") as progress:
-        result = train(
-            config_from_args(args),
-            renderer_name=args.renderer_name,
-            advantage_fn=advantage_fn,
-            eval_rows=args.eval_rows,
-            evaluation_interval=args.evaluation_interval,
-            progress=progress,
-        )
+    config = config_from_args(args)
+    # Terminal status line, plus progress.jsonl and run.html in the run directory.
+    with TerminalProgress(accuracy_metric="eval/accuracy", run_dir=run_dir, title=f"DeepMath RL · {run_dir.name}") as progress:
+        progress("run_started", method="rl", base_model=config.base_model, run_id=run_dir.name)
+        try:
+            result = train(
+                config,
+                renderer_name=args.renderer_name,
+                advantage_fn=advantage_fn,
+                eval_rows=args.eval_rows,
+                evaluation_interval=args.evaluation_interval,
+                progress=progress,
+            )
+        except BaseException as exc:
+            progress_stop(progress, exc)
+            raise
     (run_dir / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
     progress.print_summary(result, run_dir=run_dir)

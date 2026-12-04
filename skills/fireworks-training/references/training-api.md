@@ -139,7 +139,7 @@ same model may queue or be rejected. More in
 
 To release the slot immediately, call `service.delete_training_session()`
 before `service.close()`, after promoting anything you want to keep. The Muse
-starter does this after a successful promotion. In `sft_loop` and `dpo_loop`,
+starter does this after a successful promotion, Ctrl-C or an error. In `sft_loop` and `dpo_loop`,
 `close_session_on_exit=True` deletes the session at teardown, including on
 failure. Checkpoint retention is separate from session lifetime. See
 [`sdk-checkpoints.md`](sdk-checkpoints.md) for recovery guidance.

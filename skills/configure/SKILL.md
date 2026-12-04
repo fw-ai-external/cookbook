@@ -186,12 +186,14 @@ exact command and ask the user to run it.
    `AlreadyExists`, query the planned ID and reuse only an exact match.
 3. Stay actively monitoring while a run is in progress. State alone is not
    progress; report the numeric signal (Training API step, loss, and
-   gradient norm). Check render samples
-   and queue status per `../fireworks-training/references/execution-notes.md`.
+   gradient norm). Where the script writes `progress.jsonl`, read new lines
+   from it instead of polling, and give the user the run page link it prints. Check
+   render samples and queue status per `../fireworks-training/references/execution-notes.md`.
 4. On the approved no-progress timeout, gather evidence and route to `debug`.
    Never launch a replacement before reconciling the prior run.
 5. At completion, report terminal state, output model, measured metrics, cost
-   incurred, and that nothing billable is still running.
+   incurred, and that nothing billable is still running. The live page link
+   closes when the script exits; give the saved `file://` page link it prints.
 6. Evaluate base and tuned behavior on the same held-out set, keeping
    per-example predictions for a paired comparison. Then offer the serving
    options, SMI first when SMI supports the adapter

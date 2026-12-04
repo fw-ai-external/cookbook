@@ -48,6 +48,55 @@ report it.
 - To follow a background run, write its output straight to a log file and read
   the file. Piping through `grep` or `tee` buffers output, so a healthy run can
   look silent; use `python -u` and `grep --line-buffered` if you must filter.
+- The serverless examples write `progress.jsonl` and `run.html` to the run
+  directory: the Muse Glimmer starter, `examples/sft/train_sft_serverless.py`
+  and `examples/dpo/train_dpo_serverless.py` (in `--log-path`, with the detailed
+  log and the recipe's JSON metrics lines in `train.log`), and the DeepMath
+  serverless RL example. A script that
+  calls `sft_loop.main` or `dpo_loop.main` gets the same through
+  `run_with_progress(main, config, run_dir=..., method=..., title=...)` from
+  `training.utils.progress`. It records `run_started`, prints the links, marks
+  how the run ended, and closes the local address. A bare `TerminalProgress`
+  passed as `progress_fn` does none of that. `progress.jsonl` has
+  one JSON object per event, written as it happens: `t`, `elapsed_s`, `event`,
+  and the event's fields. Read the lines added since your last check instead
+  of sleeping and rereading the console log. A resumed Muse launch appends to
+  the same file, so read from the last `run_started` row; earlier rows and
+  their links belong to earlier attempts. The events that matter:
+  - `session_started`: connected to the training pool. Until then, the Muse
+    starter writes a `waiting` line every 30 seconds with `waited_s`. On SFT the
+    SDK keeps retrying while the pool is full, so a long wait is not a failure;
+    tell the user how long it has been.
+  - `step_finished`: `step`, `total_steps`, and `loss` (SFT) or `reward` (RL),
+    plus `grad_norm`. Report these numbers.
+  - `checkpoint_saved` (`ref`), `evaluation_finished` (`metrics`), `promoting`
+    and `promoted` (`model`). Tell the user before promotion finishes, not after.
+  - `error` (`kind`, fixed `message`, `detail` with the HTTP status or error
+    type) and `stopped` (`reason`, and a `message` with the resume command).
+    The full error is in the console traceback.
+  - `run_finished`: `duration_s`, `steps`, `final_loss` or `final_reward`,
+    `model`, `accuracy`. `cost` is null; report cost per the cost rules.
+- `run.html` updates every 5 seconds and shows the step, an estimate of the
+  training time left (from recent steps; it leaves out promotion), the loss or
+  reward chart with held-out eval loss as dots, held-out accuracy (a before and
+  after card, or a chart once there are 3 or more evaluations), errors, and
+  recent events. While the script runs, it serves the
+  page and the event log on `http://127.0.0.1:<port>/<random>/run.html` and
+  `.../progress.jsonl`, and prints both as "Live run page" and "Event log". The
+  `run_started` row has the same links as `page_url` and `log_url`. Give the
+  user those exact links, including the random part; they open in a browser on
+  the machine running the script. The address closes when the script exits, and the summary then
+  points to the saved copy (a `file://` link); give the user that link at the end. When the port cannot be opened,
+  the script prints `file://` links instead. The page shows "No update" when
+  the script has written nothing for 3 minutes, and "Lost contact" when the
+  script is gone.
+- Ctrl-C stops the starter. Once it is connected, it prints a `launch` command
+  that continues from the newest checkpoint, or says there is none. Once its
+  service client exists, the starter releases the training slot on Ctrl-C, an
+  error, or a successful promotion, so that command can start at once. A run that finishes with `--no-promote` or
+  without a promotable checkpoint leaves its session to expire when idle. A
+  script killed without cleanup keeps the slot until its session expires, up to
+  about 15 minutes.
 
 ## Reporting what still costs money
 

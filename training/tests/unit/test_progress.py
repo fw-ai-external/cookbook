@@ -1,9 +1,27 @@
 from __future__ import annotations
 
 import io
+import json
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+
+import training.utils.progress as progress_module
 from rich.console import Console
-from training.utils.progress import TerminalProgress, format_duration
+from training.utils import progress_demo
+from training.utils.client import ReconnectableClient
+from training.utils.progress import TerminalProgress, error_label, format_duration
+from training.utils.run_page import render_run_page
+
+
+def _without_colors(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
 def _run_events(progress: TerminalProgress) -> None:
@@ -41,7 +59,7 @@ def test_without_a_terminal_prints_one_line_per_phase_and_no_counters() -> None:
     # Counters (rollouts, groups, eval samples) never print a line of their own.
     assert out.getvalue().splitlines() == [
         "[0s] Starting a serverless training session for muse-glimmer",
-        "Training session: accounts/a/trainingSessions/ts-123 (run run-1)",
+        "✓ Connected. Training session: accounts/a/trainingSessions/ts-123 (run run-1)",
         "[0s] Publishing the starting weights · Evaluating base model (0/64)",
         "[0s] Step 1/2: generating rollouts (0 done, 0/4 groups) · Evaluating base model (0/64)",
         "[0s] Step 1/2: training · Evaluating base model (3/64)",
@@ -85,3 +103,383 @@ def test_format_duration() -> None:
     assert format_duration(42.9) == "42s"
     assert format_duration(451) == "7m 31s"
     assert format_duration(3 * 3600 + 5 * 60) == "3h 05m"
+
+
+def _quiet_console() -> Console:
+    return Console(file=io.StringIO(), force_terminal=False, width=200)
+
+
+def _events(path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_run_dir_writes_each_event_to_disk_as_it_happens(tmp_path) -> None:
+    progress = TerminalProgress(run_dir=tmp_path, console=_quiet_console())
+    progress("run_started", method="sft", base_model="accounts/fireworks/models/m", total_steps=2, run_id="r1")
+    progress("rollout_finished")
+    progress("step_finished", step=1, total_steps=2, loss=float("nan"), grad_norm=0.5)
+    # Readable while the run is still going, not only after close.
+    rows = _events(tmp_path / "progress.jsonl")
+    assert [row["event"] for row in rows] == ["run_started", "step_finished"]
+    assert rows[1]["loss"] is None and rows[1]["grad_norm"] == 0.5
+    assert {"t", "elapsed_s"} <= rows[0].keys()
+    page = (tmp_path / "run.html").read_text()
+    assert '"finished": false' in page and '"total_steps": 2' in page
+    progress.print_summary({"steps": 2})
+    rows = _events(tmp_path / "progress.jsonl")
+    assert rows[-1]["event"] == "run_finished" and rows[-1]["steps"] == 2 and rows[-1]["cost"] is None
+    assert '"finished": true' in (tmp_path / "run.html").read_text()
+
+
+def test_sft_steps_print_loss_and_the_summary_names_the_model(tmp_path) -> None:
+    out = io.StringIO()
+    progress = TerminalProgress(
+        accuracy_metric="eval/exact_match",
+        accuracy_label="exact match",
+        run_dir=tmp_path,
+        console=Console(file=out, force_terminal=False, width=200),
+    )
+    progress("run_started", method="sft", base_model="accounts/fireworks/models/m", total_steps=2, run_id="r1")
+    progress("session_started", session="s1", run=None)
+    progress("evaluation_started", step=0)
+    progress("evaluation_finished", step=0, metrics={"eval/exact_match": 0.25})
+    progress("training_started", step=1, total_steps=2)
+    progress("step_finished", step=1, total_steps=2, loss=1.23456)
+    progress("checkpoint_saved", step=1, ref="acme/run-1/starter-step-1")
+    progress("step_finished", step=2, total_steps=2, loss=0.5)
+    progress("evaluation_started", step=2)
+    progress("evaluation_finished", step=2, metrics={"eval/exact_match": 0.75})
+    progress("promoting", model="accounts/acme/models/x")
+    progress("promoted", model="accounts/acme/models/x")
+    progress.print_summary({"steps": 2})
+    lines = out.getvalue().splitlines()
+    assert "[0s] Step 1/2: training" in lines
+    assert "✓ Step 1/2 done in 0s · loss 1.235" in lines
+    assert "✓ Saved a checkpoint at step 1: acme/run-1/starter-step-1" in lines
+    assert "✓ Base model exact match: 25.0%" in lines
+    # Promotion is announced before it happens.
+    assert lines.index("Promoting the tuned adapter to model accounts/acme/models/x so it can be deployed") < lines.index(
+        "✓ Promoted: accounts/acme/models/x"
+    )
+    assert "✓ Done in 0s: 2 training steps, final loss 0.5, exact match 25.0% → 75.0%" in lines
+    assert "  Model: accounts/acme/models/x" in lines
+    assert _events(tmp_path / "progress.jsonl")[-1]["model"] == "accounts/acme/models/x"
+
+
+def test_rl_steps_print_reward() -> None:
+    out = io.StringIO()
+    progress = TerminalProgress(console=Console(file=out, force_terminal=False, width=200))
+    progress("step_finished", step=1, total_steps=3, reward=0.4375, grad_norm=0.2)
+    assert "✓ Step 1/3 done in 0s · reward 0.4375" in out.getvalue()
+    assert progress.summary({"steps": 1}) == "✓ Done in 0s: 1 training step, final reward 0.4375"
+
+
+def test_waiting_prints_a_line_while_a_call_blocks(tmp_path) -> None:
+    out = io.StringIO()
+    progress = TerminalProgress(run_dir=tmp_path, console=Console(file=out, force_terminal=False, width=200))
+    with progress.waiting("Connecting to the training pool", hint="Ctrl-C stops it.", interval_s=0.05):
+        time.sleep(0.2)
+    assert "… Still connecting to the training pool (0s). Ctrl-C stops it." in out.getvalue()
+    waits = [row for row in _events(tmp_path / "progress.jsonl") if row["event"] == "waiting"]
+    assert waits and waits[0]["phase"] == "Connecting to the training pool"
+
+
+def test_errors_and_stops_print_plain_lines(tmp_path) -> None:
+    out = io.StringIO()
+    progress = TerminalProgress(run_dir=tmp_path, console=Console(file=out, force_terminal=False, width=200))
+    progress("error", kind="run_limit", message="Serverless training limit reached.", detail="HTTP 429")
+    progress("stopped", reason="error", step=0, message="The run stopped after step 0.")
+    assert out.getvalue().splitlines() == [
+        "✗ Serverless training limit reached.",
+        "  Details: HTTP 429",
+        "The run stopped after step 0.",
+    ]
+    assert '"finished": true' in (tmp_path / "run.html").read_text()
+
+
+def test_an_unwritable_run_dir_turns_logging_off_without_stopping(tmp_path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    out = io.StringIO()
+    progress = TerminalProgress(run_dir=blocker / "run", console=Console(file=out, force_terminal=False, width=200))
+    progress("step_finished", step=1, total_steps=1, loss=0.1)
+    progress("step_finished", step=1, total_steps=1, loss=0.1)
+    assert out.getvalue().count("Progress log and run page are off") == 1
+
+
+def test_run_page_embeds_events_safely() -> None:
+    page = render_run_page(
+        [{"t": "x", "elapsed_s": 0, "event": "error", "message": "</script><b>"}, {"t": "x", "event": "x", "m": "</ScRiPt>"}],
+        title="a<b",
+    )
+    data = page.split('<script id="data" type="application/json">', 1)[1].split("</script>", 1)[0]
+    assert "<" not in data and "\\u003c/ScRiPt" in data
+    assert json.loads(data)["events"][0]["message"] == "</script><b>"
+    assert "<title>a&lt;b</title>" in page
+
+
+def test_error_label_never_includes_the_server_message() -> None:
+    class Upstream(Exception):
+        status_code = 503
+        message = "private upstream diagnostic"
+
+    assert error_label(Upstream()) == "HTTP 503"
+    assert error_label(RuntimeError("secret")) == "RuntimeError"
+
+
+def test_without_the_local_address_the_links_are_clickable_file_links(tmp_path) -> None:
+    run_dir = tmp_path / "a run"
+    out = io.StringIO()
+    progress = TerminalProgress(run_dir=run_dir, serve=False, console=Console(file=out, force_terminal=True, width=300))
+    progress("run_started", method="sft", run_id="r1")
+    progress.close()
+    uri = (run_dir / "run.html").resolve().as_uri()
+    assert "%20" in uri
+    # An OSC 8 hyperlink around the visible file:// URL.
+    text = _without_colors(out.getvalue())
+    assert "\x1b]8;" in text and f"{uri}\x1b]8;;" in text
+
+
+def _get(url: str) -> tuple[int, str, str]:
+    try:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            return response.status, response.headers["Content-Type"], response.read().decode()
+    except urllib.error.HTTPError as exc:
+        return exc.code, "", ""
+
+
+def test_the_page_and_log_are_served_on_a_local_address(tmp_path, monkeypatch) -> None:
+    # This test's own requests look like an open page; don't wait for it to update.
+    monkeypatch.setattr(progress_module, "_FINAL_UPDATE_WAIT_S", 0.0)
+    out = io.StringIO()
+    progress = TerminalProgress(run_dir=tmp_path, console=Console(file=out, force_terminal=True, width=300))
+    progress("run_started", method="sft", run_id="r1")
+    page_url = progress.page_url
+    assert page_url and re.fullmatch(r"http://127\.0\.0\.1:\d+/[\w-]{20,}/run\.html", page_url)
+    log_url = page_url.replace("run.html", "progress.jsonl")
+    # Clickable http links in the terminal, and the same links in the log for agents.
+    text = _without_colors(out.getvalue())
+    assert f"{page_url}\x1b]8;;" in text and f"{log_url}\x1b]8;;" in text
+    row = _events(tmp_path / "progress.jsonl")[0]
+    assert row["page_url"] == page_url and row["log_url"] == log_url
+
+    status, content_type, body = _get(page_url)
+    assert status == 200 and content_type.startswith("text/html") and '"run_id": "r1"' in body
+    assert _get(page_url.removesuffix("run.html"))[0] == 200
+    status, content_type, body = _get(log_url)
+    assert status == 200 and content_type.startswith("text/plain") and '"event": "run_started"' in body
+    # Nothing else in the run directory is served.
+    (tmp_path / "metrics.jsonl").write_text("{}")
+    assert _get(page_url.replace("run.html", "metrics.jsonl"))[0] == 404
+    assert _get(page_url.replace("run.html", "../progress.jsonl"))[0] == 404
+    # Without the random part of the path, nothing is served, so other local users can't guess it.
+    origin = page_url.split("/", 3)
+    assert _get(f"{origin[0]}//{origin[2]}/run.html")[0] == 404
+    assert _get(f"{origin[0]}//{origin[2]}/")[0] == 404
+    # A request naming another host (DNS rebinding) is refused even with the right path.
+    request = urllib.request.Request(page_url, headers={"Host": f"evil.example:{origin[2].split(':')[1]}"})
+    with pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(request, timeout=5)
+
+    # The address stays up between runs' close() calls and goes away once the run is over.
+    progress.close()
+    assert _get(page_url)[0] == 200
+    progress.print_summary({"steps": 0})
+    with pytest.raises(urllib.error.URLError):
+        urllib.request.urlopen(page_url, timeout=2)
+    assert "Saved run page: " in out.getvalue() and (tmp_path / "run.html").resolve().as_uri() in out.getvalue()
+
+
+def test_an_open_page_gets_the_final_update_before_the_address_goes_away(tmp_path) -> None:
+    progress = TerminalProgress(run_dir=tmp_path, console=_quiet_console())
+    progress("run_started", method="sft", run_id="r1")
+    assert _get(progress.page_url)[0] == 200  # a browser is watching
+    progress("stopped", reason="ctrl_c")
+    seen = []
+    # The page asks again a moment later, as it does every few seconds.
+    fetch = threading.Timer(0.5, lambda: seen.append(_get(progress.page_url)[2]))
+    fetch.start()
+    started = time.monotonic()
+    progress.close()
+    fetch.join()
+    assert '"finished": true' in seen[0]
+    assert time.monotonic() - started < 3
+
+
+def test_close_does_not_wait_when_no_page_is_open(tmp_path) -> None:
+    progress = TerminalProgress(run_dir=tmp_path, console=_quiet_console())
+    progress("run_started", method="sft", run_id="r1")
+    progress("stopped", reason="error")
+    started = time.monotonic()
+    progress.close()
+    assert time.monotonic() - started < 0.5
+
+
+def test_the_demo_replays_a_run_and_its_failure(tmp_path) -> None:
+    assert progress_demo.main(["--run-dir", str(tmp_path / "ok"), "--steps", "5", "--step-seconds", "0"]) == 0
+    events = [row["event"] for row in _events(tmp_path / "ok" / "progress.jsonl")]
+    assert events[0] == "run_started" and "checkpoint_saved" in events and events[-1] == "run_finished"
+    assert progress_demo.main(["--run-dir", str(tmp_path / "bad"), "--step-seconds", "0", "--fail-at-step", "2"]) == 1
+    assert _events(tmp_path / "bad" / "progress.jsonl")[-1]["reason"] == "error"
+
+
+def test_without_a_terminal_counts_print_now_and_then(monkeypatch) -> None:
+    monkeypatch.setattr(progress_module, "_COUNTER_LINE_INTERVAL_S", 0.0)
+    out = io.StringIO()
+    progress = TerminalProgress(evaluation_samples=3, console=Console(file=out, force_terminal=False, width=200))
+    progress("evaluation_started", step=0)
+    progress("evaluation_rollout_finished", step=0)
+    progress("evaluation_rollout_finished", step=0)
+    assert "[0s] Evaluating base model (2/3)" in out.getvalue().splitlines()
+
+
+def test_a_loss_evaluation_shows_no_example_count() -> None:
+    out = io.StringIO()
+    progress = TerminalProgress(console=Console(file=out, force_terminal=False, width=200))
+    progress("run_started", method="sft", total_steps=2)
+    progress("evaluation_started", step=0)
+    assert "[0s] Evaluating base model" in out.getvalue().splitlines()
+
+
+def _fake_sft(steps: int, *, fail: BaseException | None = None):
+    def train(config, *, progress_fn):
+        progress_fn("session_started", session="ts-1", run="run-1")
+        progress_fn("training_started", step=1, total_steps=steps)
+        for step in range(1, steps + 1):
+            progress_fn("step_finished", step=step, total_steps=steps, loss=1.0 / step)
+        if fail is not None:
+            raise fail
+        return {"steps": steps}
+
+    return train
+
+
+def test_run_with_progress_records_a_finished_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(progress_module, "_FINAL_UPDATE_WAIT_S", 0.0)
+    config = type("Config", (), {"base_model": "accounts/fireworks/models/glm-5p3-flash"})()
+    result = progress_module.run_with_progress(
+        _fake_sft(2), config, run_dir=tmp_path / "run-a", method="sft", title="SFT", serve=False
+    )
+    assert result == {"steps": 2}
+    events = _events(tmp_path / "run-a" / "progress.jsonl")
+    assert events[0]["event"] == "run_started" and events[0]["base_model"].endswith("glm-5p3-flash")
+    assert events[-1]["event"] == "run_finished" and events[-1]["final_loss"] == 0.5
+    assert (tmp_path / "run-a" / "run.html").exists()
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"), [(KeyboardInterrupt(), "ctrl_c"), (RuntimeError("boom"), "error")]
+)
+def test_run_with_progress_records_why_a_run_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException, reason: str
+) -> None:
+    monkeypatch.setattr(progress_module, "_FINAL_UPDATE_WAIT_S", 0.0)
+    with pytest.raises(type(failure)):
+        progress_module.run_with_progress(
+            _fake_sft(1, fail=failure), object(), run_dir=tmp_path, method="sft", title="SFT", serve=False
+        )
+    events = _events(tmp_path / "progress.jsonl")
+    assert events[-1]["event"] == "stopped" and events[-1]["reason"] == reason
+
+
+def test_held_out_loss_prints_without_an_accuracy_metric(tmp_path: Path) -> None:
+    out = io.StringIO()
+    progress = TerminalProgress(console=Console(file=out, width=200), run_dir=tmp_path, serve=False)
+    with progress:
+        progress("evaluation_started", step=0)
+        progress("evaluation_finished", step=0, metrics={"eval/loss": 0.4321})
+    assert "Base model held-out loss: 0.4321" in out.getvalue()
+
+
+def test_session_and_run_reads_the_run_id_through_the_client_wrapper() -> None:
+    client = ReconnectableClient.from_training_client(
+        SimpleNamespace(run_id="run-1"), base_model="accounts/fireworks/models/m", job_id="ts-1"
+    )
+    service = SimpleNamespace(training_session_id="ts-1")
+    assert progress_module.session_and_run(service, client) == ("ts-1", "run-1")
+
+
+def test_log_to_file_keeps_json_metrics_off_the_terminal(tmp_path, capsys, monkeypatch):
+    import logging
+
+    import training.utils.logging as logging_utils
+
+    monkeypatch.setattr(logging_utils, "_metrics_json_to_log", False)
+    logging_utils.log_metrics_json(1, ce_loss=0.5)
+    assert json.loads(capsys.readouterr().out) == {"type": "metrics", "step": 1, "ce_loss": 0.5}
+
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        path = progress_module.log_to_file(tmp_path)
+        logging_utils.log_metrics_json(2, ce_loss=0.25)
+        for handler in root.handlers:
+            handler.flush()
+        captured = capsys.readouterr()
+        assert '"type": "metrics"' not in captured.out + captured.err
+        assert '{"type": "metrics", "step": 2, "ce_loss": 0.25}' in path.read_text()
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+
+
+def test_links_are_underlined_on_a_terminal_and_plain_otherwise(tmp_path):
+    styled = io.StringIO()
+    TerminalProgress(console=Console(file=styled, force_terminal=True, color_system="standard"))._print_link(
+        "  Live run page: ", "http://127.0.0.1:1/x/run.html"
+    )
+    assert "\x1b[4" in styled.getvalue() or ";4m" in styled.getvalue()
+    plain = io.StringIO()
+    TerminalProgress(console=Console(file=plain, force_terminal=False))._print_link(
+        "  Live run page: ", "http://127.0.0.1:1/x/run.html"
+    )
+    assert plain.getvalue() == "  Live run page: http://127.0.0.1:1/x/run.html\n"
+
+
+def test_status_after_connecting_says_training_is_being_prepared():
+    progress = TerminalProgress(console=Console(file=io.StringIO(), force_terminal=False))
+    progress("run_started", method="sft", base_model="accounts/fireworks/models/m")
+    progress("session_started", session="accounts/a/trainingSessions/ts-1", run="run-1")
+    assert progress._status() == "Preparing training"
+    progress("training_started", step=1, total_steps=3)
+    assert progress._status() == "Step 1/3: training"
+
+
+def test_log_to_file_prints_hugging_face_notices_once(tmp_path):
+    import logging
+
+    pytest.importorskip("huggingface_hub")
+    hub = logging.getLogger("huggingface_hub")
+    root = logging.getLogger()
+    saved_handlers, saved_level, saved_hub = root.handlers[:], root.level, hub.handlers[:]
+    hub.addHandler(logging.StreamHandler())
+    try:
+        path = progress_module.log_to_file(tmp_path)
+        assert not [h for h in hub.handlers if type(h) is logging.StreamHandler]
+        logging.getLogger("huggingface_hub.utils._http").warning("Warning: set a HF_TOKEN")
+        for handler in root.handlers:
+            handler.flush()
+        assert "Warning: set a HF_TOKEN" in path.read_text()
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+        hub.handlers[:] = saved_hub
+
+
+def test_render_workers_do_not_repeat_hugging_face_notices(monkeypatch):
+    import logging
+    import os
+
+    from training.utils import streaming
+
+    monkeypatch.delenv("HF_HUB_VERBOSITY", raising=False)
+    hub = logging.getLogger("huggingface_hub")
+    monkeypatch.setattr(hub, "level", logging.WARNING)
+    seen = []
+    streaming._init_render_worker_process(None, seen.append, 3)
+    assert seen == [3]
+    assert os.environ["HF_HUB_VERBOSITY"] == "error" and hub.level == logging.ERROR
