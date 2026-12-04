@@ -94,8 +94,9 @@ approval confirms it.
 | RL, DPO on serverless, distillation, custom loss | Serverless Training API recipe |
 | ORPO, full-parameter, unsupported serverless model, reserved capacity, custom infra | Dedicated Training |
 
-These are training surfaces. Serving a tuned model always needs an on-demand
-deployment; see the training-vs-serving table in `../fireworks-training/references/getting-started.md`.
+These are training surfaces. Serving is a separate choice after training: SMI
+(per token) when SMI supports the adapter (base model, rank), otherwise an
+on-demand deployment. See `../fireworks-training/references/deploy-and-troubleshoot.md`.
 Use Dedicated Training only when easier paths cannot; if asked without a reason,
 recommend the easier path once. Q-path (`references/path-intake.md`) only on ties.
 
@@ -192,8 +193,10 @@ exact command and ask the user to run it.
 5. At completion, report terminal state, output model, measured metrics, cost
    incurred, and that nothing billable is still running.
 6. Evaluate base and tuned behavior on the same held-out set, keeping
-   per-example predictions for a paired comparison. Deploy only after separate
-   approval, then prove serving with a real request.
+   per-example predictions for a paired comparison. Then offer the serving
+   options, SMI first when SMI supports the adapter
+   (`../fireworks-training/references/deploy-and-troubleshoot.md`). Serve only
+   after separate approval, then prove serving with a real request.
 7. Tear down billable resources and report final state.
 
 For Training API SFT and RL, pass `emit_grad_norm_metrics=True` to each
