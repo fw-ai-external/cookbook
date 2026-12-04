@@ -76,7 +76,8 @@ Never guess current models, shapes, prices, limits, or defaults. Never quote an 
 ## Execution surface
 
 Use the Fireworks Python SDK or Training API for execution. Follow the
-[Fireworks quickstart](https://docs.fireworks.ai/getting-started/quickstart) to set up account access. Confirm the selected
+[Fireworks quickstart](https://docs.fireworks.ai/getting-started/quickstart) to set up account access. If
+`FIREWORKS_API_KEY` is missing, follow Credentials in `../fireworks-training/references/sdk-setup.md`. Confirm the selected
 account with a read-only SDK call before launching. When account access is
 unavailable, continue planning. Use `firectl` for read-only checks and
 commands the user will run themselves.
