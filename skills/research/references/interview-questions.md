@@ -88,11 +88,14 @@ Telemetry: `question_id: research-q2` (legacy: `discover-q2`), field `intake_q2_
 | Option ID | Option | Routes toward |
 |---|---|---|
 | `labeled` | Labeled input → correct output (JSONL, etc.) | catalog match → Q3 or handoff |
-| `raw_only` | Raw inputs only — no gold outputs yet | HF search gate + labeling plan |
+| `raw_only` | Raw inputs only — no gold outputs yet | matching sample dataset, then HF search gate + labeling plan |
 | `preference_pairs` | Pairs where one answer is better | `dpo_style` |
 | `scored_prompts` | Prompts + scorer 0–1 | `reasoning_rl` |
 | `query_doc` | Query + document that should rank first | `embedding_support_search` |
-| `exploring` | Not sure / still exploring | Q4 + HF gate |
+| `exploring` | Not sure / still exploring | matching sample dataset, then Q4 + HF gate |
+
+When the answer leaves the user without usable data, offer the matching sample
+from **Sample datasets** in `cookbook-catalog.md` before the HF gate.
 
 ### Q-eval — How will you know it worked?
 
