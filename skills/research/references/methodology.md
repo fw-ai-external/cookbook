@@ -12,10 +12,13 @@ and LangChain
    and the closest README. Do not ask questions the catalog already answers.
 2. **Offer starters to users without a task.** A `research-starter` selection
    goes straight to Configure's final plan. When the user has a real task but
-   no labels, do not replace their goal with a generic starter. Give a concrete
-   data plan in the same reply: a credible label source, a pilot sized to
-   expose the main uncertainty, a representative uncontaminated holdout, and
-   a task-appropriate success metric. Make the pilot actionable with a
+   no labels, do not replace their goal with a generic starter. First check
+   **Sample datasets** in `cookbook-catalog.md`: when a sample has the same
+   input and output shape as the task, offer it as the first option, ahead of
+   a Hugging Face search, and say it is sample data, not theirs. Also give a
+   concrete data plan for their own data in the same reply: a credible label
+   source, a pilot sized to expose the main uncertainty, a representative
+   uncontaminated holdout, and a task-appropriate success metric. Make the pilot actionable with a
    starting count or coverage target and the evidence that would justify
    expanding it; treat that as a task-specific hypothesis, not a universal
    threshold. Offer an immediately runnable baseline when it will teach the

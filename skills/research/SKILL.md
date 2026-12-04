@@ -66,7 +66,9 @@ Training API loop), recommend the matching starter directly instead of asking
 them to choose again; expose alternatives only when they affect the decision.
 Missing data or a reward does not make a task-shaped request greenfield:
 provide the task-specific data, verifier, and evaluation plan first. Offer a
-starter only when it tests the same uncertainty.
+starter only when it tests the same uncertainty. When the user has no data,
+check **Sample datasets** in `references/cookbook-catalog.md` first and offer
+a sample with the same input and output shape before a Hugging Face search.
 
 - Code-first Muse Glimmer SFT on the Serverless Training API, on the public
   prompt-router example or the user's own data.
