@@ -1,6 +1,6 @@
 # Open Weight Room: training case studies
 
-Small adapters can change how a model behaves. These studies show the training methods, the recorded outcomes, and the tradeoffs behind six examples. Start with a notebook, inspect its evidence, then adapt the method to your own task.
+Small adapters can change how a model behaves. These studies show the training methods, the recorded outcomes, and the tradeoffs behind seven examples. Start with a notebook, inspect its evidence, then adapt the method to your own task.
 
 | Study | Behavior | Method |
 |---|---|---|
@@ -10,10 +10,11 @@ Small adapters can change how a model behaves. These studies show the training m
 | [Anti-slop](dpo_antislop/README.md) | See what preference optimization learns, and what a detector score misses. | Direct preference optimization and RL follow-up |
 | [Taste](ui_design/README.md) | Compare visual design and functionality across a base model, a skill prompt, SFT and RL. | Recorded comparison with training source |
 | [Ask Before Acting](rl_ask_before_acting/README.md) | Train a simulated agent to ask when an action needs clarification. | Reinforcement learning |
+| [Skill to weights](../examples/skill_to_weights/README.md) | Move a skill file from the prompt into the weights (SFT or on-policy distillation), then promote and load onto SMI. | Supervised fine-tuning and on-policy distillation |
 
 ## Choose a starting point
 
-Start with **Caveman** for a compact supervised fine-tuning workflow. Use **Humanizer** to study preservation and overediting, **E-vasion** for measurable output constraints, and **Anti-slop** to understand preference optimization and reward tradeoffs. **Taste** explores visual preference versus functionality. **Ask Before Acting** introduces behavior in simulated agent tasks.
+Start with **Caveman** for a compact supervised fine-tuning workflow. Use **Humanizer** to study preservation and overediting, **E-vasion** for measurable output constraints, and **Anti-slop** to understand preference optimization and reward tradeoffs. **Taste** explores visual preference versus functionality. **Ask Before Acting** introduces behavior in simulated agent tasks. **Skill to weights** lives under [`examples/skill_to_weights`](../examples/skill_to_weights/) (train → promote → SMI).
 
 ## Read the comparisons correctly
 
