@@ -4,8 +4,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import fireworks
+import fireworks.training.sdk as sdk
+import httpx
 import pytest
+from fireworks.training.sdk import APIStatusError
 
+import training.utils.serverless as serverless
 from training.examples.sft import muse_glimmer_starter as starter
 
 
@@ -37,7 +42,7 @@ def test_serverless_plan_prints_every_resolved_training_default(monkeypatch, cap
     args = starter.parse_args(["plan", "--surface", "serverless"])
     assert starter.cmd_plan(args) == 0
     plan = json.loads(capsys.readouterr().out)
-    assert "deletes the session after successful promotion" in plan["resources"]["note"]
+    assert "deletes the session after a successful promotion, Ctrl-C or an error" in plan["resources"]["note"]
     params = plan["parameters"]
     assert params["train_on"] == "last_assistant_turn"
     assert params["loss"] == "cross_entropy"
@@ -127,9 +132,6 @@ def test_retired_commands_fail_before_connecting(argv, monkeypatch):
 
 @pytest.mark.parametrize("status,expected", [(200, 0), (404, 0), (403, 1)])
 def test_cleanup_only_deletes_the_promoted_model(monkeypatch, capsys, status, expected):
-    import fireworks
-    import httpx
-
     def delete(model_id):
         assert model_id == "muse-starter-sl-r"
         response = httpx.Response(status, request=httpx.Request("DELETE", "https://api.fireworks.ai/model"))
@@ -274,9 +276,13 @@ def test_a_resumed_run_saves_its_starting_point_in_its_own_session(tmp_path, cap
         "checkpoint": f"{NEXT_RUN_REF}/starter-step-2",
     }
 
+    failed = starter._Progress(2, f"{RUN_REF}/starter-step-2")
     with (tmp_path / "metrics.jsonl").open("w") as log, pytest.raises(RuntimeError, match="session expired"):
-        starter._resume(_FakeTrainer(fail_load=True), f"{RUN_REF}/starter-step-2", starter._Progress(2, "x"), log)
+        starter._resume(_FakeTrainer(fail_load=True), f"{RUN_REF}/starter-step-2", failed, log)
     assert "launch again without --init-from-checkpoint" in capsys.readouterr().err
+    # The stop message must not offer the checkpoint the trainer just rejected.
+    message = starter._stopped_message(_launch_args(), failed)
+    assert "--init-from-checkpoint" not in message and "launch again to start over" in message
 
 
 class _FakeRenderer:
@@ -335,9 +341,6 @@ def test_a_stopped_run_prints_a_command_that_resumes_it(
     fail_delete: bool,
     exit_events: list[str],
 ) -> None:
-    import fireworks.training.sdk as sdk
-    import training.utils.serverless as serverless
-
     rows = [{"messages": [{"role": "user", "content": f"q{i}"}, {"role": "assistant", "content": "ok"}]}
             for i in range(12)]
     monkeypatch.setattr(starter, "_prepare", lambda args: (tmp_path, rows[2:], rows[:2], None, _FakeRenderer(), {}))
@@ -350,7 +353,7 @@ def test_a_stopped_run_prints_a_command_that_resumes_it(
     pending = iter(services)
     monkeypatch.setattr(sdk, "FiretitanServiceClient", lambda **kwargs: next(pending))
 
-    def promote_tuned(service: _FakeService, _account: str, _run_id: str) -> str | None:
+    def promote_tuned(service: _FakeService, _account: str, _run_id: str, notify=None) -> str | None:
         service.exit_events.append("promote")
         return promoted_model
 
@@ -372,7 +375,8 @@ def test_a_stopped_run_prints_a_command_that_resumes_it(
     args = starter.parse_args(shlex.split(second)[3:])
     args.no_promote = no_promote
     assert starter.cmd_launch_serverless(args) == 0
-    assert [service.exit_events for service in services] == [["close"], ["close"], exit_events]
+    # Each stopped run released its slot before the next one started.
+    assert [service.exit_events for service in services] == [["delete", "close"], ["delete", "close"], exit_events]
     stderr = capsys.readouterr().err
     assert ("Could not release the training slot." in stderr) is fail_delete
     assert "internal cleanup details" not in stderr
@@ -393,3 +397,110 @@ def test_a_stopped_run_prints_a_command_that_resumes_it(
 
     with pytest.raises(SystemExit, match="past this run's 5 steps"):
         starter.cmd_launch_serverless(_launch_args("--init-from-checkpoint", f"{RUN_REF}/starter-step-6", "--allow-paid"))
+
+
+def _patch_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, service) -> None:
+    rows = [{"messages": [{"role": "user", "content": f"q{i}"}, {"role": "assistant", "content": "ok"}]}
+            for i in range(12)]
+    monkeypatch.setattr(starter, "_prepare", lambda args: (tmp_path, rows[2:], rows[:2], None, _FakeRenderer(), {}))
+    monkeypatch.setattr(starter, "_connect", lambda: (None, "acme"))
+    monkeypatch.setattr(serverless, "enable_serverless_supervised_409_retry", lambda service: None)
+    monkeypatch.setenv("FIREWORKS_API_KEY", "unused")
+    monkeypatch.setattr(sdk, "FiretitanServiceClient", lambda **kwargs: service)
+
+
+class _PeekingTrainer(_FakeTrainer):
+    """Reads the run's files mid-run, the way an agent or the run page would."""
+
+    def __init__(self, run_dir: Path) -> None:
+        super().__init__()
+        self.run_dir = run_dir
+        self.seen: dict[str, str] = {}
+
+    def forward_backward(self, batch, loss_fn):
+        if len(self.batches) == 1:
+            self.seen = {name: (self.run_dir / name).read_text() for name in ("metrics.jsonl", "progress.jsonl")}
+        return super().forward_backward(batch, loss_fn)
+
+
+def test_a_launch_reports_progress_to_the_terminal_the_event_log_and_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    trainer = _PeekingTrainer(tmp_path)
+    _patch_launch(monkeypatch, tmp_path, _FakeService(trainer))
+
+    def promote_tuned(service, account, run_id, notify=None):
+        notify("promoting", model="accounts/acme/models/muse-starter-sl-r1")
+        notify("promoted", model="accounts/acme/models/muse-starter-sl-r1")
+        return "accounts/acme/models/muse-starter-sl-r1"
+
+    monkeypatch.setattr(starter, "_promote_tuned", promote_tuned)
+    assert starter.cmd_launch_serverless(_launch_args("--allow-paid")) == 0
+
+    # Step 1's rows were on disk while step 2 was running.
+    assert '"step": 1' in trainer.seen["metrics.jsonl"]
+    assert '"event": "step_finished"' in trainer.seen["progress.jsonl"]
+    events = [json.loads(line)["event"] for line in (tmp_path / "progress.jsonl").read_text().splitlines()]
+    assert events[0] == "run_started" and events[-1] == "run_finished"
+    assert events.count("step_finished") == 5 and events.count("evaluation_finished") == 2
+    assert events.index("promoting") < events.index("promoted")
+    assert (tmp_path / "run.html").is_file()
+    err = capsys.readouterr().err
+    assert "Ctrl-C stops the run and prints how to continue it." in err
+    assert "✓ Connected. Training session: session-1" in err
+    assert "✓ Step 1/5 done in 0s · loss 0.5" in err
+    assert err.index("Promoting the tuned adapter") < err.index("✓ Promoted: accounts/acme/models/muse-starter-sl-r1")
+
+
+def test_a_known_start_failure_prints_one_plain_line_before_the_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    response = httpx.Response(429, request=httpx.Request("POST", "https://example.test"))
+    error = APIStatusError("SDK diagnostic", response=response, body={"error": {"message": "private upstream diagnostic"}})
+    service = _FakeService(_FakeTrainer())
+    service.create_lora_training_client = lambda **kwargs: (_ for _ in ()).throw(error)
+    _patch_launch(monkeypatch, tmp_path, service)
+
+    with pytest.raises(APIStatusError):
+        starter.cmd_launch_serverless(_launch_args("--allow-paid"))
+    err = capsys.readouterr().err
+    assert "✗ Serverless training is at a run limit, usually your account's limit of concurrent runs." in err
+    assert "Details: HTTP 429\n" in err
+    assert "private upstream diagnostic" not in err
+    rows = [json.loads(line) for line in (tmp_path / "progress.jsonl").read_text().splitlines()]
+    assert [row["event"] for row in rows[-2:]] == ["error", "stopped"]
+    assert rows[-2]["kind"] == "run_limit"
+    # A failed setup may already hold a run, so the starter releases the session anyway.
+    assert service.exit_events == ["delete", "close"]
+
+
+def test_ctrl_c_while_connecting_releases_the_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _FakeService(_FakeTrainer())
+
+    def interrupted(**kwargs):
+        raise KeyboardInterrupt
+
+    service.create_lora_training_client = interrupted
+    _patch_launch(monkeypatch, tmp_path, service)
+    with pytest.raises(KeyboardInterrupt):
+        starter.cmd_launch_serverless(_launch_args("--allow-paid"))
+    assert service.exit_events == ["delete", "close"]
+
+
+class _InterruptedTrainer(_FakeTrainer):
+    """Ctrl-C while the starter saves the base adapter, before training starts."""
+
+    def save_weights_for_sampler(self, name):
+        raise KeyboardInterrupt
+
+
+def test_ctrl_c_during_setup_is_recorded_as_a_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _patch_launch(monkeypatch, tmp_path, _FakeService(_InterruptedTrainer()))
+    with pytest.raises(KeyboardInterrupt):
+        starter.cmd_launch_serverless(_launch_args("--allow-paid"))
+    rows = [json.loads(line) for line in (tmp_path / "progress.jsonl").read_text().splitlines()]
+    assert rows[-1]["event"] == "stopped" and rows[-1]["reason"] == "ctrl_c"
+    assert "error" not in [row["event"] for row in rows]
+    assert "The run stopped after step 0" in capsys.readouterr().err

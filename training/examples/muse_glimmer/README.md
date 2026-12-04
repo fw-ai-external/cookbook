@@ -65,6 +65,18 @@ than `--max-seq-len` (2,048) and runs one epoch of cross-entropy training. It
 writes metrics, base and tuned predictions, and a comparison summary to
 `muse_starter_logs/$RUN/`. Per-key JSON accuracy and exact match are included.
 
+While it runs, the terminal shows when the script connects, each step's loss,
+each checkpoint, and both evaluations, and says before it promotes the model.
+If the training pool is full, it prints how long it has been waiting every 30
+seconds. The same events go to `progress.jsonl` in the run directory as they
+happen, and `run.html` there is a page with a loss chart that updates itself
+until the run ends. While it runs, the script serves both on a local address
+and prints the links, such as `http://127.0.0.1:52345/<random>/run.html`.
+Cmd-click one (Cmd-double-click in macOS Terminal) to open it in your browser.
+Agents give you the same links. When the script exits, the summary points to the saved
+copy of the page. To see this output and page without an account or cost, run
+`python -m training.utils.progress_demo` from `training/`.
+
 In-session sampling does not require a deployment but is billed per token
 separately from free training. The run reports its sampled token counts. The
 tuned checkpoint is promoted to
@@ -115,8 +127,9 @@ python -m examples.sft.muse_glimmer_starter cleanup --run-id $RUN
 ```
 
 This deletes the saved serverless model if it exists. The starter releases the
-training slot on exit after a successful promotion. Otherwise the session
-expires when idle. Checkpoint retention is separate from session expiry.
+training slot on exit after a successful promotion, Ctrl-C or an error, so a
+resume can start right away. Otherwise the session expires when idle.
+Checkpoint retention is separate from session expiry.
 Deployments are billed per GPU-hour.
 
 ## With a coding agent

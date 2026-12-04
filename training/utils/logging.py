@@ -500,6 +500,28 @@ def wandb_finish(*, metrics_file: str | None = None, status: str | None = None) 
         pass
 
 
+_metrics_json_logger = logging.getLogger("training.metrics")
+_metrics_json_to_log = False
+
+
+def send_metrics_json_to_log(enabled: bool = True) -> None:
+    """Write :func:`log_metrics_json` lines to the ``training.metrics`` logger instead of stdout.
+
+    ``training.utils.progress.log_to_file`` turns this on so a run with live
+    progress keeps these lines in its log file and off the terminal.
+    """
+    global _metrics_json_to_log
+    _metrics_json_to_log = enabled
+
+
 def log_metrics_json(step: int, **kwargs: float) -> None:
-    """Print a JSON metrics line to stdout (for structured log parsing)."""
-    print(json.dumps({"type": "metrics", "step": step, **kwargs}), flush=True)
+    """Print a JSON metrics line to stdout (for structured log parsing).
+
+    After :func:`send_metrics_json_to_log`, the line goes to the
+    ``training.metrics`` logger instead.
+    """
+    line = json.dumps({"type": "metrics", "step": step, **kwargs})
+    if _metrics_json_to_log:
+        _metrics_json_logger.info(line)
+    else:
+        print(line, flush=True)

@@ -27,6 +27,7 @@ import logging
 import math
 import threading
 from concurrent.futures import Future
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -649,6 +650,44 @@ class TestTrainLoop:
         assert stdout[0]["grad_norm"] == 2.0
         assert [name for name in metrics[0] if "grad_norm" in name] == ["train/grad_norm"]
         assert metrics[-1]["data/dropped_rows/too_long"] == 1
+
+    def test_reports_progress_milestones(self, tmp_path, monkeypatch):
+        _stub_train_step_deps(monkeypatch, {})
+        monkeypatch.setattr(
+            module, "run_eval", lambda pairs, policy, beta, batch_size: {"loss": 0.5, "accuracy": 0.75, "margin": 0.1}
+        )
+        saved: list[str] = []
+        ckpt = SimpleNamespace(
+            last_optimizer_result=None,
+            save=lambda name, **kwargs: saved.append(name) or f"account/run-1/{name}",
+        )
+        reported: list[tuple[str, dict]] = []
+        step = asyncio.run(
+            module._train_loop(
+                _make_pair_dataset(tmp_path, n=4),
+                None,
+                _FakeReference(),
+                _FakePolicy(),
+                adam_params=_adam_params(),
+                cfg=module.Config(
+                    log_path=str(tmp_path), epochs=1, batch_size=2, render_workers=0, dcp_save_interval=1
+                ),
+                step_offset=0,
+                cursor=_new_cursor(max_rows=4),
+                ckpt=ckpt,
+                eval_pairs=[{"pair": 0}],
+                notify=lambda event, /, **fields: reported.append((event, fields)),
+            )
+        )
+
+        assert step == 2
+        names = [event for event, _ in reported]
+        assert names[0] == "training_started"
+        assert [fields["step"] for event, fields in reported if event == "step_finished"] == [1, 2]
+        assert [fields["ref"] for event, fields in reported if event == "checkpoint_saved"] == [
+            f"account/run-1/{name}" for name in saved
+        ]
+        assert ("evaluation_finished", {"step": 2, "metrics": {"eval/loss": 0.5, "eval/accuracy": 0.75, "eval/margin": 0.1}}) in reported
 
     def test_auto_sizes_render_workers(self, tmp_path, monkeypatch):
         events: dict = {}
@@ -2187,6 +2226,52 @@ def test_checkpoint_schedule_sampler_interval_replaces_timed_points(tmp_path, mo
         "eval(step=2, eval, n=130)",
     ]
     assert all(kwargs["resumable"] and kwargs["promotable"] for _, kwargs in ckpt.saves)
+
+
+def test_checkpoint_only_evaluations_are_not_reported_as_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Same schedule as test_checkpoint_schedule_sampler_interval_replaces_timed_points:
+    # steps 1 and 2 score the checkpoint subset, step 2 also runs the full eval.
+    _stub_train_step_deps(monkeypatch, {})
+    _stub_run_eval(monkeypatch)
+    logged: list = []
+    monkeypatch.setattr(module, "log_metrics", lambda metrics, step: _record_eval(logged, step, metrics))
+    reported: list[tuple[str, dict]] = []
+    cfg = module.Config(
+        log_path=str(tmp_path),
+        epochs=1,
+        batch_size=2,
+        sampler_save_interval=1,
+        checkpoint_interval_minutes=30,
+        render_workers=0,
+    )
+
+    asyncio.run(
+        module._train_loop(
+            _make_pair_dataset(tmp_path, n=4),
+            None,
+            _FakeReference(),
+            _FakePolicy(),
+            adam_params=_adam_params(),
+            cfg=cfg,
+            step_offset=0,
+            cursor=_new_cursor(max_rows=4),
+            ckpt=_RecordingCheckpoints([]),
+            eval_pairs=[_eval_pair(i) for i in range(130)],
+            notify=lambda event, /, **fields: reported.append((event, fields)),
+        )
+    )
+
+    # The checkpoint subset really was scored at steps 1 and 2.
+    assert logged == [
+        "eval(step=1, checkpoint_eval, n=128)",
+        "eval(step=2, checkpoint_eval, n=128)",
+        "eval(step=2, eval, n=130)",
+    ]
+    assert [fields["step"] for event, fields in reported if event == "evaluation_started"] == [2]
+    finished = [fields for event, fields in reported if event == "evaluation_finished"]
+    assert [fields["step"] for fields in finished] == [2]
+    assert finished[0]["metrics"]["eval/loss"] == 130.0
+    assert not any(key.startswith("checkpoint_eval") for key in finished[0]["metrics"])
 
 
 @pytest.mark.parametrize(

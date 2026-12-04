@@ -1186,7 +1186,8 @@ def test_progress_fn_reports_session_steps_and_evaluations(monkeypatch) -> None:
     ]
     final_evaluation = next(fields for event, fields in events if event == "evaluation_finished" and fields["step"] == 2)
     assert final_evaluation["metrics"]["eval/accuracy"] == 0.5
-    assert events[-1] == ("checkpoint_saving", {"step": 2})
+    assert events[-2] == ("checkpoint_saving", {"step": 2})
+    assert events[-1][0] == "checkpoint_saved" and events[-1][1]["step"] == 2 and events[-1][1]["ref"]
 
 
 def test_failing_progress_fn_never_stops_training(monkeypatch, caplog) -> None:

@@ -817,12 +817,18 @@ def raise_rendered_dataset_errors(batch: List[Any]) -> None:
             raise_rendered_dataset_errors(item)
 
 
-def _init_worker_with_image_fetcher(
-    fetcher: ImageFetcher,
+def _init_render_worker_process(
+    fetcher: ImageFetcher | None,
     worker_init_fn: Callable[[int], None] | None,
     worker_id: int,
 ) -> None:
-    set_image_fetcher(fetcher)
+    # The parent process already printed Hugging Face Hub's one-time notices
+    # (such as the missing HF_TOKEN); don't repeat them once per worker.
+    os.environ["HF_HUB_VERBOSITY"] = "error"
+    logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
+    if fetcher is not None:
+        # Spawned workers start with no registered image fetcher of their own.
+        set_image_fetcher(fetcher)
     if worker_init_fn is not None:
         worker_init_fn(worker_id)
 
@@ -902,10 +908,7 @@ def make_render_dataloader(
             collate_fn=collate,
         )
 
-    image_fetcher = get_image_fetcher()
-    if image_fetcher is not None:
-        # Spawned workers start with no registered image fetcher of their own.
-        worker_init_fn = functools.partial(_init_worker_with_image_fetcher, image_fetcher, worker_init_fn)
+    worker_init_fn = functools.partial(_init_render_worker_process, get_image_fetcher(), worker_init_fn)
     spawn_kwargs = dict(
         num_workers=num_workers,
         prefetch_factor=prefetch_factor,

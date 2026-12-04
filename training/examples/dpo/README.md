@@ -65,6 +65,11 @@ Flags: `--base-model`, `--tokenizer-model`, `--renderer-name`, `--dataset`,
 `--dcp-save-interval`, `--sampler-save-interval`, `--checkpoint-interval-minutes`, `--log-path`, `--init-from-checkpoint`,
 `--output-model-id` (omit to skip promotion), `--wandb-entity` (enables W&B).
 
+While it runs, the terminal shows one line per milestone (connected, each
+step's loss, checkpoints, promotion) and links to a live
+run page and an event log (`progress.jsonl`) in `--log-path`. Cmd-click opens
+them. The recipe's detailed log goes to `train.log` in the same folder.
+
 [`run_serverless.sh`](run_serverless.sh) prepares the data on first run, exports
 `HF_TRUST_REMOTE_CODE=1` for the K3 tokenizer, and promotes to a timestamped
 model id. Extra flags are passed through. Changing `BASE_MODEL` or passing

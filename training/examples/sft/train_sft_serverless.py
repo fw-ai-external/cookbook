@@ -23,18 +23,23 @@ Usage (from ``training/``)::
     python -m examples.sft.train_sft_serverless \\
         --log-path <first run's log path> \\
         --init-from-checkpoint <account>/<run-id>/step-6
+
+The terminal shows one line per milestone (connected, each step's loss,
+checkpoints, evaluations when the recipe has an evaluation set, promotion) and prints links to a live run page and
+an event log (``progress.jsonl``) in ``--log-path``. The recipe's detailed log
+goes to ``train.log`` there.
 """
 
 from __future__ import annotations
 
 import argparse
-import logging
 import time
 from pathlib import Path
 
 import training.recipes.sft_loop as sft_loop
 from training.model_defaults import resolve_tokenizer_model
 from training.utils import WandBConfig
+from training.utils import progress as progress_utils
 
 DATASET = Path(__file__).resolve().parent / "data" / "support_triage_train.jsonl"
 
@@ -91,10 +96,19 @@ def build_config(args: argparse.Namespace) -> sft_loop.Config:
     )
 
 
-def main(argv: list[str] | None = None) -> dict:
-    return sft_loop.main(build_config(parse_args(argv)))
+def main(argv: list[str] | None = None, *, log_to_file: bool = False) -> dict:
+    args = parse_args(argv)
+    if log_to_file:
+        progress_utils.log_to_file(args.log_path)
+    return progress_utils.run_with_progress(
+        sft_loop.main,
+        build_config(args),
+        run_dir=args.log_path,
+        method="sft",
+        title=f"Serverless SFT · {Path(args.log_path).name}",
+        stop_hint="Ctrl-C stops the run. To continue, rerun with the same --log-path and --init-from-checkpoint.",
+    )
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    main()
+    main(log_to_file=True)
