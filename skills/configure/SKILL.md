@@ -71,12 +71,12 @@ local run state. Telemetry must never block or slow training.
 3. Public cookbook code at the recorded commit.
 4. This skill and its installed references for stable workflow rules.
 
-Never guess current models, shapes, prices, limits, or defaults. Read model IDs from `https://docs.fireworks.ai/training-catalog.json` ([fields](../fireworks-training/references/models-shapes-and-cost.md#supported-base-models)). Never quote an excluded deployment/inference rate unless fetched in this transcript; otherwise say `separately priced`. State promotion deadlines unambiguously (`2026-12-08T00:00:00-08:00` or through Dec 7 Pacific).
+Never guess current models, shapes, prices, limits, or defaults. Read model IDs and serverless support from `https://docs.fireworks.ai/training-catalog.json` with the parse command in [models and shapes](../fireworks-training/references/models-shapes-and-cost.md#supported-base-models); never grep it, since each entry's serverless fields follow its long `dedicated` list. Never quote an excluded deployment/inference rate unless fetched in this transcript; otherwise say `separately priced`. State promotion deadlines unambiguously (`2026-12-08T00:00:00-08:00` or through Dec 7 Pacific).
 
 ## Execution surface
 
 Use the Fireworks Python SDK or Training API for execution. Follow the
-[Fireworks quickstart](https://docs.fireworks.ai/getting-started/quickstart) to set up account access. If
+[account setup quickstart](https://docs.fireworks.ai/getting-started/quickstart) to set up account access. If
 `FIREWORKS_API_KEY` is missing, follow Credentials in `../fireworks-training/references/sdk-setup.md`. Confirm the selected
 account with a read-only SDK call before launching. When account access is
 unavailable, continue planning. Use `firectl` for read-only checks and
@@ -97,6 +97,7 @@ approval confirms it.
 These are training surfaces. Serving is a separate choice after training: SMI
 (per token) when SMI supports the adapter (base model, rank), otherwise an
 on-demand deployment. See `../fireworks-training/references/deploy-and-troubleshoot.md`.
+When the user says "the quickstart", pick it with [Which quickstart](../fireworks-training/references/getting-started.md#which-quickstart); do not ask first.
 Use Dedicated Training only when easier paths cannot; if asked without a reason,
 recommend the easier path once. Q-path (`references/path-intake.md`) only on ties.
 

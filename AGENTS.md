@@ -35,7 +35,8 @@ built on the [Fireworks Python SDK](https://github.com/fw-ai-external/python-sdk
   task code that calls a recipe, `case-studies/` end-to-end notebooks, and
   `tests/` the unit and smoke tests.
 - `skills/`: agent skills, packaged by `.claude-plugin/` and `.codex-plugin/`
-  (the plugin version lives in their `plugin.json`).
+  (Codex reads the version from its `plugin.json`; Claude Code's has none,
+  so updates follow commits).
 - `llms.txt`: canonical doc links for LLM readers.
 - `case-studies/`: inference, retrieval, and coding-agent applications with
   their own prerequisites. These are separate from the installable training

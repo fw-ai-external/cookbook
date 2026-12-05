@@ -1,7 +1,6 @@
 {
   "name": "fireworks-training",
   "description": "Plan, run, debug, and migrate Tinker training loops on Fireworks. SFT, DPO, ORPO, and RL on the Training API.",
-  "version": "2.3.0",
   "author": { "name": "Fireworks AI" },
   "homepage": "https://docs.fireworks.ai/fine-tuning/agent/use-with-coding-agents",
   "repository": "https://github.com/fw-ai-external/cookbook",
