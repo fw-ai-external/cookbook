@@ -32,6 +32,26 @@ shows. Each entry in `models` has:
 | `dedicated[].shape` | Dedicated training shape IDs, passed as `accounts/fireworks/trainingShapes/<shape>` |
 
 Match the user's model by `model` or `id`, then show the full ID in the plan.
+Parse the JSON and select the entry; don't grep the file. In each entry the
+serverless fields come after the long `dedicated` list, so the lines next to a
+model's name belong to the model before it:
+
+```bash
+curl -s https://docs.fireworks.ai/training-catalog.json | python3 -c '
+import json, sys
+want = sys.argv[1].lower()
+if want.startswith("accounts/fireworks/models/"):  # other accounts are not in the catalog
+    want = want.split("/", 3)[-1]
+hits = [m for m in json.load(sys.stdin)["models"] if want in (m["id"].lower(), m["model"].lower())]
+if not hits:
+    sys.exit("No training catalog entry for " + sys.argv[1] + ". The catalog lists only Fireworks base models (accounts/fireworks/models/...).")
+for m in hits:
+    keys = ("id", "model", "hasServerless", "serverlessCtx", "apiLora", "apiFull", "rlLoraAvailable", "rlFullAvailable")
+    print({k: m.get(k) for k in keys}, [d["shape"] for d in m.get("dedicated", [])])' "GLM 5.3 Flash"
+```
+
+When it prints no entry, tell the user the model is not in the training
+catalog instead of guessing.
 
 ## Context length & LoRA configuration
 

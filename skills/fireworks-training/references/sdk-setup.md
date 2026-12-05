@@ -61,12 +61,29 @@ cookbook checkout inside it):
      finds a key line, have the user put the key on that line. Otherwise add an
      empty `FIREWORKS_API_KEY=` line, creating the file if needed. Never
      overwrite `.env` or add a second key line.
-   - Ask the user to create a key at
-     [app.fireworks.ai/settings/users/api-keys](https://app.fireworks.ai/settings/users/api-keys)
-     (a scoped service-account key when possible), paste it after the `=` in
-     their editor, and save. Never ask for the key in chat. Do not have the
-     user run `read -s` through the agent: it gets no input and saves an empty
-     key.
+   - Offer the user two ways to fill it in. Never ask for the key in chat. Do
+     not have the user run `read -s` through the agent: it gets no input and
+     saves an empty key.
+     - **In the browser:** create a key at
+       [app.fireworks.ai/settings/users/api-keys](https://app.fireworks.ai/settings/users/api-keys)
+       (a scoped service-account key when possible), paste it after the `=` in
+       their editor, and save.
+     - **With firectl:** have the user run this one line in their own
+       terminal, not through the agent (including Claude Code's `!`): firectl
+       refuses to create keys inside an agent. Fill in both absolute paths:
+       `<FIREWORKS_TRAINING_DIR>` is the installed `fireworks-training` skill
+       folder (the one holding this `references/` folder), `<PROJECT_DIR>`
+       the project folder. Show the command as is; don't copy the script into
+       chat. [`scripts/save_api_key.sh`](../scripts/save_api_key.sh) signs in
+       if needed, makes sure git ignores `.env`, creates a key that expires in
+       30 days, and replaces the key line in `.env` without printing the key.
+       The key belongs to firectl's default account. When the run uses another
+       account, add its ID as a third argument.
+
+       ```bash
+       bash "<FIREWORKS_TRAINING_DIR>/scripts/save_api_key.sh" "<PROJECT_DIR>"
+       ```
+
 3. Load and check the key without printing it. Replace `<PROJECT_DIR>` with
    the project folder's absolute path, so the block works from any folder:
 

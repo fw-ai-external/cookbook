@@ -70,6 +70,8 @@ provide the task-specific data, verifier, and evaluation plan first. Offer a
 starter only when it tests the same uncertainty. When the user has no data,
 check **Sample datasets** in `references/cookbook-catalog.md` first and offer
 a sample with the same input and output shape before a Hugging Face search.
+When the user says "the quickstart", skip this menu and plan the quickstart
+from [Which quickstart](../fireworks-training/references/getting-started.md#which-quickstart).
 
 - Code-first Muse Glimmer SFT on the Serverless Training API, on the public
   prompt-router example or the user's own data.
@@ -142,7 +144,7 @@ Record milestones for recommendation, handoff, and terminal `research_only`.
 Never send raw customer prose, datasets, credentials, or paths.
 
 If account access is unavailable, continue planning and link to the
-[Fireworks quickstart](https://docs.fireworks.ai/getting-started/quickstart).
+[account setup quickstart](https://docs.fireworks.ai/getting-started/quickstart).
 
 ### 1. First turn
 

@@ -157,8 +157,10 @@ def check_slim_layout(errors: list[str]) -> None:
 def check_packaging(errors: list[str]) -> None:
     plugin = json.loads(read(REPO_ROOT / ".claude-plugin" / "plugin.json"))
     codex = json.loads(read(REPO_ROOT / ".codex-plugin" / "plugin.json"))
-    if plugin.get("version") != "2.3.0":
-        errors.append(".claude-plugin/plugin.json: expected version 2.3.0")
+    # Claude Code keeps users on their cached copy until "version" changes. With no
+    # version, it uses the commit, so every promoted change reaches users.
+    if "version" in plugin:
+        errors.append(".claude-plugin/plugin.json: remove version so updates follow commits")
     if codex.get("version") != "2.3.0":
         errors.append(".codex-plugin/plugin.json: expected version 2.3.0")
     if codex.get("skills") != "./skills/":
