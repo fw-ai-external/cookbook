@@ -58,6 +58,23 @@ _ATEM_ARG_RE = re.compile(
 )
 
 
+def _resolve_tool_name(emitted: str, allowed: set[str]) -> str:
+    """Map a namespaced call back to a dot-free tool from the request.
+
+    The template lists every tool as a namespace (``"todo.*"``) and teaches
+    ``namespace.function`` calls, so for a dot-free tool such as ``todo`` the
+    model sometimes writes ``todo.todo``. Serving already resolves that form
+    to ``todo``; do the same here so the completion is not discarded as
+    ``tool_unknown_name`` during training.
+    """
+    if emitted in allowed:
+        return emitted
+    head, separator, _ = emitted.partition(".")
+    if separator and head in allowed:
+        return head
+    return emitted
+
+
 class MuseGlimmerTITORenderer:
     """Pinned Muse Glimmer 30B preserved-reasoning TITO model-format primitive."""
 
@@ -230,6 +247,10 @@ class MuseGlimmerTITORenderer:
             for tool in request.tools
             if (tool.get("function") or {}).get("name")
         }
+        for call in calls:
+            call["function"]["name"] = _resolve_tool_name(
+                emitted=str(call["function"]["name"]), allowed=allowed_tool_names
+            )
         if calls and (
             not allowed_tool_names or any(str(call["function"]["name"]) not in allowed_tool_names for call in calls)
         ):

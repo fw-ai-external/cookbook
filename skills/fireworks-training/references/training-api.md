@@ -139,7 +139,7 @@ same model may queue or be rejected. More in
 
 To release the slot immediately, call `service.delete_training_session()`
 before `service.close()`, after promoting anything you want to keep. The Muse
-starter does this after a successful promotion. In `sft_loop` and `dpo_loop`,
+starter does this after a successful promotion, Ctrl-C or an error. In `sft_loop` and `dpo_loop`,
 `close_session_on_exit=True` deletes the session at teardown, including on
 failure. Checkpoint retention is separate from session lifetime. See
 [`sdk-checkpoints.md`](sdk-checkpoints.md) for recovery guidance.
@@ -151,7 +151,7 @@ failure. Checkpoint retention is separate from session lifetime. See
 - `forward` — forward-only (e.g. reference-model logprobs); optional `loss_fn_config={"top_k": K}` returns per-token top-K logprobs/indices — see below.
 - `forward_projection(datums)` — forward-only raw projection-head outputs (`loss_fn_outputs[i]["projection"]`, shape `[tokens, projection_head_dim]`) for a trainer created with a positive `projection_head_dim`. Any compatible validated training shape can be used; the trainer setting configures the head dimension. Accumulates no gradients; train the head with `forward_backward_custom(..., output="projection")`. See `recipes/experiment/ppo_value_head_loop.py`.
 - `optim_step(...)` — optimizer update after gradient accumulation.
-- `save_weights_for_sampler()` and `create_sampling_client()` export a checkpoint and open a sampler for evaluation or rollouts. A sampling client can use an existing sampler checkpoint or a base model. To share its configuration across processes, use `get_sampler_handle()` and `FiretitanSamplingClient.from_sampler_handle(...)`.
+- `save_weights_for_sampler()` and `create_sampling_client()` export a checkpoint and open a sampler for evaluation or rollouts. A sampling client can use an existing sampler checkpoint or a base model. To share its configuration across processes, use `get_sampler_handle()` and `FiretitanSamplingClient.from_sampler_handle(...)`. Workload identity federation (WIF) works across processes, but each worker authenticates with its own subject token: a sampling client created with `workload_identity=` refuses pickling (`TypeError`) and the handle carries no credentials, so pass `get_sampler_handle()` to the worker and rebuild it there with `FiretitanSamplingClient.from_sampler_handle(handle, workload_identity=...)` using that worker's own identity.
 
 Loss and datum routing: `training-api-losses.md`.
 

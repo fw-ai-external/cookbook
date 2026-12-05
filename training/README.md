@@ -27,6 +27,7 @@ utils/                Reusable pieces recipes assemble: config, data, losses,
                       rollout helpers, metrics (structured, per step)
 examples/             Task code + one recipe call; no loop logic
   muse_glimmer/        Free first fine-tune walkthrough (serverless SFT)
+  skill_to_weights/    Skill file → LoRA (SFT or OPD) → promote + SMI deploy
   sft/ dpo/ orpo/ embedding/ distillation/
   rl/                 deepmath (text) · visual_toolbench (vision) ·
                       frozen_lake (multi-turn env) · multihop_qa (IGPO) ·
@@ -111,6 +112,7 @@ Training and deployment cells create billable resources.
 | Anti-slop | Preference optimization and reward tradeoffs | [DPO walkthrough](case-studies/dpo_antislop/dpo_glm53_flash.ipynb) |
 | Taste | Visual preference versus functionality | [Recorded comparison](case-studies/ui_design/taste_walkthrough.ipynb) |
 | Ask Before Acting | Clarification in simulated tasks | [RL walkthrough](case-studies/rl_ask_before_acting/ask_before_acting_walkthrough.ipynb) |
+| Skill to weights | Move a skill file into LoRA weights, then SMI | [Example](examples/skill_to_weights/README.md) |
 
 ## Getting started
 

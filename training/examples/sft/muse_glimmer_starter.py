@@ -152,7 +152,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 "note": (
                     "The session stays open until idle expiry."
                     if args.no_promote
-                    else "The starter deletes the session after successful promotion. Otherwise it expires when idle."
+                    else "The starter deletes the session after a successful promotion, Ctrl-C or an error. "
+                    "Otherwise it expires when idle."
                 ),
             },
         }
@@ -362,16 +363,20 @@ def _stopped_message(args: argparse.Namespace, progress: _Progress) -> str:
         )
     return (
         f"The run stopped after step {progress.step}. To continue from its step-{progress.checkpoint_step} "
-        "checkpoint, run this right away; a training session expires soon after its run stops, and its "
-        f"checkpoints can't be loaded after that:\n  {_resume_command(args, progress.checkpoint)}"
+        "checkpoint (kept for about 30 days), run:"
+        f"\n  {_resume_command(args, progress.checkpoint)}"
     )
+
+
+def _notify_nothing(_event: str, /, **_fields) -> None:
+    pass
 
 
 def _resume(training_client, checkpoint: str, progress: _Progress, log) -> None:
     """Load a checkpoint's weights and optimizer state, then save them again in this run's session.
 
-    The checkpoint's own session expires soon after its run stops, so the
-    resume point this run prints if it stops must live in this run's session.
+    Saving it again means the resume point this run prints if it stops
+    belongs to this run, like the checkpoints it saves itself.
     """
     try:
         training_client.load_state_with_optimizer(checkpoint).result()
@@ -382,27 +387,34 @@ def _resume(training_client, checkpoint: str, progress: _Progress, log) -> None:
             file=sys.stderr,
             flush=True,
         )
+        # The trainer rejected it, so the stop message must not offer it again.
+        progress.step, progress.checkpoint, progress.checkpoint_step = 0, None, 0
         raise
     progress.checkpoint = training_client.save_state(f"{CHECKPOINT_PREFIX}{progress.step}").result().path
     row = {"resumed_from": checkpoint, "step": progress.step, "checkpoint": progress.checkpoint}
     log.write(json.dumps(row) + "\n")
-    print(json.dumps(row), flush=True)
+    print(f"Loaded {checkpoint}; continuing after step {progress.step}", flush=True)
 
 
-def _train(training_client, datums: list, args: argparse.Namespace, log, progress: _Progress) -> int:
+def _train(training_client, datums: list, args: argparse.Namespace, log, progress: _Progress, notify=None) -> int:
     """Run every optimizer step after ``progress.step`` and return the run's step count.
 
     The batch order depends only on ``--seed``, so a resumed run replays it and
     skips the steps its checkpoint already holds. Every ``--dcp-save-interval``
     steps the run saves a resumable checkpoint and logs its reference.
+    ``notify`` is a progress function (``training.utils.progress``) that gets
+    each step's loss and each checkpoint.
     """
     from fireworks.training import sdk
 
+    notify = notify or _notify_nothing
     adam = sdk.AdamParams(
         learning_rate=args.learning_rate, beta1=0.9, beta2=0.999, eps=1e-8, weight_decay=0.0, grad_clip_norm=1.0
     )
     rng = random.Random(args.seed)
     done = progress.step
+    total_steps = args.epochs * len(range(0, len(datums), args.batch_size))
+    notify("training_started", step=done + 1, total_steps=total_steps)
     step = 0
     for epoch in range(args.epochs):
         order = list(range(len(datums)))
@@ -421,13 +433,14 @@ def _train(training_client, datums: list, args: argparse.Namespace, log, progres
             grad = {k: v for k, v in (getattr(opt, "metrics", None) or {}).items() if "grad" in k}
             row = {"step": step, "epoch": epoch + 1, "loss": round(loss, 4), **grad}
             log.write(json.dumps(row) + "\n")
-            print(json.dumps(row), flush=True)
+            notify("step_finished", step=step, total_steps=total_steps, epoch=epoch + 1, loss=loss, **grad)
             if args.dcp_save_interval > 0 and step % args.dcp_save_interval == 0:
+                notify("checkpoint_saving", step=step)
                 path = training_client.save_state(f"{CHECKPOINT_PREFIX}{step}").result().path
                 progress.checkpoint, progress.checkpoint_step = path, step
                 saved = {"step": step, "checkpoint": path}
                 log.write(json.dumps(saved) + "\n")
-                print(json.dumps(saved), flush=True)
+                notify("checkpoint_saved", step=step, ref=path)
     return step
 
 
@@ -444,6 +457,7 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
     from fireworks.training import sdk
     from fireworks.training.sdk import FiretitanServiceClient
     from training.renderer import TrainOnWhat, get_text_content
+    from training.utils.progress import TerminalProgress, error_label
     from training.utils.serverless import (
         close_serverless_session,
         create_serverless_lora_training_client,
@@ -490,10 +504,31 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         flush=True,
     )
 
-    service = FiretitanServiceClient(
-        api_key=os.environ["FIREWORKS_API_KEY"],
-        base_url=serverless_base_url(os.environ.get("FIREWORKS_BASE_URL", "https://api.fireworks.ai")),
+    # Terminal status line, plus progress.jsonl and run.html in the run directory.
+    display = TerminalProgress(
+        evaluation_samples=len(eval_ex),
+        accuracy_metric="eval/exact_match",
+        accuracy_label="exact match",
+        run_dir=run_dir,
+        title=f"Muse Glimmer SFT · {args.run_id}",
     )
+    display(
+        "run_started",
+        method="sft",
+        base_model=BASE_MODEL,
+        total_steps=total_steps,
+        run_id=args.run_id,
+        stop_hint="Ctrl-C stops the run and prints how to continue it.",
+    )
+
+    try:
+        service = FiretitanServiceClient(
+            api_key=os.environ["FIREWORKS_API_KEY"],
+            base_url=serverless_base_url(os.environ.get("FIREWORKS_BASE_URL", "https://api.fireworks.ai")),
+        )
+    except BaseException:
+        display.close()
+        raise
 
     def release_session() -> None:
         try:
@@ -501,16 +536,55 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         except Exception:
             print("Could not release the training slot. It may remain in use until idle expiry.", file=sys.stderr)
 
+    # Every exit frees the account's run slot, except a finished run that promoted nothing.
+    # Checkpoints outlive the session, so a printed resume command still works.
+    keep_session = False
+
+    def release_unless_kept() -> None:
+        if not keep_session:
+            release_session()
+
     with ExitStack() as stack:
+        stack.callback(display.close)
         stack.callback(service.close)
+        stack.callback(release_unless_kept)
         enable_serverless_supervised_409_retry(service)
-        log = stack.enter_context((run_dir / "metrics.jsonl").open("a"))
-        training_client = create_serverless_lora_training_client(
-            service, base_model=BASE_MODEL, rank=args.lora_rank, alpha=LORA_ALPHA, **LORA_TARGETS
-        )
-        print(
-            f"session={getattr(service, 'training_session_id', None)} run={getattr(training_client, 'run_id', None)}",
-            flush=True,
+        # Line-buffered, so each row is on disk as soon as it is written.
+        log = stack.enter_context((run_dir / "metrics.jsonl").open("a", buffering=1))
+        start_errors: list[str] = []
+
+        def start_error(kind: str, message: str, exc: BaseException) -> None:
+            start_errors.append(kind)
+            display("error", kind=kind, message=message, detail=error_label(exc))
+
+        try:
+            with display.waiting(
+                "Connecting to the training pool",
+                hint="When the pool is full, the script keeps retrying until a slot frees up. Ctrl-C stops it.",
+            ):
+                training_client = create_serverless_lora_training_client(
+                    service,
+                    base_model=BASE_MODEL,
+                    rank=args.lora_rank,
+                    alpha=LORA_ALPHA,
+                    on_error=start_error,
+                    **LORA_TARGETS,
+                )
+        except BaseException as exc:
+            interrupted = isinstance(exc, KeyboardInterrupt)
+            if not (interrupted or start_errors):
+                display(
+                    "error",
+                    kind="unexpected",
+                    message=f"Could not start the training session ({error_label(exc)}).",
+                    hint="The full error follows.",
+                )
+            display("stopped", reason="ctrl_c" if interrupted else "error", step=progress.step)
+            raise
+        display(
+            "session_started",
+            session=getattr(service, "training_session_id", None),
+            run=getattr(training_client, "run_id", None),
         )
         params = sdk.SamplingParams(
             max_tokens=args.max_eval_tokens, temperature=0.0, stop=renderer.get_stop_sequences()
@@ -519,6 +593,8 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         per_example: dict[str, list[bool]] = {}
 
         def evaluate(label: str, snapshot: str | None = None) -> dict:
+            eval_step = progress.step if label == "tuned" else 0
+            display("evaluation_started", step=eval_step, label=label)
             snapshot = snapshot or training_client.save_weights_for_sampler(f"starter-{label}").result().path
             sampler = service.create_sampling_client(model_path=snapshot, tokenizer=tokenizer)
             hits: dict[str, int] = {}
@@ -536,8 +612,7 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
                     out_tokens = list(res.sequences[0].tokens)
                     prompt_tokens += len(prompt.to_ints())
                     sampled_tokens += len(out_tokens)
-                    if (i + 1) % 10 == 0 or i + 1 == len(eval_ex):
-                        print(f"{label}: scored {i + 1}/{len(eval_ex)}", flush=True)
+                    display("evaluation_rollout_finished", step=eval_step)
                     msg, termination = renderer.parse_response(out_tokens)
                     text = get_text_content(msg)
                     truncated = not termination.is_clean
@@ -578,23 +653,42 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
                 "field_accuracy": {f: hits[f] / seen[f] for f in seen},
             }
             log.write(json.dumps({"eval": result}) + "\n")
-            print(json.dumps(result), flush=True)
+            metrics = {
+                "eval/exact_match": result["exact_match"],
+                "eval/unterminated": result["unterminated"],
+                **{f"eval/field/{k}": v for k, v in result["field_accuracy"].items()},
+            }
+            display("evaluation_finished", step=eval_step, label=label, metrics=metrics)
             return result
 
-        # The base snapshot comes from the fresh adapter, so save it before loading a checkpoint.
-        base_snapshot = training_client.save_weights_for_sampler("starter-base").result().path
-        if args.init_from_checkpoint:
-            _resume(training_client, args.init_from_checkpoint, progress, log)
         try:
+            # The base snapshot comes from the fresh adapter, so save it before loading a checkpoint.
+            display("phase", name="Saving the base adapter for evaluation")
+            base_snapshot = training_client.save_weights_for_sampler("starter-base").result().path
+            if args.init_from_checkpoint:
+                display("phase", name=f"Loading {args.init_from_checkpoint}")
+                _resume(training_client, args.init_from_checkpoint, progress, log)
             base = evaluate("base", base_snapshot)
-            step = _train(training_client, datums, args, log, progress)
+            step = _train(training_client, datums, args, log, progress, notify=display)
             tuned = evaluate("tuned")
-            promoted = None if args.no_promote else _promote_tuned(service, account, args.run_id)
-        except BaseException:
-            print(_stopped_message(args, progress), file=sys.stderr, flush=True)
+            promoted = None if args.no_promote else _promote_tuned(service, account, args.run_id, notify=display)
+        except BaseException as exc:
+            if not isinstance(exc, KeyboardInterrupt):
+                display(
+                    "error",
+                    kind="unexpected",
+                    message=f"The run failed after step {progress.step} ({error_label(exc)}).",
+                    hint="The full error follows.",
+                )
+            display(
+                "stopped",
+                reason="ctrl_c" if isinstance(exc, KeyboardInterrupt) else "error",
+                step=progress.step,
+                checkpoint=progress.checkpoint,
+                message=_stopped_message(args, progress),
+            )
             raise
-        if promoted:
-            stack.callback(release_session)
+        keep_session = not promoted
         summary = {
             "steps": step,
             "resumed_from": args.init_from_checkpoint,
@@ -620,17 +714,23 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         if attempt:
             summary["cost"]["evaluation_sampling"]["note"] += "; this attempt only, earlier evals are in metrics.jsonl"
         (run_dir / "summary.json").write_text(json.dumps(summary, indent=2))
-        print(json.dumps(summary, indent=2))
-        print(
-            f"cost: training {summary['cost']['training']}; evaluation sampling{attempt} used {prompt_tokens} prompt + "
-            f"{sampled_tokens} sampled tokens, billed separately at published per-token rates",
-            flush=True,
+        display.print_summary(
+            {"steps": step, "promoted_model": promoted, "training_session": summary["session"]}, run_dir=run_dir
+        )
+        paired = summary["paired"]
+        display.note(
+            f"  Exact match on {len(eval_ex)} held-out rows: base {base['exact_match']:.1%}, tuned "
+            f"{tuned['exact_match']:.1%} (p = {paired['p_value']:.3g}); details in {run_dir / 'summary.json'}"
+        )
+        display.note(
+            f"  Cost: training {summary['cost']['training']}; evaluation sampling{attempt} used {prompt_tokens} "
+            f"prompt + {sampled_tokens} sampled tokens, billed separately at published per-token rates"
         )
     return 0
 
 
-def _promote_tuned(service, account: str, run_id: str) -> str | None:
-    """Promote the tuned sampler checkpoint to a LoRA model."""
+def _promote_tuned(service, account: str, run_id: str, notify=None) -> str | None:
+    """Promote the tuned sampler checkpoint to a LoRA model, saying so first."""
     from fireworks.training.sdk import FireworksClient
 
     fw = FireworksClient(
@@ -645,11 +745,13 @@ def _promote_tuned(service, account: str, run_id: str) -> str | None:
     if not rows:
         print("no promotable tuned checkpoint found; the adapter stays session-only", flush=True)
         return None
+    notify = notify or _notify_nothing
     target = max(rows, key=lambda r: r.get("createTime", ""))
     model_id = _serverless_model_id(run_id)
-    fw.promote_session_checkpoint(name=target["name"], output_model_id=model_id, base_model=BASE_MODEL)
     name = f"accounts/{account}/models/{model_id}"
-    print(json.dumps({"promoted_model": name, "from_checkpoint": target["name"]}), flush=True)
+    notify("promoting", model=name, checkpoint=target["name"])
+    fw.promote_session_checkpoint(name=target["name"], output_model_id=model_id, base_model=BASE_MODEL)
+    notify("promoted", model=name, checkpoint=target["name"])
     return name
 
 

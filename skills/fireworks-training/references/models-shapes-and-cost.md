@@ -18,6 +18,41 @@ Set the selected shape on the recipe's trainer configuration. See [Training shap
 
 Eligibility is specific to model, method, tuning mode, surface, and training shape. Confirm support in the live Models matrix before launch. The set is generated from the registry; do not hardcode a family list. Live: [tunable text](https://app.fireworks.ai/models?filter=LLM&tunable=true) · [vision](https://app.fireworks.ai/models?filter=vision&tunable=true) · [method-support matrix](https://docs.fireworks.ai/fine-tuning/models.md)
 
+**Look up model IDs; never guess them.** Fetch the catalog as JSON from
+https://docs.fireworks.ai/training-catalog.json, the same data the Models page
+shows. Each entry in `models` has:
+
+| Field | Meaning |
+|---|---|
+| `id` | Pass as `accounts/fireworks/models/<id>` |
+| `model` | Display name |
+| `hasServerless`, `serverlessCtx` | On Serverless Training (LoRA only), and its max sequence length in tokens |
+| `apiLora`, `apiFull` | LoRA or full-parameter on Dedicated Training |
+| `rlLoraAvailable`, `rlFullAvailable` | RL in that mode on Dedicated Training (a training shape with a validated rollout deployment). `apiLora` or `apiFull` alone doesn't mean RL works |
+| `dedicated[].shape` | Dedicated training shape IDs, passed as `accounts/fireworks/trainingShapes/<shape>` |
+
+Match the user's model by `model` or `id`, then show the full ID in the plan.
+Parse the JSON and select the entry; don't grep the file. In each entry the
+serverless fields come after the long `dedicated` list, so the lines next to a
+model's name belong to the model before it:
+
+```bash
+curl -s https://docs.fireworks.ai/training-catalog.json | python3 -c '
+import json, sys
+want = sys.argv[1].lower()
+if want.startswith("accounts/fireworks/models/"):  # other accounts are not in the catalog
+    want = want.split("/", 3)[-1]
+hits = [m for m in json.load(sys.stdin)["models"] if want in (m["id"].lower(), m["model"].lower())]
+if not hits:
+    sys.exit("No training catalog entry for " + sys.argv[1] + ". The catalog lists only Fireworks base models (accounts/fireworks/models/...).")
+for m in hits:
+    keys = ("id", "model", "hasServerless", "serverlessCtx", "apiLora", "apiFull", "rlLoraAvailable", "rlFullAvailable")
+    print({k: m.get(k) for k in keys}, [d["shape"] for d in m.get("dedicated", [])])' "GLM 5.3 Flash"
+```
+
+When it prints no entry, tell the user the model is not in the training
+catalog instead of guessing.
+
 ## Context length & LoRA configuration
 
 Each shape exposes `max_supported_context_length`. A catalog-level model maximum may come from a shape that does not support the selected method or tuning mode. For a job, use the maximum context length of a compatible shape. Set `max_context_length` or inherit it from that shape. `lora_rank=0` means full-parameter; a positive integer means LoRA. Cookbook recipes default `lora_alpha` to `32`; set another integer to override the scaling factor. `None` delegates alpha selection to the trainer backend.

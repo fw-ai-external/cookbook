@@ -18,13 +18,14 @@ session-bound sampling client.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import logging
 import math
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
@@ -51,12 +52,13 @@ from training.utils import (
 from training.utils import fileio
 from training.utils.checkpoint_legacy import LegacyCheckpoint, manual_serverless_cursor, validate_manual_offsets
 from training.utils.checkpoint_manifest import CheckpointClientState, DATALOADER_BASE_NAME, commit_cursor, read_manifest
+from training.utils.data import compute_advantages
 from training.utils.dataloader import CursorDataLoader, CursorState, dataset_signature
 from training.utils.logging import ASYNC_RL_WANDB_METRIC_STEPS
 from training.utils.metrics import sampler_metrics
 from training.utils.phase_tracing import phase_span
-from training.utils.progress import ProgressFn
-from training.utils.rl.algorithm import grpo as objective
+from training.utils.progress import ProgressFn, safe_progress, session_and_run
+from training.utils.rl.algorithm import grpo, server_reinforce
 from training.utils.rl.async_rl import (
     AsyncRLCoordinator,
     AsyncRLTelemetry,
@@ -142,6 +144,8 @@ class Config:
     eps_clip: float = 0.2
     """GRPO lower clip epsilon; also the upper one unless ``eps_clip_high`` is set."""
     eps_clip_high: float | None = None
+    reinforce: server_reinforce.ReinforceConfig | None = None
+    """Built-in REINFORCE on the GRPO advantages instead of the clipped GRPO loss."""
     sample_timeout: float = 2400.0
     snapshot_prefix: str = "async-rl"
     metrics_file: str | None = None
@@ -281,6 +285,8 @@ def _validate_config(cfg: Config) -> None:
         raise ValueError("weight_decay must be >= 0")
     if cfg.dcp_save_interval < 0:
         raise ValueError("dcp_save_interval must be >= 0")
+    if cfg.reinforce is not None and cfg.temperature != 1.0:
+        raise ValueError("Built-in REINFORCE currently requires temperature=1")
 
 
 def _start_cursor(cfg: Config) -> int:
@@ -335,6 +341,7 @@ def _create_snapshot_sampling_client(
 
 
 def _wandb_config(cfg: Config, *, mode: str) -> dict[str, Any]:
+    objective = grpo if cfg.reinforce is None else server_reinforce
     return {
         "mode": mode,
         "algorithm": "grpo",
@@ -360,33 +367,12 @@ def _wandb_config(cfg: Config, *, mode: str) -> dict[str, Any]:
         "step_offset": cfg.step_offset,
         "resolved_rows_offset": _start_cursor(cfg),
         "dcp_save_interval": cfg.dcp_save_interval,
-        "eps_clip": cfg.eps_clip,
-        "eps_clip_high": cfg.eps_clip_high,
+        **(
+            {"eps_clip": cfg.eps_clip, "eps_clip_high": cfg.eps_clip_high}
+            if cfg.reinforce is None
+            else {"loss_fn_config": server_reinforce.loss_fn_config(cfg.reinforce)}
+        ),
     }
-
-
-def _session_and_run(service: Any, training_client: Any) -> tuple[str | None, str | None]:
-    session = getattr(service, "training_session_name", None) or getattr(service, "training_session_id", None)
-    run = getattr(training_client, "run_name", None) or getattr(training_client, "run_id", None)
-    return session, run
-
-
-def _progress_notifier(progress_fn: ProgressFn | None) -> Callable[..., None]:
-    """Wrap ``progress_fn`` so a display bug never stops a training run."""
-
-    failed = False
-
-    def notify(event: str, **fields: Any) -> None:
-        nonlocal failed
-        if progress_fn is None or failed:
-            return
-        try:
-            progress_fn(event, **fields)
-        except Exception:
-            failed = True
-            logger.warning("progress_fn failed on %r; progress reporting is off", event, exc_info=True)
-
-    return notify
 
 
 def _rollout_setup(
@@ -397,17 +383,20 @@ def _rollout_setup(
     api_key: str,
     router_replay_enabled: bool,
 ) -> RolloutSetup:
+    sample_kwargs = default_sample_kwargs(
+        max_tokens=cfg.max_completion_tokens,
+        temperature=cfg.temperature,
+        max_seq_len=cfg.max_seq_len,
+        http_timeout=cfg.sample_timeout,
+        router_replay=router_replay_enabled,
+    )
+    if cfg.reinforce is not None:
+        sample_kwargs.update(server_reinforce.sampling_kwargs(cfg.reinforce))
     return RolloutSetup(
         sampler=sampler,
         tokenizer=tokenizer,
         tokenizer_id=cfg.tokenizer_model,
-        sample_kwargs=default_sample_kwargs(
-            max_tokens=cfg.max_completion_tokens,
-            temperature=cfg.temperature,
-            max_seq_len=cfg.max_seq_len,
-            http_timeout=cfg.sample_timeout,
-            router_replay=router_replay_enabled,
-        ),
+        sample_kwargs=sample_kwargs,
         completions_per_prompt=cfg.completions_per_prompt,
         inference_base_url=sampler.base_url,
         api_key=api_key,
@@ -508,6 +497,7 @@ async def main(
     config: Config,
     *,
     rollout_fn_factory: RolloutFnFactory,
+    advantage_fn: Callable[[list[float]], list[float]] = compute_advantages,
     dynamic_filter_fn: DynamicFilterFn | None = None,
     rollout_buffer_selector: RolloutBufferSelector | None = None,
     evaluation_fn: RolloutEvaluationFn | None = None,
@@ -539,14 +529,17 @@ async def main(
     cfg = config
     _validate_selector(rollout_buffer_selector, cfg.sampling_steps_ahead)
     _validate_config(cfg)
-    policy_loss = objective.GRPOConfig(eps_clip=cfg.eps_clip, eps_clip_high=cfg.eps_clip_high)
+    if cfg.reinforce is None:
+        objective, policy_loss = grpo, grpo.GRPOConfig(eps_clip=cfg.eps_clip, eps_clip_high=cfg.eps_clip_high)
+    else:
+        objective, policy_loss = server_reinforce, cfg.reinforce
     if evaluation_interval < 1:
         raise ValueError("evaluation_interval must be >= 1")
 
     if rows is None and not cfg.dataset:
         raise ValueError("Provide either cfg.dataset or rows= to main().")
     lr_scheduler = normalize_lr_scheduler_spec(cfg.lr_scheduler)
-    notify = _progress_notifier(progress_fn)
+    notify = safe_progress(progress_fn)
     api_key = os.environ["FIREWORKS_API_KEY"]
     base_url = os.environ.get("FIREWORKS_BASE_URL", "https://api.fireworks.ai")
     setup_wandb(
@@ -596,7 +589,9 @@ async def main(
             rank=cfg.lora_rank,
             alpha=cfg.lora_alpha,
         )
-        session, run = _session_and_run(service, training_client)
+        if cfg.reinforce is not None:
+            server_reinforce.check_trainer_support(training_client, cfg.reinforce)
+        session, run = session_and_run(service, training_client)
         notify("session_started", session=session, run=run)
         if cfg.init_from_checkpoint:
             await run_in_thread(lambda: training_client.load_state_with_optimizer(cfg.init_from_checkpoint).result())
@@ -722,7 +717,7 @@ async def main(
                 name=_snapshot_name(cfg.snapshot_prefix, f"step-{step}"),
             )
 
-        def save_training_state(step: int, *, cursor: CursorState) -> str:
+        def save_training_state(step: int, *, cursor: CursorState, saved_paths: list[str]) -> str:
             started = time.monotonic()
             saved = training_client.save_state(_snapshot_name(cfg.snapshot_prefix, f"state-step-{step}")).result()
             path = getattr(saved, "path", None)
@@ -733,7 +728,19 @@ async def main(
             record_checkpoint_resume(
                 path, step=step, cursor=cursor, save_time=time.monotonic() - started
             )
+            # The caller reports it from the event loop, even when Ctrl-C arrives during the save.
+            saved_paths.append(path)
             return path
+
+        async def save_and_report(save: Callable[..., Awaitable[str]], step: int, cursor: CursorState) -> str:
+            """Save on a worker thread, then report the save from the event loop."""
+            saved_paths: list[str] = []
+            try:
+                return await save(save_training_state, step, cursor=cursor, saved_paths=saved_paths)
+            finally:
+                # run_blocking and run_in_thread join the worker first, so a finished save is in the list.
+                for path in saved_paths:
+                    notify("checkpoint_saved", step=step, ref=path)
 
         def record_checkpoint_resume(
             path: str, *, step: int, cursor: CursorState, save_time: float | None = None
@@ -791,6 +798,7 @@ async def main(
             )
             coordinator = AsyncRLCoordinator(
                 rows=make_row_requests(),
+                advantage_fn=advantage_fn,
                 completions_per_prompt=cfg.completions_per_prompt,
                 prompt_groups_per_step=cfg.prompt_groups_per_step,
                 sampling_steps_ahead=cfg.sampling_steps_ahead,
@@ -881,7 +889,7 @@ async def main(
                             # each trial launches, not the live sampler.
                             rollout_setup.model = sampler.model
                         published = coordinator.publish(batch)
-                        telemetry.finish_step(
+                        step_metrics = telemetry.finish_step(
                             batch=batch,
                             trained_against_version=(published.trained_against_version),
                             prompt_groups=[group for submission in submissions for group in submission.batch.groups],
@@ -896,7 +904,13 @@ async def main(
                             learning_rate=optimizer["learning_rate"],
                             extra_metrics=sampler_metrics([*retired_sampler_records, *sampler.drain_metrics()]),
                         )
-                        notify("step_finished", step=batch.batch_id, total_steps=total_steps)
+                        notify(
+                            "step_finished",
+                            step=batch.batch_id,
+                            total_steps=total_steps,
+                            reward=step_metrics.get("rollout/raw_reward"),
+                            grad_norm=step_metrics.get("train/grad_norm"),
+                        )
                         evaluations.start(batch.batch_id)
                         interval = cfg.dcp_save_interval
                         completed_steps = batch.batch_id - step_offset
@@ -907,11 +921,10 @@ async def main(
                                 category="checkpoint",
                                 attributes={"step": batch.batch_id},
                             ):
-                                checkpoint = await coordinator.run_blocking(
-                                    "checkpoint",
-                                    save_training_state,
+                                checkpoint = await save_and_report(
+                                    functools.partial(coordinator.run_blocking, "checkpoint"),
                                     batch.batch_id,
-                                    cursor=row_loader.snapshot(),
+                                    row_loader.snapshot(),
                                 )
                             periodic_checkpoints.append(checkpoint)
                     await evaluations.join()
@@ -943,8 +956,8 @@ async def main(
                 await run_in_thread(record_checkpoint_resume, final_checkpoint, step=steps, cursor=final_cursor)
             else:
                 notify("checkpoint_saving", step=steps)
-                final_checkpoint = await run_in_thread(save_training_state, steps, cursor=final_cursor)
-        session, run = _session_and_run(service, training_client)
+                final_checkpoint = await save_and_report(run_in_thread, steps, final_cursor)
+        session, run = session_and_run(service, training_client)
         return {
             "steps": steps,
             "accepted_groups": step_offset * cfg.prompt_groups_per_step + int(final_stats["total_accepted"]),

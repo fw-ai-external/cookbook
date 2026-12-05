@@ -127,6 +127,11 @@ class ReconnectableClient:
         self._closed = False
         return self
 
+    @property
+    def run_id(self) -> str | None:
+        """The serverless run id of the wrapped training client, when it has one."""
+        return getattr(self._client, "run_id", None)
+
     def _require_client(self) -> FiretitanTrainingClient:
         if self._client is None:
             raise RuntimeError("ReconnectableClient is closed or not connected")

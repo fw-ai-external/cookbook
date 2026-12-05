@@ -265,6 +265,82 @@ def test_parse_rejects_tool_name_absent_from_request() -> None:
         renderer.parse_assistant(_request(), ids, "", "stop")
 
 
+def _todo_tool() -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": "todo",
+            "description": "Manage the todo list",
+            "parameters": {
+                "type": "object",
+                "properties": {"item": {"type": "string"}},
+                "required": ["item"],
+            },
+        },
+    }
+
+
+def _todo_completion(invoked_name: str) -> str:
+    # Shape reported from agentic RL with dot-free OpenAI tool names: the
+    # template lists ``"todo.*"`` as a recipient, so the model namespaces the
+    # bare tool as ``todo.todo`` (or ``todo.todos``).
+    return (
+        " to=self<|message|>add it to the list<|eom|>"
+        "<|start|>assistant to=todo<|message|><atem:function_calls>\n"
+        f'<atem:invoke name="{invoked_name}">\n'
+        '<atem:parameter name="item">buy milk</atem:parameter>\n'
+        "</atem:invoke>\n</atem:function_calls>"
+    )
+
+
+@pytest.mark.parametrize("invoked_name", ["todo", "todo.todo", "todo.todos"])
+def test_parse_resolves_namespaced_call_to_dot_free_tool(invoked_name: str) -> None:
+    renderer, tokenizer = _renderer()
+    request = _request(tools=[_todo_tool()])
+    ids = _ids(tokenizer, _todo_completion(invoked_name) + "<|eot|>")
+
+    parsed = renderer.parse_assistant(request, ids, "", "stop")
+
+    (call,) = parsed.message["tool_calls"]
+    assert call["function"]["name"] == "todo"
+    assert json.loads(call["function"]["arguments"]) == {"item": "buy milk"}
+
+
+def test_parse_keeps_exact_dotted_tool_name() -> None:
+    renderer, tokenizer = _renderer()
+    dotted = _todo_tool()
+    dotted["function"]["name"] = "todo.todo"
+    request = _request(tools=[dotted])
+    ids = _ids(tokenizer, _todo_completion("todo.todo") + "<|eot|>")
+
+    parsed = renderer.parse_assistant(request, ids, "", "stop")
+
+    (call,) = parsed.message["tool_calls"]
+    assert call["function"]["name"] == "todo.todo"
+
+
+@pytest.mark.parametrize("invoked_name", ["todo", "todo.todo"])
+def test_parse_prefers_exact_name_when_bare_and_dotted_tools_overlap(invoked_name: str) -> None:
+    renderer, tokenizer = _renderer()
+    dotted = _todo_tool()
+    dotted["function"]["name"] = "todo.todo"
+    request = _request(tools=[_todo_tool(), dotted])
+    ids = _ids(tokenizer, _todo_completion(invoked_name) + "<|eot|>")
+
+    parsed = renderer.parse_assistant(request, ids, "", "stop")
+
+    (call,) = parsed.message["tool_calls"]
+    assert call["function"]["name"] == invoked_name
+
+
+def test_parse_rejects_namespaced_call_when_head_is_not_a_tool() -> None:
+    renderer, tokenizer = _renderer()
+    request = _request(tools=[_todo_tool()])
+    ids = _ids(tokenizer, _todo_completion("memory.todo") + "<|eot|>")
+    with pytest.raises(ValueError, match="absent from the request"):
+        renderer.parse_assistant(request, ids, "", "stop")
+
+
 def test_parse_rejects_truncated_tool_call_on_length_stop() -> None:
     renderer, tokenizer = _renderer()
     text = (

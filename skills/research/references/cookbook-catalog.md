@@ -46,6 +46,30 @@ Minimal scripts; often the best match for novel domains.
 
 `examples/archive/` holds deprecated examples; do not recommend them.
 
+## Sample datasets
+
+When the user has a task but no data, offer the sample with the same input and
+output shape first, before a Hugging Face search or a labeling plan. Say it is
+sample data, not theirs, and quote a measured result only when one is listed
+below. Bundled files also ship in the `fireworks-training-cookbook` package.
+Run the `example_datasets` commands from `training/` in a cookbook checkout.
+With only the installed package, keep the `--example` flag and change the
+module to `training.examples.sft.example_datasets`, for example
+`python -m training.examples.sft.example_datasets --example prompt-router`.
+
+| Sample | How to get it | Rows | Input → output | Measured result |
+|---|---|---|---|---|
+| Support triage | Bundled: `training/examples/sft/data/support_triage_train.jsonl` (default data for `sft/train_sft_serverless.py`) | 72 | Customer message → JSON with `category` (billing, bug, feature_request, account), `severity` (low, medium, high), `needs_human` (true, false) | Not recorded; 72 rows leave a small holdout |
+| Prompt routing | `python -m examples.sft.example_datasets --example prompt-router` (downloads `SupraLabs/Prompt-Routing-Dataset`) | 600 of 992 | User prompt → five-field JSON routing label; `route` follows a fixed rule from the other fields | `sft_prompt_router`: exact match 40.0% → 73.3% on 60 holdout rows (`qwen3p8-27b`, serverless) |
+| Receipts | `python -m examples.sft.example_datasets --example cord-receipts` (downloads `naver-clova-ix/cord-v2`) | — | Receipt photo → structured JSON (vision) | See the `sft_cord_receipts` notebook |
+| Text to SQL | Bundled: `training/examples/sft/text2sql_dataset.jsonl` | 100 | Table schema + question → SQL query | Not recorded |
+| DeepMath | Bundled: `training/examples/rl/deepmath/dataset.jsonl` | 200 | Math problem → answer checked against `ground_truth` (RL) | Not recorded |
+| Retrieval pairs | Bundled: `training/examples/embedding/retrieval_pairs.jsonl` | 24 | Query → passage that should rank first (embedding) | Not recorded |
+
+Public Hugging Face labels can be noisy or follow conventions the input text
+does not show. Prefer a matching sample over a public dataset whose labels
+you cannot check.
+
 ## Tier 3 — Recipes (`training/recipes/`)
 
 Training API loops when the customer needs a custom harness.

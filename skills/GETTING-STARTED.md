@@ -120,7 +120,7 @@ cost before asking for approval, then runs the job itself.
 
 ## Connect your account
 
-Follow the [Fireworks quickstart](https://docs.fireworks.ai/getting-started/quickstart) to connect your account.
+Follow the [account setup quickstart](https://docs.fireworks.ai/getting-started/quickstart) to connect your account.
 Use the Python SDK for agent-driven runs and the CLI for your own checks.
 
 ## Journey telemetry
@@ -135,10 +135,25 @@ still works.
 
 ## Update
 
-For Cursor or Codex:
+Installed skills don't update on their own. Update before a session when the
+docs mention a newer skill behavior.
+
+Claude Code:
 
 ```bash
-npx skills update
+claude plugin marketplace update fw-ai-cookbook
+claude plugin update fireworks-training@fw-ai-cookbook
 ```
 
-Claude Code plugin installs follow the plugin update flow.
+Then run `/reload-plugins` or start a new session. To get updates
+automatically, open `/plugin`, go to Marketplaces, select `fw-ai-cookbook`, and
+turn on auto-update.
+
+Cursor or Codex (skills installed with `npx skills add -g`):
+
+```bash
+npx --yes skills update -g -y --source fw-ai-external/cookbook
+```
+
+`--source` limits the update to these skills. Without it, `-y` also updates
+skills from other sources, including updates the CLI's security audit flags.

@@ -13,8 +13,11 @@ if [ -d training/recipes ]; then
 elif [ -n "$FIREWORKS_COOKBOOK_DIR" ] && \
      [ -d "$FIREWORKS_COOKBOOK_DIR/training/recipes" ]; then
   COOKBOOK_DIR="$FIREWORKS_COOKBOOK_DIR"
+elif [ -d cookbook/training/recipes ] && \
+     git -C cookbook config --get remote.origin.url 2>/dev/null | grep -q "fw-ai-external/cookbook"; then
+  COOKBOOK_DIR="$PWD/cookbook"             # official checkout inside the project
 elif [ -d "$HOME/.cache/fireworks-cookbook/training/recipes" ]; then
-  COOKBOOK_DIR="$HOME/.cache/fireworks-cookbook"
+  COOKBOOK_DIR="$HOME/.cache/fireworks-cookbook"   # older installs only
 fi
 [ -n "$COOKBOOK_DIR" ] && git -C "$COOKBOOK_DIR" rev-parse --short HEAD
 ```
@@ -23,7 +26,14 @@ For inspection, prefer single-file reads from
 `https://raw.githubusercontent.com/fw-ai-external/cookbook/main/<path>` when no checkout
 exists; do not clone merely to inspect or guess content from a path name. When
 the user asks to execute cookbook code and a checkout is required, disclose the
-target directory and shallow-clone then, recording the commit.
+target directory and shallow-clone then, recording the commit. Clone into the
+project folder (`./cookbook`), never into a hidden folder in the home
+directory: agent sandboxes and auto-approval modes block writes outside the
+project. To run examples without reading or editing them, install the
+`fireworks-training-cookbook` package into the project's `.venv` instead (see
+`sdk-setup.md`). From the package, a checkout command such as
+`python -m examples.sft.muse_glimmer_starter` becomes
+`.venv/bin/python -m training.examples.sft.muse_glimmer_starter`.
 
 Install dependencies only when execution requires them, in an isolated virtual
 environment after stating what will be created:

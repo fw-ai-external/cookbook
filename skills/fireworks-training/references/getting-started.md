@@ -8,6 +8,34 @@ The fastest path from a dataset to a deployed fine-tuned model: authenticate, pi
 
 Follow the [Fireworks quickstart](https://docs.fireworks.ai/getting-started/quickstart) to set up access. Select the training account explicitly with `client = Fireworks(account_id=account)`, where `account` is your training account ID. Verify access with `client.accounts.get()`.
 
+## Which quickstart
+
+Several Fireworks pages are called a quickstart. When the user says "the
+quickstart", match it to their goal:
+
+| Goal | Quickstart | Data |
+| --- | --- | --- |
+| Train a first model | [Serverless Training Quickstart](https://docs.fireworks.ai/fine-tuning/training-api/serverless.md#quickstart): RL on DeepMath with Muse Glimmer 30B | Included |
+| A free first SFT run | [Muse Glimmer first fine-tune](https://docs.fireworks.ai/fine-tuning/training-api/cookbook/muse-glimmer.md) | Included |
+| Train a LoRA and serve it per token | Train with Serverless Training, then follow the [SMI steps](https://docs.fireworks.ai/serverless/specialized-model-inference/overview.md) to load and call it | The user's own chat JSONL, or a sample from **Sample datasets** in `../../research/references/cookbook-catalog.md` |
+| Set up an account and an API key | [Serverless inference quickstart](https://docs.fireworks.ai/getting-started/quickstart.md) | None |
+
+Use the row the user's words name (for example "serve it per token" or
+"RL"). Otherwise use the Serverless Training Quickstart; the training docs
+title that page "Quickstart". Do not ask first: say which quickstart and
+dataset the plan uses, and end the plan with one line naming the other rows,
+so the user can switch when approving. If the user names a base model, keep
+it and say when the quickstart was written for another model. If that model
+cannot run the chosen quickstart, use the closest row it can run and say why.
+If the model has no Serverless Training (`hasServerless` is false in the
+catalog), or the user asks for full-parameter training (Serverless Training is
+LoRA only), no row fits. Plan the same task on Dedicated Training only when the
+catalog flag for that method and mode is true: `rlLoraAvailable` (RL, LoRA),
+`rlFullAvailable` (RL, full-parameter), `apiLora` (SFT, LoRA) or `apiFull` (SFT,
+full-parameter). The mode is LoRA unless the user asks for full-parameter.
+Otherwise say why, and offer another model: one on Serverless Training for
+LoRA, or one with the matching Dedicated Training flag for full-parameter.
+
 ## 1. Training vs serving: which resource is which
 
 "Serverless" and "dedicated" each name two different things on Fireworks: one
@@ -26,14 +54,16 @@ Managed fine-tuning (SFT, DPO, ORPO, RFT) no longer accepts jobs:
 
 | Name | What it is | Serves | Cost |
 | --- | --- | --- | --- |
-| **Serverless inference** | Shared per-token endpoint | Selected base models only; never your trained LoRA | Per token |
+| **Serverless inference** | Shared per-token endpoint | Selected base models | Per token |
+| **Specialized Model Inference (SMI)** | Your LoRA on the shared serverless pool. Check the SMI page for access | LoRAs trained on a [supported base model](https://docs.fireworks.ai/serverless/specialized-model-inference/overview.md) | Per token at the base model's price |
 | **On-demand deployment** (the docs also say "dedicated deployment") | GPUs reserved for your deployment; live merge (one LoRA) or multi-LoRA | Base models and your trained models | Per GPU-hour while replicas run, even idle; delete or scale to zero |
 
 Rules that prevent the common mix-ups:
 
-- A trained LoRA is served only from an on-demand deployment, whichever
-  training surface produced it. Training serverless does not make it servable
-  serverless.
+- A trained LoRA can be served per token on SMI when its base model is on the
+  SMI list, its rank is within the limit, and it is not CMEK-encrypted,
+  whichever training surface produced it. Any other LoRA needs an on-demand
+  deployment.
 - To compare base and tuned without paying for a deployment, sample inside a
   Serverless Training session.
 - A Dedicated Training run can create deployments for rollouts. Those are
@@ -108,7 +138,7 @@ firectl quota list      # GPU quotas, rate limits, spend limit, usage
 - [ ] Local dataset passes validation (valid JSONL, every line has `messages` with `role`+`content`).
 - [ ] The training loop finishes and reports training loss in its run log.
 - [ ] Output model exists with `kind` `HF_PEFT_ADDON` (`client.models.get(...)`; `firectl model list` for the user).
-- [ ] Deploy it on-demand and get a sensible completion → `references/deploy-and-troubleshoot.md`.
+- [ ] Serve it (SMI when SMI supports the adapter, otherwise on-demand) and get a sensible completion → `references/deploy-and-troubleshoot.md`.
 
 > Wrong text learned or assistant turn ignored? Use Render Samples and `renderer-verification.md`.
 > For multimodal jobs, image-bearing records include ordered `rendered_chunks`,

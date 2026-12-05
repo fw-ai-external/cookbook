@@ -93,6 +93,7 @@ from training.utils.client import DEFAULT_TIMEOUT_S
 from training.utils.losses import make_batch_weighted_sft_loss_fn, perplexity_from_nll
 from training.utils.metrics import optimizer_metrics
 from training.utils.resource_autosizing import select_render_worker_count
+from training.utils.progress import ProgressFn, safe_progress, session_and_run
 from training.utils.serverless import setup_serverless_training
 from training.utils.sft_runtime import SFTRuntime
 from training.utils.sft_generation_eval import (
@@ -1034,8 +1035,17 @@ def main(
     config: Config,
     *,
     runtime: SFTRuntime | None = None,
+    progress_fn: ProgressFn | None = None,
 ):
+    """Train ``config``.
+
+    ``progress_fn(event, **fields)``, when given, receives the run's milestones
+    (session, steps, evaluations, checkpoints, promotion), for example a
+    :class:`~training.utils.progress.TerminalProgress`. It is disabled with one
+    warning if it raises, and never stops training.
+    """
     cfg = config
+    notify = safe_progress(progress_fn)
     if runtime is not None:
         if not cfg.serverless or cfg.close_session_on_exit:
             raise ValueError("caller-owned SFT runtime requires serverless=True and close_session_on_exit=False")
@@ -1106,6 +1116,7 @@ def main(
         if cfg.serverless:
             # Attach to a shared, already-running pooled trainer through the
             # serverless surface instead of provisioning a dedicated trainer.
+            notify("session_starting", base_model=cfg.base_model)
             service, client, ckpt, job_id, max_seq_len = setup_serverless_training(
                 cfg,
                 api_key=api_key,
@@ -1117,6 +1128,8 @@ def main(
             )
             if runtime is None:
                 stack.callback(service.close)
+            session, run = session_and_run(service, client)
+            notify("session_started", session=session, run=run)
         else:
             service = build_service_client(
                 api_key=api_key,
@@ -1337,8 +1350,12 @@ def main(
             metric_prefixes: tuple[str, ...] = ("eval",),
         ) -> None:
             check_active()
+            # Only the full held-out set is reported; a checkpoint-ranking subset is not.
+            reported = "eval" in metric_prefixes
+            if reported:
+                notify("evaluation_started", step=step)
             try:
-                run_eval(
+                eval_loss = run_eval(
                     eval_data=data,
                     client=client,
                     batch_size=cfg.batch_size,
@@ -1348,10 +1365,16 @@ def main(
                     **({"check_active": check_active} if runtime is not None else {}),
                 )
             except Exception as e:
+                if reported:
+                    notify("evaluation_finished", step=step, metrics={"eval/failed": True})
                 if runtime is not None:
                     raise
                 phase = "pre-training" if epoch is None else f"epoch {epoch + 1}"
                 logger.warning("Eval failed at %s, continuing: %s", phase, e)
+            else:
+                if reported:
+                    metrics = {} if eval_loss is None else {"eval/loss": eval_loss}
+                    notify("evaluation_finished", step=step, metrics=metrics)
 
         # Pre-training baseline (skipped on resume). Must run before
         # pipe_started so it does not dilute train/tokens_per_sec.
@@ -1363,16 +1386,18 @@ def main(
         last_save_at = schedule_started_at
         last_save_step = step
 
+        def _save_checkpoint(save_step: int, **kwargs: Any) -> str | None:
+            """Save ``step-<save_step>`` and report it; a sampler-only save has no reference."""
+            notify("checkpoint_saving", step=save_step)
+            ref = ckpt.save(f"step-{save_step}", **kwargs)
+            notify("checkpoint_saved", step=save_step, ref=ref)
+            return ref
+
         def _save_scheduled_checkpoint() -> None:
             nonlocal last_save_at, last_save_step
             check_active()
             with timer("checkpoint_save"):
-                ckpt.save(
-                    f"step-{step}",
-                    resumable=True,
-                    promotable=True,
-                    data_consumed=cursor.value,
-                )
+                _save_checkpoint(step, resumable=True, promotable=True, data_consumed=cursor.value)
             last_save_at = time.monotonic()
             last_save_step = step
 
@@ -1472,12 +1497,7 @@ def main(
                         dcp_due,
                         sampler_due,
                     )
-                    ckpt.save(
-                        f"step-{s}",
-                        resumable=dcp_due,
-                        promotable=sampler_due,
-                        data_consumed=data_consumed,
-                    )
+                    _save_checkpoint(s, resumable=dcp_due, promotable=sampler_due, data_consumed=data_consumed)
 
             # Metrics logging
             step_metrics: Dict[str, Any] = flush_timing()
@@ -1527,7 +1547,15 @@ def main(
                 )
                 step_metrics["train/lr"] = current_lr
                 log_metrics(step_metrics, step=s)
+                notify(
+                    "step_finished",
+                    step=s,
+                    total_steps=total_steps_estimate,
+                    loss=avg_loss,
+                    grad_norm=step_metrics.get("train/grad_norm"),
+                )
 
+        notify("training_started", step=step + 1, total_steps=total_steps_estimate)
         try:
             for epoch in range(completed_epochs, cfg.epochs):
                 loader_generator.manual_seed(cfg.seed + epoch)
@@ -1651,15 +1679,14 @@ def main(
             check_active()
             logger.info("Saving final checkpoint (step %d)...", step)
             cp_name = f"step-{step}"
-            final_training_checkpoint = ckpt.save(
-                cp_name,
-                resumable=trained_new_steps,
-                promotable=True,
-                data_consumed=cursor.value,
+            final_training_checkpoint = _save_checkpoint(
+                step, resumable=trained_new_steps, promotable=True, data_consumed=cursor.value
             )
             if cfg.output_model_id:
                 check_active()
+                notify("promoting", model=cfg.output_model_id)
                 ckpt.promote_latest(cfg.output_model_id, cfg.base_model, checkpoint_name=cp_name)
+                notify("promoted", model=cfg.output_model_id)
 
         if generation_examples:
             try:

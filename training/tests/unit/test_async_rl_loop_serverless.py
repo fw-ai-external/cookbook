@@ -8,8 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 from fireworks.training import sdk
+from fireworks.training.sdk.routing import RoutingReferences
 from training.examples.archive import vanilla_sampler
+from training.examples.rl.deepmath import train_deepmath_serverless
 from training.recipes.experiment import async_rl_loop_serverless as loop
+from training.utils.rl.algorithm.server_reinforce import ExtraSamplingSC, ReinforceConfig
 from training.utils.rl.rollout import RolloutRun, RolloutSample
 from training.utils.rl.rollout.setup import RolloutFn, RolloutSetup
 
@@ -59,6 +62,10 @@ class _TrainingClient:
         self.forward_backward_calls: list[tuple[list[sdk.Datum], str, dict | None]] = []
         self.forward_backward_results: list[SimpleNamespace] = []
         self.optim_calls: list[tuple[sdk.AdamParams, str | None, bool]] = []
+        self.validated_losses: list[tuple[str, dict | None]] = []
+
+    def validate_loss_capabilities(self, loss_fn: str, loss_fn_config=None) -> None:
+        self.validated_losses.append((loss_fn, loss_fn_config))
 
     def save_weights_for_sampler(self, name: str) -> _Future:
         self.saved.append(name)
@@ -1179,7 +1186,8 @@ def test_progress_fn_reports_session_steps_and_evaluations(monkeypatch) -> None:
     ]
     final_evaluation = next(fields for event, fields in events if event == "evaluation_finished" and fields["step"] == 2)
     assert final_evaluation["metrics"]["eval/accuracy"] == 0.5
-    assert events[-1] == ("checkpoint_saving", {"step": 2})
+    assert events[-2] == ("checkpoint_saving", {"step": 2})
+    assert events[-1][0] == "checkpoint_saved" and events[-1][1]["step"] == 2 and events[-1][1]["ref"]
 
 
 def test_failing_progress_fn_never_stops_training(monkeypatch, caplog) -> None:
@@ -1305,3 +1313,114 @@ def test_invalid_resume_does_not_allocate_a_serverless_run(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="dataset order changed|No committed cursor"):
         loop.main(config, rollout_fn_factory=_progress_rollout_factory, rows=[{"id": "one"}])
     assert service.lora_creation_calls == []
+
+
+@pytest.mark.parametrize("weighting", ["none", "tis", "mis"])
+def test_serverless_reinforce_tis_sc_and_mean_only_advantages(monkeypatch, weighting) -> None:
+    service = _Service()
+    _patch_runtime(monkeypatch, service)
+    wandb_configs: list[dict] = []
+    monkeypatch.setattr(loop, "setup_wandb", lambda _cfg, config, **_kw: wandb_configs.append(config))
+    setups: list[RolloutSetup] = []
+    refs = RoutingReferences.from_dict(
+        {
+            "length": 3,
+            "files": [{"store_id": "test", "file_id": "mc", "format": "parquet_v1", "row_count": 2}],
+            "spans": [
+                {"input_token_start": 0, "count": 1},
+                {"input_token_start": 1, "count": 2, "file_index": 0, "file_row_start": 0},
+            ],
+        }
+    )
+
+    def factory(setup: RolloutSetup) -> RolloutFn:
+        setups.append(setup)
+
+        async def rollout(_row, *, sample_index=0):
+            return RolloutRun(
+                segments=[
+                    RolloutSample(
+                        tokens=[10, 11, 12, 13],
+                        logprobs=[0.0, -0.2, -0.3, -0.1],
+                        loss_mask=[0, 1, 1, 0],
+                        reward=1.0 if sample_index == 0 else 0.0,
+                        sample_extra_references=refs,
+                    )
+                ]
+            )
+
+        return rollout
+
+    cfg = loop.Config(
+        completions_per_prompt=2,
+        min_group_size=2,
+        prompt_groups_per_step=1,
+        sampling_steps_ahead=1,
+        random_rollout_buffer=True,
+        reinforce=ReinforceConfig(
+            score_centering=ExtraSamplingSC(2),
+            weighting=weighting,
+            weight_high=2.0,
+        ),
+    )
+    loop.main(
+        cfg,
+        rollout_fn_factory=factory,
+        advantage_fn=lambda rewards: [r - sum(rewards) / len(rewards) for r in rewards],
+        rows=[{"id": "one"}],
+    )
+
+    expected_config = {
+        "score_centering": True,
+        "score_centering_estimator": "extra_sampling",
+        "weighting": weighting,
+        "weight_high": 2.0,
+        "target_logprob_support": "full_vocabulary",
+    }
+    assert service.training_client.validated_losses == [("reinforce", expected_config)]
+    ((datums, loss_fn, loss_cfg),) = service.training_client.forward_backward_calls
+    assert loss_fn == "reinforce"
+    assert loss_cfg == expected_config
+    assert setups[0].sample_kwargs["sample_extra_tokens"] == 2
+    assert datums[0].model_input.sample_extra_references == refs.to_dict()
+    assert sorted(d.loss_fn_inputs["advantages"].data[1] for d in datums) == pytest.approx([-0.5, 0.5])
+    assert wandb_configs[0]["trainer_loss"] == "server_reinforce"
+    assert wandb_configs[0]["loss_fn_config"] == expected_config
+
+
+def test_serverless_reinforce_rejects_non_unit_temperature(monkeypatch) -> None:
+    service = _Service()
+    _patch_runtime(monkeypatch, service)
+    cfg = loop.Config(temperature=0.7, reinforce=ReinforceConfig(weighting="tis"))
+    with pytest.raises(ValueError, match="temperature=1"):
+        loop.main(cfg, rollout_fn_factory=_progress_rollout_factory, rows=[{"id": "one"}])
+
+
+def test_deepmath_serverless_cli_parses_reinforce_tis_and_lag_limit() -> None:
+    args = train_deepmath_serverless.parse_args(
+        [
+            "--base-model",
+            "accounts/fireworks/models/qwen3p6-35b-a3b",
+            "--tokenizer-model",
+            "Qwen/Qwen3.6-35B-A3B",
+            "--loss-fn",
+            "reinforce",
+            "--weighting",
+            "tis",
+            "--weight-high",
+            "2.0",
+            "--advantage-mode",
+            "mean_only",
+            "--sampling-steps-ahead",
+            "1",
+            "--random-rollout-buffer",
+        ]
+    )
+    cfg = train_deepmath_serverless.config_from_args(args)
+    assert cfg.reinforce is not None
+    assert cfg.reinforce.weighting == "tis"
+    assert cfg.reinforce.weight_high == 2.0
+    assert cfg.sampling_steps_ahead == 1
+    assert cfg.random_rollout_buffer is True
+    assert args.advantage_mode == "mean_only"
+

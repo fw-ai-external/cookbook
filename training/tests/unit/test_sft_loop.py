@@ -604,6 +604,7 @@ def _run_main_with_fake_trainer(
     eval_rows=1,
     runtime=None,
     events=None,
+    progress_fn=None,
     **config_overrides,
 ):
     """Run ``main`` for one epoch of 4 rows (batch_size=2) against a fake trainer.
@@ -762,6 +763,7 @@ def _run_main_with_fake_trainer(
     result = module.main(
         module.Config(**{**config_kwargs, **config_overrides}),
         **({"runtime": runtime} if runtime is not None else {}),
+        **({"progress_fn": progress_fn} if progress_fn is not None else {}),
     )
 
     return (
@@ -878,6 +880,65 @@ def test_output_model_finalization_runs_after_terminal_step_resume(
     assert result["final_training_checkpoint"] == (
         "account/run-0123456789abcdef0123456789abcdef/server-saved-final" if new_steps else None
     )
+
+
+def test_serverless_run_reports_progress_milestones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reported: list[tuple[str, dict[str, Any]]] = []
+    _run_main_with_fake_trainer(
+        tmp_path,
+        monkeypatch,
+        resume_info=None,
+        serverless=True,
+        save_final_checkpoint=True,
+        output_model_id="trained-model",
+        progress_fn=lambda event, /, **fields: reported.append((event, fields)),
+    )
+
+    names = [event for event, _ in reported]
+    assert names[:2] == ["session_starting", "session_started"]
+    assert names[-4:] == ["checkpoint_saving", "checkpoint_saved", "promoting", "promoted"]
+    assert names.index("evaluation_started") < names.index("training_started") < names.index("step_finished")
+    steps = [fields for event, fields in reported if event == "step_finished"]
+    assert [(fields["step"], fields["total_steps"]) for fields in steps] == [(1, 2), (2, 2)]
+    assert all(isinstance(fields["loss"], float) for fields in steps)
+    evaluations = [fields for event, fields in reported if event == "evaluation_finished"]
+    assert evaluations[0] == {"step": 0, "metrics": {"eval/loss": 0.5}}
+    saved = dict(reported)["checkpoint_saved"]
+    assert saved["step"] == 2 and saved["ref"]
+    assert dict(reported)["promoted"] == {"model": "trained-model"}
+
+
+def test_checkpoint_only_evaluations_are_not_reported_as_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Same schedule as test_checkpoint_schedule_timed_point_scores_then_saves:
+    # step 1 scores only the checkpoint subset, steps 0, 2 and 4 run the full eval.
+    monkeypatch.setattr(module, "timed_checkpoint_due", lambda **kwargs: kwargs["steps_done"] == 1)
+    reported: list[tuple[str, dict[str, Any]]] = []
+    _run_main_with_fake_trainer(
+        tmp_path,
+        monkeypatch,
+        resume_info=None,
+        saves=[],
+        epochs=2,
+        checkpoint_interval_minutes=30,
+        progress_fn=lambda event, /, **fields: reported.append((event, fields)),
+    )
+
+    started = [fields["step"] for event, fields in reported if event == "evaluation_started"]
+    finished = [fields for event, fields in reported if event == "evaluation_finished"]
+    assert started == [0, 2, 4]
+    assert finished == [{"step": step, "metrics": {"eval/loss": 0.5}} for step in (0, 2, 4)]
+
+
+def test_failing_progress_fn_never_stops_sft_training(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(event: str, /, **fields: Any) -> None:
+        raise RuntimeError("display bug")
+
+    _, _, result = _run_main_with_fake_trainer(
+        tmp_path, monkeypatch, resume_info=None, serverless=True, progress_fn=broken
+    )
+    assert result["steps"] == 2
 
 
 @pytest.mark.parametrize("lora_rank", [0, 16], ids=["full", "lora"])

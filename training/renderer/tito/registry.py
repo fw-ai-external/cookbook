@@ -35,11 +35,7 @@ from training.renderer.tito.plugins import (
 )
 from training.renderer.tito.glm52 import GLM52_RENDERER_NAME, GLM52TITORenderer
 from training.renderer.tito.glm53 import GLM53_RENDERER_NAME, GLM53TITORenderer
-from training.renderer.tito.glm53_flash import (
-    GLM53_FLASH_RENDERER_NAME,
-    GLM53_FLASH_TOKENIZER_FINGERPRINT,
-    GLM53FlashTITORenderer,
-)
+from training.renderer.tito.glm53_flash import glm53_flash_certifications
 from training.renderer.tito.kimi_k31 import kimi_k31_certifications
 from training.renderer.tito.muse_glimmer import (
     MUSE_GLIMMER_RENDERER_NAME,
@@ -73,13 +69,6 @@ def _build_glm53_tito_renderer(
     certification: TITORendererCertification,
 ) -> TITORenderer:
     return GLM53TITORenderer(tokenizer, certification=certification)
-
-
-def _build_glm53_flash_tito_renderer(
-    tokenizer: Any,
-    certification: TITORendererCertification,
-) -> TITORenderer:
-    return GLM53FlashTITORenderer(tokenizer, certification=certification)
 
 
 def _build_muse_glimmer_tito_renderer(
@@ -135,12 +124,7 @@ _TITO_RENDERER_CERTIFICATIONS = (
         # (tito/_vendored/deepseek_v4); no checkpoint artifact is fetched.
         packaged_contract=True,
     ),
-    TITORendererCertification(
-        certification_id="glm-5.3-flash-preserved@690b7052-full-history-v1",
-        renderer_names=frozenset({GLM53_FLASH_RENDERER_NAME}),
-        tokenizer_fingerprint=GLM53_FLASH_TOKENIZER_FINGERPRINT,
-        renderer_factory=_build_glm53_flash_tito_renderer,
-    ),
+    *glm53_flash_certifications(),
     TITORendererCertification(
         certification_id="deepseek-v4-flash-0731@7872f01b-full-history-v1",
         renderer_names=frozenset({DEEPSEEK_V4_RENDERER_NAME}),

@@ -201,7 +201,11 @@ def _copy_source_tree(source: Path, destination: Path) -> None:
 def _sdk_runtime_files(sdk_source: Path) -> tuple[str, ...]:
     # Older supported SDK releases predate compact routing references.
     routing_files = ("routing.py",) if (sdk_source / "routing.py").is_file() else ()
-    return _SDK_RUNTIME_FILES + routing_files
+    # _rest_client.py imports _api_key_file.py in SDKs that have it.
+    key_file = (
+        ("_api_key_file.py",) if (sdk_source / "_api_key_file.py").is_file() else ()
+    )
+    return _SDK_RUNTIME_FILES + routing_files + key_file
 
 
 def _copy_sdk_runtime(

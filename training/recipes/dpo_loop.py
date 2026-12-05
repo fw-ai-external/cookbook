@@ -106,6 +106,7 @@ from training.utils.errors import UserConfigError
 from training.utils.metrics import OPTIMIZER_DIAGNOSTIC_KEYS, optimizer_metrics
 from training.utils.resource_autosizing import select_render_worker_count
 from training.utils.rl.reference import SamplerReference
+from training.utils.progress import ProgressFn, safe_progress, session_and_run
 from training.utils.serverless import setup_serverless_training
 from training.utils.streaming import (
     RenderDrop,
@@ -599,12 +600,15 @@ async def _train_loop(
     overlap_reference: bool = False,
     training_shape_id: str | None = None,
     eval_pairs: Sequence[dict[str, Any]] = (),
+    notify: ProgressFn | None = None,
 ) -> int:
     """Render, score and train one batch at a time.
 
     Held-out pairs already carry reference logprobs. For multi-epoch runs,
     save the scored pairs in source order for later streaming from disk.
     """
+    progress_on = notify is not None
+    notify = safe_progress(notify)
     multi_epoch = cfg.epochs > 1
     if multi_epoch and ref_cache_log is None:
         raise ValueError("ref_cache_log is required when cfg.epochs > 1")
@@ -651,14 +655,16 @@ async def _train_loop(
     last_save_step = step_offset
     last_data_consumed = cursor.value
 
-    def _eval_and_record(pairs: Sequence[dict[str, Any]], metric_prefixes: tuple[str, ...] = ("eval",)) -> None:
+    def _eval_and_record(
+        pairs: Sequence[dict[str, Any]], metric_prefixes: tuple[str, ...] = ("eval",)
+    ) -> dict[str, float] | None:
         try:
             metrics = run_eval(pairs, policy, cfg.beta, batch_size)
         except Exception as e:
             logger.warning("Eval failed at step %d, continuing: %s", step, e)
-            return
+            return {"failed": True}
         if metrics is None:
-            return
+            return None
         logger.info(
             "[Eval] Step %d (%d pairs) | Loss: %.4f | Acc: %.1f%% | Margin: %+.4f",
             step,
@@ -670,17 +676,31 @@ async def _train_loop(
         recorded = {f"{prefix}/{name}": value for prefix in metric_prefixes for name, value in metrics.items()}
         log_metrics_json(step, **{key.replace("/", "_"): value for key, value in recorded.items()})
         log_metrics(recorded, step=step)
+        return metrics
+
+    async def _evaluate(pairs: Sequence[dict[str, Any]], metric_prefixes: tuple[str, ...] = ("eval",)) -> None:
+        """Evaluate on a worker thread and report it from the event loop.
+
+        Only the full held-out set is reported; a checkpoint-ranking subset is not.
+        """
+        reported = "eval" in metric_prefixes
+        if reported:
+            notify("evaluation_started", step=step)
+        metrics = await run_in_thread(_eval_and_record, pairs, metric_prefixes)
+        if reported:
+            notify(
+                "evaluation_finished", step=step, metrics={f"eval/{name}": value for name, value in (metrics or {}).items()}
+            )
+
+    async def _save_checkpoint(**kwargs: Any) -> None:
+        notify("checkpoint_saving", step=step)
+        ref = await run_in_thread(ckpt.save, f"step-{step}", **kwargs)
+        notify("checkpoint_saved", step=step, ref=ref)
 
     async def _save_scheduled_checkpoint() -> None:
         nonlocal last_save_at, last_save_step
         with timer("checkpoint_save"):
-            await run_in_thread(
-                ckpt.save,
-                f"step-{step}",
-                resumable=True,
-                promotable=True,
-                data_consumed=last_data_consumed,
-            )
+            await _save_checkpoint(resumable=True, promotable=True, data_consumed=last_data_consumed)
         last_save_at = time.monotonic()
         last_save_step = step
 
@@ -694,11 +714,11 @@ async def _train_loop(
         save_here = schedule_on and not final_saved_by_caller and step > last_save_step
         needs_checkpoint_eval = (save_here or final_saved_by_caller) and step > last_save_step
         if eval_pairs and needs_checkpoint_eval and len(eval_pairs) <= CHECKPOINT_EVAL_MAX_EXAMPLES:
-            await run_in_thread(_eval_and_record, eval_pairs, ("eval", CHECKPOINT_EVAL_METRIC_PREFIX))
+            await _evaluate(eval_pairs, ("eval", CHECKPOINT_EVAL_METRIC_PREFIX))
         elif eval_pairs:
-            await run_in_thread(_eval_and_record, eval_pairs)
+            await _evaluate(eval_pairs)
             if needs_checkpoint_eval:
-                await run_in_thread(_eval_and_record, checkpoint_eval_pairs, (CHECKPOINT_EVAL_METRIC_PREFIX,))
+                await _evaluate(checkpoint_eval_pairs, (CHECKPOINT_EVAL_METRIC_PREFIX,))
         if save_here:
             await _save_scheduled_checkpoint()
 
@@ -758,13 +778,7 @@ async def _train_loop(
                     dcp_due,
                     sampler_due,
                 )
-                await run_in_thread(
-                    ckpt.save,
-                    f"step-{step}",
-                    resumable=dcp_due,
-                    promotable=sampler_due,
-                    data_consumed=last_data_consumed,
-                )
+                await _save_checkpoint(resumable=dcp_due, promotable=sampler_due, data_consumed=last_data_consumed)
         if schedule_on and cfg.sampler_save_interval > 0:
             save_point_due = step % cfg.sampler_save_interval == 0
         else:
@@ -778,7 +792,7 @@ async def _train_loop(
             )
         if save_point_due:
             if checkpoint_eval_pairs:
-                await run_in_thread(_eval_and_record, checkpoint_eval_pairs, (CHECKPOINT_EVAL_METRIC_PREFIX,))
+                await _evaluate(checkpoint_eval_pairs, (CHECKPOINT_EVAL_METRIC_PREFIX,))
             await _save_scheduled_checkpoint()
 
         step_elapsed = time.monotonic() - step_t0
@@ -828,10 +842,19 @@ async def _train_loop(
         )
         step_metrics["train/lr"] = current_lr
         log_metrics(step_metrics, step=step)
+        notify(
+            "step_finished",
+            step=step,
+            total_steps=total_steps,
+            loss=avg_loss,
+            grad_norm=optim_metrics.get("train/grad_norm"),
+        )
 
     # -- Epoch 0: stream render → ref forward → training -----------------------
 
-    pbar = tqdm(total=total_steps, initial=step_offset, desc="DPO training", unit="step")
+    # A progress display replaces the bar; both would draw on stderr.
+    pbar = tqdm(total=total_steps, initial=step_offset, desc="DPO training", unit="step", disable=progress_on)
+    notify("training_started", step=step_offset + 1, total_steps=total_steps)
     # Default path: stable file order (shuffle=False) so the ref cache producer
     # order is reproducible. Length-grouped path: bucket by the byte-length
     # proxy and shuffle batch *order* with a FIXED seed -- still fully
@@ -974,8 +997,18 @@ async def _train_loop(
 
 def main(
     config: Config,
+    *,
+    progress_fn: ProgressFn | None = None,
 ):
+    """Train ``config``.
+
+    ``progress_fn(event, **fields)``, when given, receives the run's milestones
+    (session, steps, evaluations, checkpoints, promotion), for example a
+    :class:`~training.utils.progress.TerminalProgress`. It is disabled with one
+    warning if it raises, and never stops training.
+    """
     cfg = config
+    notify = safe_progress(progress_fn)
     _validate_dpo_beta(cfg.beta)
     if cfg.grad_norm_metrics not in {"off", "basic", "detailed"}:
         raise ValueError("grad_norm_metrics must be 'off', 'basic', or 'detailed'.")
@@ -1041,6 +1074,7 @@ def main(
 
     with ExitStack() as stack:
         if cfg.serverless:
+            notify("session_starting", base_model=cfg.base_model)
             service, policy, ckpt, policy_job_id, max_seq_len = setup_serverless_training(
                 cfg,
                 api_key=api_key,
@@ -1050,6 +1084,8 @@ def main(
                 close_session_on_exit=cfg.close_session_on_exit,
             )
             stack.callback(service.close)
+            session, run = session_and_run(service, policy)
+            notify("session_started", session=session, run=run)
             # Snapshot before the first update: fresh LoRA has zero adapter effect.
             # A resumed job reuses the reference recorded on the previous attempt
             # so policy restoration cannot become the frozen reference.
@@ -1226,6 +1262,8 @@ def main(
                 overlap_reference=cfg.serverless or reference_job_id not in (None, policy_job_id),
                 training_shape_id=cfg.trainer.training_shape_id,
                 eval_pairs=eval_pairs,
+                # The same wrapper, so a callback disabled during setup stays off.
+                notify=notify if progress_fn is not None else None,
             )
         )
 
@@ -1235,18 +1273,22 @@ def main(
             step > step_offset or (cfg.serverless and cfg.output_model_id and resume_info)
         ):
             cp_name = f"step-{step}"
-            ckpt.save(
+            notify("checkpoint_saving", step=step)
+            ref = ckpt.save(
                 cp_name,
                 resumable=True,
                 promotable=final_checkpoint_promotable,
                 data_consumed=cursor.value,
             )
+            notify("checkpoint_saved", step=step, ref=ref)
 
             if getattr(cfg, "output_model_id", None):
+                notify("promoting", model=cfg.output_model_id)
                 if cfg.serverless:
                     ckpt.promote_latest(cfg.output_model_id, cfg.base_model, checkpoint_name=cp_name)
                 else:
                     ckpt.promote_latest(cfg.output_model_id, cfg.base_model)
+                notify("promoted", model=cfg.output_model_id)
 
         logger.info("Training complete: %d optimizer steps (%d new)", step, step - step_offset)
         wandb_finish()

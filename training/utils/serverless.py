@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import sys
 from http import HTTPStatus
+from collections.abc import Callable
 from typing import Any
 
 from fireworks.training.sdk import (
@@ -101,28 +102,57 @@ def close_serverless_session(service: FiretitanServiceClient) -> None:
         close_session()
 
 
+def describe_serverless_start_error(exc: BaseException) -> tuple[str, str] | None:
+    """Return ``(kind, plain message)`` for a known session-start failure, else ``None``.
+
+    Kinds: ``unsupported_model`` (HTTP 412), ``run_limit`` (HTTP 429), and
+    ``setup_failed`` (the session started but model setup failed; the SDK
+    error does not say whether the model or the LoRA rank caused it).
+    """
+    if isinstance(exc, APIStatusError):
+        if exc.status_code == HTTPStatus.PRECONDITION_FAILED:
+            return (
+                "unsupported_model",
+                "Serverless training could not start. Check that the model supports serverless training or retry later.",
+            )
+        if exc.status_code == HTTPStatus.TOO_MANY_REQUESTS:
+            return (
+                "run_limit",
+                "Serverless training is at a run limit, usually your account's limit of concurrent runs. "
+                "Another run of yours, including one stopped without cleanup in the last 15 minutes, "
+                "may hold the slot. Wait for it to end or retry later.",
+            )
+        return None
+    if isinstance(exc, RequestFailedError):
+        return (
+            "setup_failed",
+            "Serverless model setup failed. Check that the model and LoRA rank are supported or retry later.",
+        )
+    return None
+
+
 def create_serverless_lora_training_client(
-    service: FiretitanServiceClient, *, base_model: str, rank: int, **kwargs: Any
+    service: FiretitanServiceClient,
+    *,
+    base_model: str,
+    rank: int,
+    on_error: Callable[[str, str, BaseException], None] | None = None,
+    **kwargs: Any,
 ) -> FiretitanTrainingClient:
-    """Print a fixed launch hint before re-raising the SDK error."""
+    """Report a fixed launch hint before re-raising the SDK error.
+
+    The hint goes to stderr, or to ``on_error(kind, message, exc)`` when given
+    (see :func:`describe_serverless_start_error`).
+    """
     try:
         return service.create_lora_training_client(base_model=base_model, rank=rank, **kwargs)
-    except APIStatusError as exc:
-        if exc.status_code == HTTPStatus.PRECONDITION_FAILED:
-            print(
-                "Serverless training could not start. Check that the model supports serverless training or retry later.",
-                file=sys.stderr,
-                flush=True,
-            )
-        elif exc.status_code == HTTPStatus.TOO_MANY_REQUESTS:
-            print("Serverless training limit reached. Wait for capacity and retry.", file=sys.stderr, flush=True)
-        raise
-    except RequestFailedError:
-        print(
-            "Serverless model setup failed. Check that the model and LoRA rank are supported or retry later.",
-            file=sys.stderr,
-            flush=True,
-        )
+    except (APIStatusError, RequestFailedError) as exc:
+        known = describe_serverless_start_error(exc)
+        if known is not None:
+            if on_error is None:
+                print(known[1], file=sys.stderr, flush=True)
+            else:
+                on_error(*known, exc)
         raise
 
 
