@@ -36,11 +36,13 @@ Parse-failure / truncation handling
 -----------------------------------
 
 Parse-failure handling is *not* a framework primitive.  This helper hands
-``(parsed_message, parse_success)`` back to the user-supplied ``reward_fn``;
-the caller chooses what to do (drop by returning ``None``, score zero by
-returning ``0.0``, or branch on ``parse_success`` for custom behavior.
-``finish_reason='length'`` flows through unchanged unless the user branches
-on it.
+``(parsed_message, parse_success)`` back to the user-supplied ``reward_fn``,
+where ``parse_success`` is ``termination.is_clean`` for renderers returning
+:class:`~training.renderer.base.ParseTermination` (and ``bool(termination)``
+for bool-returning renderers); the caller chooses what to do (drop by
+returning ``None``, score zero by returning ``0.0``, or branch on
+``parse_success`` for custom behavior).  ``finish_reason='length'`` flows
+through unchanged unless the user branches on it.
 """
 
 from __future__ import annotations
@@ -58,6 +60,7 @@ from fireworks.training.sdk.routing import (
     concat_routing,
 )
 
+from training.renderer.base import ParseTermination
 from training.utils.rl.router_replay import reference_gaps, require_references
 from training.utils.rl.rollout.types import RolloutRun, RolloutSample
 from training.utils.supervised import (
@@ -854,9 +857,20 @@ RewardFn = Callable[
 """``async (row, parsed_message, parse_success) -> float | None``.
 
 Return ``None`` to drop the completion (no sample emitted).  Return a float
-to emit a sample with that reward.  ``parse_success`` is the second element
-returned by the renderer's ``parse_response``.
+to emit a sample with that reward.  ``parse_success`` is
+``termination.is_clean`` when ``parse_response`` returns a
+:class:`~training.renderer.base.ParseTermination`, or ``bool(termination)``
+for bool-returning renderers.
 """
+
+
+def _is_parse_success(termination: Any) -> bool:
+    """Normalize a renderer's ``parse_response`` termination to ``bool``."""
+    return (
+        termination.is_clean
+        if isinstance(termination, ParseTermination)
+        else bool(termination)
+    )
 
 
 def _parse_completion(renderer: Any, messages: Any, tokens: List[int]) -> tuple[Any, Any]:
@@ -963,9 +977,11 @@ async def single_turn_renderer_rollout(
             completion_tokens = vision_result.completion_token_ids
             if not completion_tokens:
                 return None
-            parsed_message, parse_success = _parse_completion(renderer, messages, completion_tokens)
+            parsed_message, termination = _parse_completion(
+                renderer, messages, completion_tokens
+            )
             reward = await _maybe_await(
-                reward_fn(row, parsed_message, bool(parse_success))
+                reward_fn(row, parsed_message, _is_parse_success(termination))
             )
             if reward is None:
                 return None
@@ -1017,8 +1033,10 @@ async def single_turn_renderer_rollout(
             required=False,
         )
 
-        parsed_message, parse_success = _parse_completion(renderer, messages, out_tokens)
-        reward = await _maybe_await(reward_fn(row, parsed_message, bool(parse_success)))
+        parsed_message, termination = _parse_completion(renderer, messages, out_tokens)
+        reward = await _maybe_await(
+            reward_fn(row, parsed_message, _is_parse_success(termination))
+        )
         if reward is None:
             return None
 
@@ -1067,8 +1085,10 @@ async def single_turn_renderer_rollout(
         required=False,
     )
 
-    parsed_message, parse_success = _parse_completion(renderer, messages, out_tokens)
-    reward = await _maybe_await(reward_fn(row, parsed_message, bool(parse_success)))
+    parsed_message, termination = _parse_completion(renderer, messages, out_tokens)
+    reward = await _maybe_await(
+        reward_fn(row, parsed_message, _is_parse_success(termination))
+    )
     if reward is None:
         return None
 

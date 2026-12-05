@@ -12,6 +12,7 @@ import pytest
 import torch
 from fireworks.training import sdk
 from fireworks.training.sdk.sampling import SampledCompletion
+from training.renderer.base import ParseTermination
 from training.utils.rl.algorithm import grpo
 from training.utils.rl.losses import build_policy_datums, combine_prompt_groups
 from training.utils.rl.rollout.renderer import (
@@ -724,6 +725,90 @@ async def test_single_turn_renderer_rollout_multimodal_uses_sample_with_vision(n
     assert captured["images"] == [_BASE64_PNG]
     tokenizer.apply_chat_template.assert_not_called()
     assert run.segments[0].tokens[-2:] == [99, 100]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["text", "multimodal_tokens", "multimodal_vision"])
+@pytest.mark.parametrize(
+    ("termination", "expected_parse_success"),
+    [
+        (ParseTermination.MALFORMED, False),
+        (ParseTermination.STOP_SEQUENCE, True),
+        (ParseTermination.EOS, True),
+        (True, True),
+        (False, False),
+    ],
+)
+async def test_single_turn_renderer_rollout_normalizes_parse_termination(
+    mode: str,
+    termination: ParseTermination | bool,
+    expected_parse_success: bool,
+) -> None:
+    renderer = SimpleNamespace(
+        build_generation_prompt=lambda _messages, **_kwargs: (
+            sdk.ModelInput(chunks=[sdk.types.EncodedTextChunk(tokens=[10, 20])])
+            if mode == "text"
+            else _multimodal_prompt()
+        ),
+        parse_response=lambda _tokens: ({"content": "x"}, termination),
+        get_stop_sequences=lambda: [],
+    )
+    prompt_tokens = [10, 20] if mode == "text" else [10, 11, 248056, 12, 13, 14, 15]
+
+    async def sample_with_prompt_tokens(
+        _prompt_token_ids: list[int], **_kwargs: object
+    ) -> list[SampledCompletion]:
+        return [
+            SampledCompletion(
+                text="gen",
+                full_tokens=prompt_tokens + [40, 50],
+                prompt_len=len(prompt_tokens),
+                finish_reason="length",
+                inference_logprobs=[-0.3, -0.4],
+                sampling_logprobs=[-0.31, -0.41],
+            )
+        ]
+
+    async def sample_with_vision(
+        *, prompt_text: str, images: list[str], **_kwargs: object
+    ) -> VisionCompletionsResult:
+        del prompt_text, images
+        return VisionCompletionsResult(
+            prompt_token_ids=[1, 2, 3],
+            completion_token_ids=[40, 50],
+            completion_logprobs=[-0.31, -0.41],
+            finish_reason="length",
+            text="gen",
+        )
+
+    tokenizer: object | None = None
+    if mode == "multimodal_tokens":
+        tokenizer = SimpleNamespace(special_ids=SimpleNamespace(image=248056))
+    elif mode == "multimodal_vision":
+        mock_tok = MagicMock()
+        mock_tok.decode.side_effect = ["PROMPT:", "ASSISTANT:"]
+        tokenizer = mock_tok
+
+    seen: list[bool] = []
+
+    def reward_fn(_row: object, _msg: object, parse_success: bool) -> float:
+        seen.append(parse_success)
+        return 1.0 if parse_success else 0.0
+
+    run = await single_turn_renderer_rollout(
+        {"id": 1},
+        renderer=renderer,
+        sample_with_prompt_tokens=sample_with_prompt_tokens,
+        sample_with_vision=sample_with_vision if mode == "multimodal_vision" else None,
+        message_builder=_test_messages,
+        reward_fn=reward_fn,
+        tokenizer=tokenizer,
+    )
+
+    assert seen == [expected_parse_success]
+    assert type(seen[0]) is bool
+    assert run is not None
+    assert run.segments[0].reward == (1.0 if expected_parse_success else 0.0)
 
 
 def test_multimodal_extra_draw_references_survive_expanded_image_positions():
