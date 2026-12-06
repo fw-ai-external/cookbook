@@ -34,6 +34,17 @@ logger = logging.getLogger(__name__)
 _SERVERLESS_PATH = "/training/v1/serverless"
 
 
+def validate_training_tier(*, serverless: bool, training_tier: str | None) -> None:
+    """Static check: only Serverless runs have a training tier."""
+    if training_tier is not None and not serverless:
+        raise ValueError(f"training_tier={training_tier!r} requires serverless=True")
+
+
+def training_tier_kwargs(training_tier: str | None) -> dict[str, str]:
+    """``create_*_training_client`` kwargs; unset leaves the SDK default."""
+    return {"training_tier": training_tier} if training_tier is not None else {}
+
+
 def gateway_root_url(base_url: str) -> str:
     """The gateway root of ``base_url``, which may already name a training surface."""
     root = base_url.rstrip("/")
@@ -221,6 +232,7 @@ def setup_serverless_training(
         base_model=cfg.base_model,
         rank=cfg.lora_rank,
         alpha=getattr(cfg, "lora_alpha", 32),
+        **training_tier_kwargs(getattr(cfg, "training_tier", None)),
     )
     # The API gateway now returns run-scoped model ids
     # ("{run_id}:train:{seq}"). The owning CP TrainingSession remains on the

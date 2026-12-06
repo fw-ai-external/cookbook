@@ -18,6 +18,10 @@ Usage (from ``training/``)::
     python -m examples.sft.train_sft_serverless \\
         --output-model-id serverless-sft-triage-demo
 
+    # free tier: one active free run per account per model
+    python -m examples.sft.train_sft_serverless \\
+        --base-model accounts/fireworks/models/glm-5p3-flash --training-tier free
+
     # continue a run in a new process: same --log-path, plus the
     # <account>/<run-id>/<checkpoint> reference the first run logged
     python -m examples.sft.train_sft_serverless \\
@@ -33,8 +37,11 @@ goes to ``train.log`` there.
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from pathlib import Path
+
+from fireworks.training import sdk
 
 import training.recipes.sft_loop as sft_loop
 from training.model_defaults import resolve_tokenizer_model
@@ -70,6 +77,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--output-model-id", default=None, help="Promote the final checkpoint.")
     p.add_argument("--wandb-entity", default=None, help="Enables W&B logging.")
+    p.add_argument(
+        "--training-tier",
+        default=None,
+        help="Serverless training tier: free or paid (default: paid). 'free' covers GLM 5.3 Flash and Inkling 2 Small.",
+    )
     return p.parse_args(argv)
 
 
@@ -92,22 +104,33 @@ def build_config(args: argparse.Namespace) -> sft_loop.Config:
         checkpoint_interval_minutes=args.checkpoint_interval_minutes,
         init_from_checkpoint=args.init_from_checkpoint,
         output_model_id=args.output_model_id,
+        training_tier=args.training_tier,
         wandb=WandBConfig(entity=args.wandb_entity, project="serverless-sft"),
     )
+
+
+FREE_TIER_EXIT_CODE = 3
+# Absent from published fireworks-ai before the tier release; "()" matches nothing.
+_FREE_TIER_ERROR = getattr(sdk, "FreeTierError", ())
 
 
 def main(argv: list[str] | None = None, *, log_to_file: bool = False) -> dict:
     args = parse_args(argv)
     if log_to_file:
         progress_utils.log_to_file(args.log_path)
-    return progress_utils.run_with_progress(
-        sft_loop.main,
-        build_config(args),
-        run_dir=args.log_path,
-        method="sft",
-        title=f"Serverless SFT · {Path(args.log_path).name}",
-        stop_hint="Ctrl-C stops the run. To continue, rerun with the same --log-path and --init-from-checkpoint.",
-    )
+    try:
+        return progress_utils.run_with_progress(
+            sft_loop.main,
+            build_config(args),
+            run_dir=args.log_path,
+            method="sft",
+            title=f"Serverless SFT · {Path(args.log_path).name}",
+            stop_hint="Ctrl-C stops the run. To continue, rerun with the same --log-path and --init-from-checkpoint.",
+        )
+    except _FREE_TIER_ERROR as exc:
+        # The server's message names the fix (wait, switch tier or model).
+        print(exc, file=sys.stderr)
+        raise SystemExit(FREE_TIER_EXIT_CODE) from exc
 
 
 if __name__ == "__main__":

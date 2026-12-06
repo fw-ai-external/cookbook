@@ -25,6 +25,8 @@ the stable classification and treat the human-readable message as display copy.
 Do not parse the message string to infer quota, permission, dataset, or platform
 categories.
 
+Serverless tier refusals raise non-retryable `fireworks.training.sdk.FreeTierError` (`FREE_TIER_CONCURRENCY_LIMIT`, `FREE_TIER_MODEL_NOT_ELIGIBLE`, `FREE_TIER_NOT_AVAILABLE`, `FREE_TIER_NOT_ELIGIBLE`, `PAYMENT_METHOD_REQUIRED`, `TRAINING_TIER_INVALID`); `FREE_TIER_RATE_LIMITED` (429) stays on the normal retry path.
+
 ## Common issues (field-observed)
 
 | Symptom | What it usually is | What to do |

@@ -17,6 +17,10 @@ Live sources:
 Shape and catalog context (not rates):
 [`models-shapes-and-cost.md`](../../fireworks-training/references/models-shapes-and-cost.md).
 
+## Free Serverless tier
+
+Source: <https://docs.fireworks.ai/fine-tuning/training-api/free-training>. `training_tier="free"` (`--training-tier free` / `FIREWORKS_TRAINING_TIER=free`) on `accounts/fireworks/models/glm-5p3-flash` or `accounts/fireworks/models/inkling-2-small` costs `$0` for trainer tokens and in-session checkpoint sampling (1 active free run/account/model, configured share of contested dispatches; deployment priced separately; default is `paid`). Offer once when eligible; require user approval before enabling.
+
 ## Temporary Muse Glimmer SFT promotion
 
 Source: <https://docs.fireworks.ai/fine-tuning/models>. For jobs started

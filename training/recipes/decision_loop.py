@@ -57,7 +57,7 @@ from training.utils.decision import (
 )
 from training.utils.decision_calibration import calibration_metadata, mean_nll
 from training.utils.resource_autosizing import select_render_worker_count
-from training.utils.serverless import setup_serverless_training
+from training.utils.serverless import setup_serverless_training, validate_training_tier
 from training.utils.streaming import dataset_error_for_rendered_row
 from training.utils.supervised import RenderedSupervisedDatum
 from training.utils.tokenizers import resolve_tokenizer_base_model
@@ -229,6 +229,7 @@ def evaluate(client, datums: list[sdk.Datum], step: int) -> None:
 def main(config: Config) -> dict:
     cfg = config
     validate_config(cfg.base_model, cfg.dataset, output_model_id=cfg.output_model_id)
+    validate_training_tier(serverless=cfg.serverless, training_tier=cfg.training_tier)
     if not cfg.tokenizer_model:
         raise ValueError("Config.tokenizer_model is required to render decision rows.")
     validate_warm_start_config(
