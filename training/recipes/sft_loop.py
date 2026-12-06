@@ -94,7 +94,7 @@ from training.utils.losses import make_batch_weighted_sft_loss_fn, perplexity_fr
 from training.utils.metrics import optimizer_metrics
 from training.utils.resource_autosizing import select_render_worker_count
 from training.utils.progress import ProgressFn, safe_progress, session_and_run
-from training.utils.serverless import setup_serverless_training
+from training.utils.serverless import setup_serverless_training, validate_training_tier
 from training.utils.sft_runtime import SFTRuntime
 from training.utils.sft_generation_eval import (
     prepare_generation_eval,
@@ -807,6 +807,11 @@ class Config:
     """Serverless only: close the training session at teardown, including on
     failure, to release its concurrent-run quota slot immediately. Leave off
     when a later process needs to resume from or promote this run's checkpoints."""
+    training_tier: str | None = None
+    """Serverless only: ``"free"`` or ``"paid"`` training tier of the run this
+    recipe creates. Unset sends none, so ``FIREWORKS_TRAINING_TIER`` or the
+    server default (paid) applies. Free supports GLM 5.3 Flash and Inkling 2
+    Small, with one active free run per account per model."""
 
     save_final_checkpoint: bool = True
 
@@ -1068,6 +1073,7 @@ def main(
     signal.signal(signal.SIGINT, _signal_handler)
 
     validate_config(cfg.base_model, cfg.dataset, output_model_id=cfg.output_model_id)
+    validate_training_tier(serverless=cfg.serverless, training_tier=cfg.training_tier)
     if cfg.grad_norm_metrics not in {"off", "basic", "detailed"}:
         raise ValueError("grad_norm_metrics must be 'off', 'basic', or 'detailed'; got " f"{cfg.grad_norm_metrics!r}.")
     if cfg.generation_eval:

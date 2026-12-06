@@ -89,7 +89,7 @@ from training.utils.rl.streaming import (
     submission_window,
     track_group,
 )
-from training.utils.serverless import serverless_base_url
+from training.utils.serverless import serverless_base_url, training_tier_kwargs
 from training.utils.termination import close_in_thread, run_in_thread, with_signals
 from training.utils.timer import elapsed_timer, flush_timing, wall_timer
 
@@ -160,6 +160,11 @@ class Config:
     """
     dcp_save_interval: int = 0
     save_final_checkpoint: bool = True
+    training_tier: str | None = None
+    """Serverless training tier of the run this recipe creates: ``"free"`` or
+    ``"paid"``. Unset sends none, so ``FIREWORKS_TRAINING_TIER`` or the server
+    default (paid) applies. Free supports GLM 5.3 Flash and Inkling 2 Small,
+    with one active free run per account per model."""
     wandb: WandBConfig = field(default_factory=lambda: WandBConfig(project="serverless-rl-async"))
 
 
@@ -443,6 +448,7 @@ def run_sampling_preflight(
             base_model=cfg.base_model,
             rank=cfg.lora_rank,
             alpha=cfg.lora_alpha,
+            **training_tier_kwargs(cfg.training_tier),
         )
         sampling_client, _snapshot = _create_snapshot_sampling_client(
             service=service,
@@ -588,6 +594,7 @@ async def main(
             base_model=cfg.base_model,
             rank=cfg.lora_rank,
             alpha=cfg.lora_alpha,
+            **training_tier_kwargs(cfg.training_tier),
         )
         if cfg.reinforce is not None:
             server_reinforce.check_trainer_support(training_client, cfg.reinforce)

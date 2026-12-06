@@ -32,6 +32,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+
 from training.examples.rl.deepmath.train_deepmath import DEFAULT_DATASET, make_rollout_fn
 from training.recipes.experiment import async_rl_loop_serverless
 from training.recipes.experiment.async_rl_loop_serverless import Config
@@ -142,6 +143,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--wandb-entity", default=None)
     parser.add_argument("--wandb-project", default="serverless-rl-deepmath")
     parser.add_argument("--wandb-run-name", default=None)
+    parser.add_argument(
+        "--training-tier",
+        default=None,
+        help="Serverless training tier: free or paid (default: paid). 'free' covers GLM 5.3 Flash and Inkling 2 Small.",
+    )
     return parser.parse_args(argv)
 
 
@@ -176,6 +182,7 @@ def config_from_args(args: argparse.Namespace) -> Config:
         step_offset=args.step_offset,
         resolved_rows_offset=args.resolved_rows_offset,
         dcp_save_interval=args.dcp_save_interval,
+        training_tier=args.training_tier,
         wandb=WandBConfig(
             entity=args.wandb_entity,
             project=args.wandb_project,

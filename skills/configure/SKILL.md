@@ -134,9 +134,7 @@ Read `references/cost-estimation.md`. For a direct route comparison, lead with t
 2. Calculate Serverless SFT from trainer tokens. For DPO, return an unpadded
    baseline with policy train tokens plus one-time all-uncached reference
    prefill; list padding and optional sampling as excluded work.
-3. Apply the dated Muse Glimmer LoRA SFT promotion (Serverless Training API
-   SFT) exactly as in `references/cost-estimation.md`; RL is not
-   covered. Price excluded operations separately.
+3. Apply the dated Muse Glimmer LoRA SFT promotion (Serverless Training API SFT) exactly as in `references/cost-estimation.md`; RL is not covered. Price excluded operations separately. For `training_tier="free"`, return `$0` for training and in-session sampling as described there.
 4. Do not calculate vision SFT, DPO, or RL without visual token accounting,
    except a qualifying `$0` promotional SFT line; visual tokens still gate context.
 5. Do not calculate Dedicated SFT or DPO. Direct the user to
@@ -152,7 +150,7 @@ Cost estimation does not replace the mandatory final-plan confirmation.
 Before any upload, evaluator registration, paid inference, training creation,
 checkpoint promotion, or deployment, show one complete plan:
 
-1. Account, method, workflow path, and execution surface.
+1. Account, method, workflow path, and execution surface. For Serverless GLM 5.3 Flash or Inkling 2 Small, also include `training_tier`: `free` (1 active run/account/model, configured share of contested dispatches) or `paid` (default).
 2. Base model, dataset, split, schema, and row counts.
 3. Evaluator, reward, loss, and success metric.
 4. Stable resource IDs.

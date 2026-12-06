@@ -93,6 +93,30 @@ python -m unittest skills.configure.tests.test_cost_estimation_contract -v
 - **Skill size.** `skills/configure/SKILL.md` has a 240-line limit enforced by
   `validate_skills.py`. Put detail in a reference file and link it.
 
+## Free Serverless training tier
+
+- Serverless runs are `paid` by default. Set `training_tier="free"` on a recipe
+  `Config`, `--training-tier free` on a serverless example, or
+  `FIREWORKS_TRAINING_TIER=free` to make the next run free.
+- Free covers GLM 5.3 Flash and Inkling 2 Small only, one active free run per
+  account per model. Free runs share contested capacity, so they can be slower.
+  Deployments are still billed.
+- When the user picks an eligible model, offer the free tier once and get their
+  approval. Show the tier in the plan.
+- A refusal raises `fireworks.training.sdk.FreeTierError` and is not retried.
+  Use its `reason` to decide what to do, not its message:
+  - `FREE_TIER_CONCURRENCY_LIMIT`: a free run of this model is already active.
+    Wait for it to finish, or rerun as paid.
+  - `FREE_TIER_MODEL_NOT_ELIGIBLE`: pick an eligible model, or rerun as paid.
+  - `FREE_TIER_NOT_AVAILABLE` or `FREE_TIER_NOT_ELIGIBLE`: this account can't
+    use the free tier. Rerun as paid.
+  - `PAYMENT_METHOD_REQUIRED`: the user must add a payment method, even for
+    free runs.
+  - `TRAINING_TIER_INVALID`: the tier must be `free` or `paid`.
+- `FREE_TIER_RATE_LIMITED` (HTTP 429) is a normal retryable rate limit.
+- Never switch a run to paid without the user's approval.
+- Details: <https://docs.fireworks.ai/fine-tuning/training-api/free-training>.
+
 ## Running jobs on a real account
 
 Training jobs, deployments, and sampling cost money on the account behind

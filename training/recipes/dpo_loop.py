@@ -107,7 +107,7 @@ from training.utils.metrics import OPTIMIZER_DIAGNOSTIC_KEYS, optimizer_metrics
 from training.utils.resource_autosizing import select_render_worker_count
 from training.utils.rl.reference import SamplerReference
 from training.utils.progress import ProgressFn, safe_progress, session_and_run
-from training.utils.serverless import setup_serverless_training
+from training.utils.serverless import setup_serverless_training, validate_training_tier
 from training.utils.streaming import (
     RenderDrop,
     dataset_error_for_rendered_row,
@@ -183,6 +183,11 @@ class Config:
     """Serverless only: close the training session at teardown, including on
     failure, to release its concurrent-run quota slot immediately. Leave off
     when a later process needs to resume from or promote this run's checkpoints."""
+    training_tier: str | None = None
+    """Serverless only: ``"free"`` or ``"paid"`` training tier of the run this
+    recipe creates. Unset sends none, so ``FIREWORKS_TRAINING_TIER`` or the
+    server default (paid) applies. Free supports GLM 5.3 Flash and Inkling 2
+    Small, with one active free run per account per model."""
     lora_rank: int = 0
     lora_alpha: int | None = 32
     """LoRA alpha scaling factor. Ignored when ``lora_rank == 0``.
@@ -1014,6 +1019,7 @@ def main(
         raise ValueError("grad_norm_metrics must be 'off', 'basic', or 'detailed'.")
     if cfg.serverless and cfg.warm_start_from_adapter:
         raise ValueError("serverless DPO does not support warm starts")
+    validate_training_tier(serverless=cfg.serverless, training_tier=cfg.training_tier)
     # Internal shape validation can request a resumable-only live handoff
     # without expanding the public cookbook/control-plane Config contract.
     final_checkpoint_promotable = getattr(cfg, "_save_final_checkpoint_promotable", True)
