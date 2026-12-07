@@ -1071,7 +1071,7 @@ wheels = [
 
 [[package]]
 name = "fireworks-ai"
-version = "1.2.42"
+version = "1.2.43"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1084,10 +1084,10 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d3/7b/6acb1b01b8ff4a0d15ce5a7caaf80ccf07f96cae22853f60d9a4202481ff/fireworks_ai-1.2.42.tar.gz", hash = "sha256:c27de6345b3746804e1524daf9a695b5119d9bd3fa24798fd7a1a37bd2f1ccf5", size = 977983, upload-time = "2026-12-02T09:41:46.567Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ab/6a/f6f5e5fa22debb900326171680dad97a6aaddcc896878670982047f2a58c/fireworks_ai-1.2.43.tar.gz", hash = "sha256:bd5b396b3f8e059a756caedf58a0f0453bf8b1197ff62747cd56f36513606470", size = 1041249, upload-time = "2026-12-07T02:29:14.825Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/93/5c/14a2d4dbe2ad18f25b9cecc579543226dbca1aa3fd15beaa8a2a9a1ee8c6/fireworks_ai-1.2.42-cp311-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:ddff79629ae13a38b6d928a13533bbe59fd0a27398cee6b0bf2baa5bd845f60d", size = 1195146, upload-time = "2026-12-02T09:41:44.31Z" },
-    { url = "https://files.pythonhosted.org/packages/26/d9/3b4c61ec57ce47453045df3d90fcaaa6231aba5b86679f062897413664da/fireworks_ai-1.2.42-py3-none-any.whl", hash = "sha256:0e4290f2ff2944e5a0faf3a5ccb0f6e9c06a6764d265a960e5355c0e5e1b043c", size = 884351, upload-time = "2026-12-02T09:41:45.575Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/41/088ea10afc46781bc841c00d118920ee54c6e69d38393b8ed4581a070ddc/fireworks_ai-1.2.43-cp311-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:ce6daab52d821135500b70e8e84b6e93912a85f55ceab44b8d1ef66da4d1a5bb", size = 1235692, upload-time = "2026-12-07T02:29:11.819Z" },
+    { url = "https://files.pythonhosted.org/packages/be/08/4b6c29e9bc53371805c7603d243c28b512f9b3bf4e4b168c3c7439be664b/fireworks_ai-1.2.43-py3-none-any.whl", hash = "sha256:9d3b484040d342631e38d63658125d4519b272b0f21ce61f69362d5b80036b9c", size = 924900, upload-time = "2026-12-07T02:29:13.475Z" },
 ]
 
 [[package]]
@@ -1139,7 +1139,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.3" },
     { name = "datasets", specifier = ">=5.0.1" },
     { name = "eval-protocol", marker = "extra == 'eval'", specifier = "==0.3.33" },
-    { name = "fireworks-ai", specifier = ">=1.2.42,<2" },
+    { name = "fireworks-ai", specifier = ">=1.2.43,<2" },
     { name = "fireworks-training-cookbook", extras = ["eval"], marker = "extra == 'dev'" },
     { name = "httpx", extras = ["http2"], specifier = ">=0.23.0,<1" },
     { name = "huggingface-hub", specifier = ">=1.5.0,<2.0" },
