@@ -72,3 +72,27 @@ def test_cli_writes_named_example():
     with patch("training.examples.sft.example_datasets.download_example_dataset") as download:
         main(["--example", "cord-receipts", "--output", "receipts.jsonl"])
     download.assert_called_once_with("cord-receipts", "receipts.jsonl")
+
+
+class _FakeFinanceNews:
+    def shuffle(self, *, seed):
+        assert seed == 0
+        return self
+
+    def select(self, indices):
+        assert list(indices) == list(range(500))
+        return [{"text": "$AAPL beats estimates", "label": 5}, {"text": "Fed holds rates", "label": 1}]
+
+
+def test_finance_news_converts_labels_to_names(tmp_path):
+    output = tmp_path / "finance-news.jsonl"
+    with patch("datasets.load_dataset", return_value=_FakeFinanceNews()) as load:
+        assert download_example_dataset("finance-news", output) == str(output)
+    load.assert_called_once_with("zeroshot/twitter-financial-news-topic", split="train")
+    rows = [json.loads(line) for line in output.read_text().splitlines()]
+    assert [m["role"] for m in rows[0]["messages"]] == ["system", "user", "assistant"]
+    assert [json.loads(r["messages"][-1]["content"]) for r in rows] == [{"label": "Earnings"}, {"label": "Fed | Central Banks"}]
+    system = rows[0]["messages"][0]["content"]
+    from training.examples.sft.example_datasets import FINANCE_NEWS_LABELS
+
+    assert len(FINANCE_NEWS_LABELS) == 20 and all(label in system for label in FINANCE_NEWS_LABELS)

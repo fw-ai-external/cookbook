@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,6 +16,8 @@ from PIL import Image
 from training.renderer import RendererError, get_renderer
 from training.renderer.base import TrainOnWhat
 from training.renderer.glm5 import Glm53FlashImageTokenCounter, GLM53Renderer
+from training.renderer.glm53_flash_effort import GLM53_FLASH_EFFORT_RENDERERS, load_image_token_counter
+from training.renderer.plugins import renderer_image_processor_loader
 from training.tests.unit.renderer_multimodal_contract import MultimodalRendererContractTests
 from training.utils.rl.rollout.renderer import (
     build_multimodal_completions_prompt_token_ids,
@@ -22,6 +25,8 @@ from training.utils.rl.rollout.renderer import (
 from training.utils.supervised import (
     build_tool_prefixed_messages,
     normalize_messages,
+    renderer_supports_images,
+    renderer_supports_tool_images,
 )
 
 _TOKENIZER = "zai-org/GLM-5.3"
@@ -664,6 +669,55 @@ def test_reasoning_effort_overrides_initial_prompt_line(tokenizer):
 def test_reasoning_effort_rejects_unknown_tier(tokenizer):
     with pytest.raises(ValueError, match="unknown reasoning_effort"):
         GLM53Renderer(tokenizer, reasoning_effort="ultra")
+
+
+@pytest.mark.parametrize(("effort", "tier"), [("low", "Low"), ("high", "High"), ("max", "Max")])
+def test_effort_pinned_flash_names_match_hf_and_survive_pickle(flash_tokenizer: Any, effort: str, tier: str) -> None:
+    messages = [
+        {"role": "system", "content": "Put the final answer in \\boxed{}."},
+        {"role": "user", "content": "What is 2 + 3?"},
+    ]
+    renderer = get_renderer(f"glm53_flash_{effort}", flash_tokenizer)
+    ours = _generation_tokens(renderer, messages)
+    assert ours == _hf_tokens(flash_tokenizer, messages, add_generation_prompt=True, reasoning_effort=effort)
+    assert f"<|system|>Reasoning Effort: {tier}" in flash_tokenizer.decode(ours)
+
+    # Pickling rebuilds a renderer from its registered name, so the effort must
+    # live in the name rather than in a constructor argument. Restore reloads
+    # the tokenizer by name without the fixture's pinned revision, so compare
+    # the effort line rather than token IDs.
+    restored = pickle.loads(pickle.dumps(renderer))
+    assert restored._renderer_name == f"glm53_flash_{effort}"
+    assert restored._initial_prompt_text == f"<|system|>Reasoning Effort: {tier}"
+
+
+@pytest.mark.parametrize("name", GLM53_FLASH_EFFORT_RENDERERS)
+def test_effort_names_register_the_flash_image_loader(name: str) -> None:
+    # Supervised builds and pickle restore both consult this loader.
+    assert renderer_image_processor_loader(name) is load_image_token_counter
+    assert renderer_supports_images(name)
+    assert renderer_supports_tool_images(name)
+
+
+def test_effort_name_restores_its_image_processor_through_the_loader(flash_tokenizer: Any, monkeypatch: Any) -> None:
+    counter = Glm53FlashImageTokenCounter(patch_size=14)
+    loaded: list[str] = []
+
+    def fake_from_pretrained(model_name: str) -> Glm53FlashImageTokenCounter:
+        loaded.append(model_name)
+        return counter
+
+    monkeypatch.setattr(Glm53FlashImageTokenCounter, "from_pretrained", fake_from_pretrained)
+    renderer = get_renderer("glm53_flash_low", flash_tokenizer, image_processor=counter, model_name=_FLASH_TOKENIZER)
+    restored = pickle.loads(pickle.dumps(renderer))
+    assert loaded == [_FLASH_TOKENIZER]
+    assert restored.image_processor is counter
+
+
+def test_flash_max_name_matches_the_default(flash_tokenizer: Any, flash_renderer: Any) -> None:
+    messages = [{"role": "user", "content": "hi"}]
+    pinned = get_renderer("glm53_flash_max", flash_tokenizer)
+    assert _generation_tokens(pinned, messages) == _generation_tokens(flash_renderer, messages)
 
 
 class TestGlm53FlashMultimodalContracts(MultimodalRendererContractTests):

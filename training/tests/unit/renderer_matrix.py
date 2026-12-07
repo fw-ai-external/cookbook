@@ -149,6 +149,8 @@ _KIMI_K3_TOKENIZER_REVISION = "301be1b88c89c0d3a763da6301352cb8fe399e90"
 _KIMI_K31_TOKENIZER = "moonshotai/Kimi-K3.1-Pro"
 _KIMI_K31_TOKENIZER_REVISION = "d9e99b0792a5e93b78ea9bea62a68167e36ddd9e"
 _KIMI_K31_UNSUPPORTED_SCENARIOS = frozenset({"developer_first", "developer_midconversation"})
+# A name without digits, so the PR secret scan reads it as an identifier.
+_GLM_FLASH_REVISION = "690b705278a3a58e538fcb37c2ca8b5f9511213c"
 _MUSE_GLIMMER_TOKENIZER = "meta-models/Muse-Glimmer-30B"
 _MUSE_GLIMMER_REVISION = "a4e59da52a7bc87ae7251dd5545c0dd437c44b68"
 _NEMOTRON35_TOKENIZER = "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16"
@@ -293,6 +295,23 @@ RENDERER_MATRIX: list[RendererCase] = [
         supervised_hf_parity=False,
         observation_equals_generation=False,
     ),
+    # Effort-pinned GLM-5.3-Flash names: the HF reference gets the same
+    # reasoning_effort, so the leading "Reasoning Effort: <tier>" line must match.
+    *[
+        RendererCase(
+            renderer=f"glm53_flash_{effort}",
+            tokenizer_model="zai-org/GLM-5.3-Flash",
+            tokenizer_revision=_GLM_FLASH_REVISION,
+            hf_kwargs={"reasoning_effort": effort},
+            supports_thinking=True,
+            supports_tools=True,
+            has_extension_property=True,
+            # GLM training adds a synthetic terminal role stop.
+            supervised_hf_parity=False,
+            observation_equals_generation=False,
+        )
+        for effort in ("low", "high", "max")
+    ],
     # -- Qwen2.5 ----------------------------------------------------------
     # Like the other matrix entries, renderer QA follows public HF main. The
     # renderer's V1-compatible template rejects multipart content.

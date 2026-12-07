@@ -102,6 +102,10 @@ _EXTRA_TOKENIZERS = {
     "glm53_flash": "zai-org/GLM-5.3-Flash",
     "glm53_flash_interleaved": "zai-org/GLM-5.3-Flash",
     "glm53_flash_preserve_thinking": "zai-org/GLM-5.3-Flash",
+    # Effort-pinned GLM-5.3-Flash names share the glm53_flash tokenizer and class.
+    "glm53_flash_low": "zai-org/GLM-5.3-Flash",
+    "glm53_flash_high": "zai-org/GLM-5.3-Flash",
+    "glm53_flash_max": "zai-org/GLM-5.3-Flash",
     "kimi_k25": "moonshotai/Kimi-K2.5",
     "kimi_k27_code": "moonshotai/Kimi-K2.7-Code",
     # Effort-pinned K3.1 names share the matrix rows' tokenizer and class.

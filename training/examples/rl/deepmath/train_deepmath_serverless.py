@@ -146,7 +146,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--training-tier",
         default=None,
-        help="Serverless training tier: free or paid (default: paid). 'free' covers GLM 5.3 Flash and Inkling 2 Small.",
+        help="Serverless training tier: free or paid (default: FIREWORKS_TRAINING_TIER, else paid). 'free' covers GLM 5.3 Flash and Inkling 2 Small.",
     )
     return parser.parse_args(argv)
 

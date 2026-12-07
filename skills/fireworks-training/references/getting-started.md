@@ -15,7 +15,7 @@ quickstart", match it to their goal:
 
 | Goal | Quickstart | Data |
 | --- | --- | --- |
-| Train a first model | [Serverless Training Quickstart](https://docs.fireworks.ai/fine-tuning/training-api/serverless.md#quickstart): RL on DeepMath with Muse Glimmer 30B | Included |
+| Train a first model | [Serverless Training Quickstart](https://docs.fireworks.ai/fine-tuning/training-api/serverless.md#quickstart): RL on MATH level 5 with GLM 5.3 Flash at low reasoning effort; the [GLM 5.3 Flash quickstart](../../../training/examples/glm53_flash/README.md) adds an SFT run | Public MATH problems, downloaded by `prepare_math` |
 | A free first SFT run | [Muse Glimmer first fine-tune](https://docs.fireworks.ai/fine-tuning/training-api/cookbook/muse-glimmer.md) | Included |
 | Train a LoRA and serve it per token | Train with Serverless Training, then follow the [SMI steps](https://docs.fireworks.ai/serverless/specialized-model-inference/overview.md) to load and call it | The user's own chat JSONL, or a sample from **Sample datasets** in `../../research/references/cookbook-catalog.md` |
 | Set up an account and an API key | [Serverless inference quickstart](https://docs.fireworks.ai/getting-started/quickstart.md) | None |
