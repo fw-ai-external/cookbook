@@ -62,6 +62,18 @@ the base-vs-tuned holdout comparison and accepts a paid run: the Muse starter
 launches only with `--allow-paid`, after the user approves the live rate in the
 plan.
 
+`glm_free_sft` leaves its training session open when it ends, and while that
+session is open the free tier refuses another free run on GLM 5.3 Flash. After
+the run, and after promoting anything the user wants to keep, delete the
+session. Its name is on the last `session_started` line of `progress.jsonl` in
+the run's `--log-path` (default `serverless_sft_logs/<timestamp>/`; a resumed
+run appends to the same file, so the last line is the newest session). This
+deletes it with the SDK, which reads the key from the environment:
+
+```bash
+python -c "import json,os,sys; from fireworks.training.sdk import FireworksClient; s=[r['session'] for r in map(json.loads, open(sys.argv[1])) if r['event']=='session_started'][-1]; FireworksClient(api_key=os.environ['FIREWORKS_API_KEY']).delete_training_session(s); print('deleted', s)" <log-path>/progress.jsonl
+```
+
 RL is not a built-in starter. For a user who wants RL, route to the Training
 API RL path (for example `training/examples/rl/deepmath/`). On GLM 5.3 Flash or
 Inkling 2 Small it runs on the free tier like SFT (`--training-tier free`);

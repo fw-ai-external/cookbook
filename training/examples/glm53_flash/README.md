@@ -29,7 +29,9 @@ read -s FIREWORKS_API_KEY && export FIREWORKS_API_KEY  # never paste it into cha
 export FIREWORKS_TRAINING_TIER=free  # both runs below train on the free tier
 ```
 
-Create the key at <https://app.fireworks.ai/settings/users/api-keys>. Every
+The cookbook needs Python 3.11 or newer. macOS's built-in `python3` is 3.9, so
+check `python3 --version` and, if needed, create the venv with `python3.11` or
+newer instead. Create the key at <https://app.fireworks.ai/settings/users/api-keys>. Every
 command below reads the key and the tier from the environment, so run the
 `read` and `export` lines again in each new terminal. Without
 `FIREWORKS_TRAINING_TIER=free`, training and the evaluation sampling are billed
@@ -57,12 +59,11 @@ python -m examples.sft.muse_glimmer_starter launch --model glm-5p3-flash --file 
 one rendered example. `plan` is read-only. `launch` trains, scores both models,
 and writes metrics, predictions, and `summary.json` to `muse_starter_logs/$RUN/`.
 
-**What to expect:** the clearest change is the answer format. The tuned model
-answers with the label directly instead of reasoning first, so it uses 11 to 12
-times fewer output tokens. Exact match also rose 3 to 8 points in three runs on
-December 7 (from 72–74% to 77–80%), each in under 4 minutes from start to
-finish; with 100 held-out rows, a gain that size is within run-to-run noise.
-When Serverless Training is busy, runs take longer. Most remaining
+**What to expect:** a run usually takes 5 to 10 minutes, longer when
+Serverless Training is busy. The clearest change is the answer format: the
+tuned model answers with the label directly instead of reasoning first, so it
+uses far fewer output tokens. Exact match usually changes by only a few points;
+with 100 held-out rows, a change that size is within run-to-run noise. Most remaining
 misses are between related labels, such as Energy | Oil and Macro, or Stock
 Commentary and Markets.
 
@@ -75,7 +76,7 @@ resuming a stopped run, and the chat JSONL format for your own data.
 
 At its default (Max) reasoning effort, GLM 5.3 Flash already solves most
 standard math benchmarks, so RL has little to improve. At low effort it solves
-about 55 to 61% of MATH level 5 problems, which leaves room to climb.
+only a little over half of MATH level 5 problems, which leaves room to climb.
 
 ```bash
 python -m examples.rl.deepmath.prepare_math --output math_level5.jsonl
@@ -94,12 +95,10 @@ rewards a correct `\boxed{}` answer, and scores the 32 held-out problems every
 2 steps. The `glm53_flash_low` renderer puts `Reasoning Effort: Low` at the
 start of every prompt, the same line serving adds for `reasoning_effort: "low"`.
 
-**What to expect:** two runs of the command above on December 7 went from 61%
-to 71% in 22 minutes and from 55% to 75% in 26 minutes, each in 7 steps. Most
-of the time goes to sampling answers. Problems where all 4 answers score the
-same teach nothing and are skipped, so a run takes up to 12 steps. Two runs on
-December 7 took 22 and 26 minutes; free runs wait behind paid work, so allow
-longer when Serverless Training is busy.
+**What to expect:** a run usually takes 20 to 40 minutes, longer when Serverless
+Training is busy; most of the time goes to sampling answers. Held-out accuracy
+should rise over the run. Problems where all 4 answers score the same teach
+nothing and are skipped, so a run takes up to 12 steps.
 
 The RL script leaves its training session open when it finishes. Delete it
 (see [Cleanup](#cleanup)) before you start another free GLM 5.3 Flash run;
@@ -200,6 +199,10 @@ with the `training_session` name in `math_rl/result.json`:
 SESSION=$(python -c "import json; print(json.load(open('math_rl/result.json'))['training_session'])")
 curl -X DELETE -H "Authorization: Bearer $FIREWORKS_API_KEY" "https://api.fireworks.ai/v1/$SESSION"
 ```
+
+If the RL script stopped with an error, it writes no `result.json`; the session
+name is on the `session_started` line of `math_rl/progress.jsonl`
+(`grep session_started math_rl/progress.jsonl`).
 
 Listing and promoting checkpoints keep working after you delete the session
 while its records and checkpoints remain, but they can be removed, so promote

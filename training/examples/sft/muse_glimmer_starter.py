@@ -115,6 +115,8 @@ def training_tier_line(model: str) -> str:
     tier = requested_training_tier()
     if tier is None:
         return "paid (FIREWORKS_TRAINING_TIER unset)"
+    if tier not in ("free", "paid"):
+        return f"{tier!r} is not a tier (use free or paid): launch will fail; fix FIREWORKS_TRAINING_TIER"
     if tier == "free" and model not in FREE_TIER_MODELS:
         return f"free requested, but {model} is not on the free tier: launch will be refused; unset FIREWORKS_TRAINING_TIER"
     return tier
@@ -223,7 +225,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
     plan["cost"] = {
         "training": training_cost_line(args.model),
         "training_tier": training_tier_line(args.model),
-        "excluded": "full-parameter SFT, RL, DPO, Dedicated, deployment, inference outside the run",
+        "excluded": (
+            "full-parameter SFT, RL, DPO, Dedicated, deployment, inference outside the run"
+            if promotion_active(model=args.model) and not free_tier_requested(args.model)
+            else "deployment and inference outside the run, billed separately"
+        ),
         "evaluation_sampling": (
             "$0 on the free tier"
             if free_tier_requested(args.model)
