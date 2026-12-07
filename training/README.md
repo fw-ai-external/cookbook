@@ -27,6 +27,7 @@ utils/                Reusable pieces recipes assemble: config, data, losses,
                       rollout helpers, metrics (structured, per step)
 examples/             Task code + one recipe call; no loop logic
   muse_glimmer/        Free first fine-tune walkthrough (serverless SFT)
+  glm53_flash/         GLM 5.3 Flash quickstart (serverless SFT and RL)
   skill_to_weights/    Skill file → LoRA (SFT or OPD) → promote + SMI deploy
   sft/ dpo/ orpo/ embedding/ distillation/
   rl/                 deepmath (text) · visual_toolbench (vision) ·

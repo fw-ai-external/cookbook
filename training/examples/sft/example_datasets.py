@@ -1,8 +1,11 @@
 """Download public Hugging Face examples as chat JSONL, without Fireworks datasets.
 
 From ``cookbook/training``, run ``python -m examples.sft.example_datasets
---example prompt-router`` or ``--example cord-receipts``. The subsets and conversions match the prompt-router and CORD-v2 case-study notebooks. Conversion happens at
-runtime; the output is cached on disk for subsequent runs.
+--example prompt-router``, ``--example cord-receipts``, or ``--example finance-news``.
+The prompt-router and CORD-v2 subsets and conversions match their case-study
+notebooks. ``finance-news`` is a 500-row, text-only topic classification subset
+(20 labels, MIT). Conversion happens at runtime; the output is cached on disk
+for subsequent runs.
 """
 
 from __future__ import annotations
@@ -18,7 +21,38 @@ from typing import Any
 
 _PROMPT_ROUTER_REPO = "SupraLabs/Prompt-Routing-Dataset"
 _CORD_RECEIPTS_REPO = "naver-clova-ix/cord-v2"
-HF_EXAMPLES = ("prompt-router", "cord-receipts")
+_FINANCE_NEWS_REPO = "zeroshot/twitter-financial-news-topic"
+HF_EXAMPLES = ("prompt-router", "cord-receipts", "finance-news")
+_ROW_LIMITS = {"prompt-router": 600, "cord-receipts": 300, "finance-news": 500}
+
+# Label ids 0-19 in the dataset card's order (LABEL_0 ... LABEL_19).
+FINANCE_NEWS_LABELS = (
+    "Analyst Update",
+    "Fed | Central Banks",
+    "Company | Product News",
+    "Treasuries | Corporate Debt",
+    "Dividend",
+    "Earnings",
+    "Energy | Oil",
+    "Financials",
+    "Currencies",
+    "General News | Opinion",
+    "Gold | Metals | Materials",
+    "IPO",
+    "Legal | Regulation",
+    "M&A | Investments",
+    "Macro",
+    "Markets",
+    "Politics",
+    "Personnel Change",
+    "Stock Commentary",
+    "Stock Movement",
+)
+_FINANCE_NEWS_PROMPT = (
+    "Classify this financial news post into one topic.\n\nAllowed labels:\n"
+    + "\n".join(FINANCE_NEWS_LABELS)
+    + '\n\nRespond with only a JSON object: {"label": "<one allowed label>"}'
+)
 
 _ROUTING_SCHEMA = """Respond with ONLY a compact JSON object (no prose, no code fence) with exactly these keys, in this order:
 - "complexity": integer 1, 2, 3, 4, 5 (1=trivial, 5=advanced)
@@ -82,6 +116,25 @@ def _cord_receipt_row(example: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _finance_news_row(example: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "messages": [
+            {"role": "system", "content": _FINANCE_NEWS_PROMPT},
+            {"role": "user", "content": example["text"]},
+            {"role": "assistant", "content": json.dumps({"label": FINANCE_NEWS_LABELS[int(example["label"])]})},
+        ]
+    }
+
+
+def _finance_news() -> tuple[str, Iterable[dict[str, Any]], Callable[[dict[str, Any]], dict[str, Any]]]:
+    # lazy: `datasets` is slow to import and only the download path needs it.
+    from datasets import load_dataset
+
+    # A fixed, shuffled 500-row subset of the train split.
+    dataset = load_dataset(_FINANCE_NEWS_REPO, split="train").shuffle(seed=0).select(range(500))
+    return _FINANCE_NEWS_REPO, dataset, _finance_news_row
+
+
 def _cord_receipts() -> tuple[str, Iterable[dict[str, Any]], Callable[[dict[str, Any]], dict[str, Any]]]:
     from datasets import load_dataset
 
@@ -107,10 +160,11 @@ def download_example_dataset(example: str, output_path: str | Path | None = None
     output = Path(output_path or f"{example}.jsonl").expanduser().resolve()
     if output.exists():
         return str(output)
-    repository, rows, convert = _prompt_router() if example == "prompt-router" else _cord_receipts()
+    loaders = {"prompt-router": _prompt_router, "cord-receipts": _cord_receipts, "finance-news": _finance_news}
+    repository, rows, convert = loaders[example]()
     iterator: Iterator[dict[str, Any]] = iter(rows)
     count = 0
-    limit = 600 if example == "prompt-router" else 300
+    limit = _ROW_LIMITS[example]
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.name + f".{os.getpid()}.tmp")
     try:

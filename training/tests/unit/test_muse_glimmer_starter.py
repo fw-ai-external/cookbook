@@ -3,6 +3,7 @@ import shlex
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NoReturn
 
 import fireworks
 import fireworks.training.sdk as sdk
@@ -28,6 +29,88 @@ def test_muse_configuration_matches_skill():
     assert starter.BASE_MODEL == "accounts/fireworks/models/muse-glimmer-30b"
     assert starter.TOKENIZER_MODEL == "meta-models/Muse-Glimmer-30B"
     assert starter.RENDERER_NAME == "muse_glimmer"
+
+
+def test_glm_model_uses_its_own_base_model_tokenizer_and_names():
+    glm = starter.MODELS["glm-5p3-flash"]
+    assert glm["base_model"] == "accounts/fireworks/models/glm-5p3-flash"
+    assert glm["tokenizer"] == "zai-org/GLM-5.3-Flash"
+    assert glm["renderer"] == "glm53_flash"
+    assert starter._serverless_model_id("router-v1", "glm-5p3-flash") == "glm-starter-sl-router-v1"
+    assert starter.parse_args(["launch"]).model == "muse-glimmer-30b"
+    assert starter.parse_args(["launch", "--model", "glm-5p3-flash"]).model == "glm-5p3-flash"
+
+
+def test_glm_has_no_promotion_and_launches_without_allow_paid():
+    before_deadline = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    assert starter.promotion_active(before_deadline, model="muse-glimmer-30b")
+    assert not starter.promotion_active(before_deadline, model="glm-5p3-flash")
+
+
+def test_glm_launch_passes_the_gate_after_the_muse_promotion_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Connected(Exception):
+        pass
+
+    def connect() -> NoReturn:
+        raise Connected
+
+    monkeypatch.setattr(starter, "_now", lambda: datetime(2026, 12, 9, tzinfo=timezone.utc))
+    monkeypatch.setattr(starter, "_connect", connect)
+    with pytest.raises(SystemExit, match="promotion has ended"):
+        starter.cmd_launch_serverless(_launch_args())
+    # GLM has no promotion, so launch goes past the gate without --allow-paid.
+    with pytest.raises(Connected):
+        starter.cmd_launch_serverless(_launch_args("--model", "glm-5p3-flash"))
+
+
+def test_glm_plan_names_the_glm_base_model(monkeypatch, capsys):
+    monkeypatch.setattr(starter, "_connect", lambda: (SimpleNamespace(), "acme"))
+    args = starter.parse_args(["plan", "--model", "glm-5p3-flash", "--run-id", "r1"])
+    assert starter.cmd_plan(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["base_model"] == "accounts/fireworks/models/glm-5p3-flash"
+    assert plan["promotion"]["active"] is False
+    assert plan["resources"]["promoted_model"] == "accounts/acme/models/glm-starter-sl-r1"
+    assert plan["cost"]["training"].startswith("paid")
+
+
+def test_glm_plan_reports_the_free_tier(monkeypatch, capsys):
+    monkeypatch.setenv("FIREWORKS_TRAINING_TIER", "free")
+    monkeypatch.setattr(starter, "_connect", lambda: (SimpleNamespace(), "acme"))
+    assert starter.cmd_plan(starter.parse_args(["plan", "--model", "glm-5p3-flash", "--run-id", "r1"])) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert "live rate" not in plan["promotion"]["note"]
+    cost = plan["cost"]
+    assert cost["training"] == "$0 (free tier)"
+    assert cost["training_tier"] == "free"
+    assert cost["evaluation_sampling"] == "$0 on the free tier"
+
+
+def test_training_cost_line_without_the_free_tier(monkeypatch):
+    monkeypatch.delenv("FIREWORKS_TRAINING_TIER", raising=False)
+    before = datetime(2026, 12, 8, 7, 59, tzinfo=timezone.utc)
+    after = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
+    assert starter.training_cost_line("muse-glimmer-30b", before) == "$0 (promotional)"
+    assert starter.training_cost_line("muse-glimmer-30b", after).startswith("paid")
+    assert starter.training_cost_line("glm-5p3-flash", before).startswith("paid")
+
+
+def test_free_tier_needs_the_exact_value_and_a_covered_model(monkeypatch):
+    monkeypatch.setenv("FIREWORKS_TRAINING_TIER", "FREE")
+    assert starter.training_cost_line("glm-5p3-flash").startswith("paid")
+    monkeypatch.setenv("FIREWORKS_TRAINING_TIER", "free")
+    assert starter.training_cost_line("glm-5p3-flash") == "$0 (free tier)"
+    assert not starter.free_tier_requested("muse-glimmer-30b")
+    assert "will be refused" in starter.training_tier_line("muse-glimmer-30b")
+    monkeypatch.setenv("FIREWORKS_TRAINING_TIER", "paid")
+    assert starter.training_tier_line("glm-5p3-flash") == "paid"
+
+
+def test_glm_resume_command_keeps_the_model():
+    args = _launch_args("--model", "glm-5p3-flash")
+    progress = starter._Progress(2, f"{RUN_REF}/starter-step-2")
+    resumed = starter.parse_args(shlex.split(starter._stopped_message(args, progress).splitlines()[-1])[3:])
+    assert resumed.model == "glm-5p3-flash"
 
 
 def test_defaults_are_a_small_first_run():
@@ -148,6 +231,41 @@ def test_cleanup_only_deletes_the_promoted_model(monkeypatch, capsys, status, ex
         assert "does not exist" in out.out
     if status == 403:
         assert "FAILED to delete model" in out.err
+
+
+@pytest.mark.parametrize(
+    "model,model_id,base_model",
+    [
+        ("muse-glimmer-30b", "muse-starter-sl-r1", "accounts/fireworks/models/muse-glimmer-30b"),
+        ("glm-5p3-flash", "glm-starter-sl-r1", "accounts/fireworks/models/glm-5p3-flash"),
+    ],
+)
+def test_promote_tuned_uses_the_chosen_models_base_and_prefix(
+    monkeypatch: pytest.MonkeyPatch, model: str, model_id: str, base_model: str
+) -> None:
+    promoted: list[dict[str, str]] = []
+
+    class FakeFireworksClient:
+        def __init__(self, **_kwargs: str) -> None:
+            pass
+
+        def list_training_session_checkpoints(self, session: str) -> list[dict[str, object]]:
+            assert session == "accounts/acme/trainingSessions/ts-1"
+            return [
+                {"name": "ckpt-old", "checkpointName": "starter-tuned-a", "promotable": True, "createTime": "1"},
+                {"name": "ckpt-new", "checkpointName": "starter-tuned-b", "promotable": True, "createTime": "2"},
+                {"name": "ckpt-base", "checkpointName": "starter-base", "promotable": True, "createTime": "3"},
+            ]
+
+        def promote_session_checkpoint(self, **kwargs: str) -> None:
+            promoted.append(kwargs)
+
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-key")
+    monkeypatch.setattr(sdk, "FireworksClient", FakeFireworksClient)
+    service = SimpleNamespace(training_session_name="accounts/acme/trainingSessions/ts-1")
+    name = starter._promote_tuned(service, "acme", "r1", model)
+    assert name == f"accounts/acme/models/{model_id}"
+    assert promoted == [{"name": "ckpt-new", "output_model_id": model_id, "base_model": base_model}]
 
 
 RUN_REF = "acme/run-" + "0" * 32
@@ -353,7 +471,7 @@ def test_a_stopped_run_prints_a_command_that_resumes_it(
     pending = iter(services)
     monkeypatch.setattr(sdk, "FiretitanServiceClient", lambda **kwargs: next(pending))
 
-    def promote_tuned(service: _FakeService, _account: str, _run_id: str, notify=None) -> str | None:
+    def promote_tuned(service: _FakeService, _account: str, _run_id: str, _model: str, notify=None) -> str | None:
         service.exit_events.append("promote")
         return promoted_model
 
@@ -429,7 +547,7 @@ def test_a_launch_reports_progress_to_the_terminal_the_event_log_and_the_page(
     trainer = _PeekingTrainer(tmp_path)
     _patch_launch(monkeypatch, tmp_path, _FakeService(trainer))
 
-    def promote_tuned(service, account, run_id, notify=None):
+    def promote_tuned(service, account, run_id, model, notify=None):
         notify("promoting", model="accounts/acme/models/muse-starter-sl-r1")
         notify("promoted", model="accounts/acme/models/muse-starter-sl-r1")
         return "accounts/acme/models/muse-starter-sl-r1"

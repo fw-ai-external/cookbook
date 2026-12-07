@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Muse Glimmer starter: a first SFT job on a public Hugging Face example or your data.
+"""Serverless SFT starter: a first LoRA job on a public Hugging Face example or your data.
 
-Muse Glimmer 30B LoRA SFT is promotional ``$0`` on the Serverless
-Training API for jobs started before ``2026-12-08T00:00:00-08:00``.
+``--model`` picks the base model: ``muse-glimmer-30b`` (default) or
+``glm-5p3-flash``. Muse Glimmer 30B LoRA SFT is promotional ``$0`` on the
+Serverless Training API for jobs started before ``2026-12-08T00:00:00-08:00``.
 Source: https://docs.fireworks.ai/fine-tuning/models. RL, DPO, deployments,
-inference, and Dedicated resources are not covered.
+inference, and Dedicated resources are not covered. Other models train at the
+live rate shown on https://fireworks.ai/pricing.
 
 Download the public prompt-routing example at runtime, without a Fireworks dataset::
 
@@ -43,9 +45,29 @@ from pathlib import Path
 # tinker imports pydantic.v1, which warns on Python 3.14; the warning is harmless here.
 warnings.filterwarnings("ignore", message="Core Pydantic V1 functionality")
 
-BASE_MODEL = "accounts/fireworks/models/muse-glimmer-30b"
-TOKENIZER_MODEL = "meta-models/Muse-Glimmer-30B"
-RENDERER_NAME = "muse_glimmer"
+# Base model, tokenizer, renderer, and promoted-model prefix for each --model.
+MODELS = {
+    "muse-glimmer-30b": {
+        "base_model": "accounts/fireworks/models/muse-glimmer-30b",
+        "tokenizer": "meta-models/Muse-Glimmer-30B",
+        "renderer": "muse_glimmer",
+        "model_prefix": "muse-starter-sl",
+        "display_name": "Muse Glimmer",
+        "promotional": True,
+    },
+    "glm-5p3-flash": {
+        "base_model": "accounts/fireworks/models/glm-5p3-flash",
+        "tokenizer": "zai-org/GLM-5.3-Flash",
+        "renderer": "glm53_flash",
+        "model_prefix": "glm-starter-sl",
+        "display_name": "GLM 5.3 Flash",
+        "promotional": False,
+    },
+}
+DEFAULT_MODEL = "muse-glimmer-30b"
+BASE_MODEL = MODELS[DEFAULT_MODEL]["base_model"]
+TOKENIZER_MODEL = MODELS[DEFAULT_MODEL]["tokenizer"]
+RENDERER_NAME = MODELS[DEFAULT_MODEL]["renderer"]
 # End of Dec 7 Pacific; DST ends Nov 1, so Dec 8 00:00 is PST (UTC-8).
 PROMOTION_DEADLINE = datetime(2026, 12, 8, tzinfo=timezone(timedelta(hours=-8)))
 PROMOTION_SOURCE = "https://docs.fireworks.ai/fine-tuning/models"
@@ -71,8 +93,40 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def promotion_active(now: datetime | None = None) -> bool:
-    return (now or _now()) < PROMOTION_DEADLINE
+def promotion_active(now: datetime | None = None, model: str = DEFAULT_MODEL) -> bool:
+    """Whether ``model`` trains at the promotional $0 rate now."""
+    return MODELS[model]["promotional"] and (now or _now()) < PROMOTION_DEADLINE
+
+
+FREE_TIER_MODELS = frozenset({"glm-5p3-flash"})
+
+
+def requested_training_tier() -> str | None:
+    """``FIREWORKS_TRAINING_TIER`` as the SDK reads it for new runs (exact ``free`` or ``paid``)."""
+    return os.environ.get("FIREWORKS_TRAINING_TIER") or None
+
+
+def free_tier_requested(model: str) -> bool:
+    """True when this run trains on the free tier: the variable is ``free`` and the model is covered."""
+    return requested_training_tier() == "free" and model in FREE_TIER_MODELS
+
+
+def training_tier_line(model: str) -> str:
+    tier = requested_training_tier()
+    if tier is None:
+        return "paid (FIREWORKS_TRAINING_TIER unset)"
+    if tier == "free" and model not in FREE_TIER_MODELS:
+        return f"free requested, but {model} is not on the free tier: launch will be refused; unset FIREWORKS_TRAINING_TIER"
+    return tier
+
+
+def training_cost_line(model: str, now: datetime | None = None) -> str:
+    """How this run's training is billed, for the plan and the final summary."""
+    if free_tier_requested(model):
+        return "$0 (free tier)"
+    if promotion_active(now, model=model):
+        return "$0 (promotional)"
+    return "paid at the live rate (https://fireworks.ai/pricing)"
 
 
 def _connect():
@@ -95,22 +149,26 @@ def _connect():
     return Fireworks(account_id=account, timeout=120), account
 
 
-def _serverless_model_id(run_id: str) -> str:
-    return f"muse-starter-sl-{run_id}"[:63].rstrip("-")
+def _serverless_model_id(run_id: str, model: str = DEFAULT_MODEL) -> str:
+    return f"{MODELS[model]['model_prefix']}-{run_id}"[:63].rstrip("-")
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
     _, account = _connect()
-    active = promotion_active()
+    active = promotion_active(model=args.model)
     plan: dict = {
         "account": account,
         "utc_now": _now().isoformat(timespec="seconds"),
-        "promotion": {
-            "active": active,
-            "deadline": PROMOTION_DEADLINE.isoformat(),
-            "source": PROMOTION_SOURCE,
-        },
-        "base_model": BASE_MODEL,
+        "promotion": (
+            {
+                "active": active,
+                "deadline": PROMOTION_DEADLINE.isoformat(),
+                "source": PROMOTION_SOURCE,
+            }
+            if MODELS[args.model]["promotional"]
+            else {"active": False, "note": f"{args.model} has no starter promotion; see cost.training for its rate"}
+        ),
+        "base_model": MODELS[args.model]["base_model"],
         "method": "LoRA SFT",
         "run_id": args.run_id,
         "run_id_note": "pass --run-id to launch to use the planned model ID",
@@ -148,7 +206,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 "emit_grad_norm_metrics": True,
             },
             "resources": {
-                "promoted_model": None if args.no_promote else f"accounts/{account}/models/{_serverless_model_id(args.run_id)}",
+                "promoted_model": (
+                    None
+                    if args.no_promote
+                    else f"accounts/{account}/models/{_serverless_model_id(args.run_id, args.model)}"
+                ),
                 "note": (
                     "The session stays open until idle expiry."
                     if args.no_promote
@@ -159,9 +221,14 @@ def cmd_plan(args: argparse.Namespace) -> int:
         }
     )
     plan["cost"] = {
-        "training": "$0 (promotional)" if active else "paid: resolve the live rate at https://fireworks.ai/pricing",
-        "excluded": "full-parameter SFT, RL, DPO, Dedicated, deployment, inference outside the run; in-session "
-        "evaluation sampling is a separate line unless the account shows it covered",
+        "training": training_cost_line(args.model),
+        "training_tier": training_tier_line(args.model),
+        "excluded": "full-parameter SFT, RL, DPO, Dedicated, deployment, inference outside the run",
+        "evaluation_sampling": (
+            "$0 on the free tier"
+            if free_tier_requested(args.model)
+            else "a separate line at published per-token rates unless the account shows it covered"
+        ),
     }
     print(json.dumps(plan, indent=2))
     return 0
@@ -193,7 +260,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     import fireworks
 
     client, account = _connect()
-    model_id = _serverless_model_id(args.run_id)
+    model_id = _serverless_model_id(args.run_id, args.model)
     name = f"accounts/{account}/models/{model_id}"
     try:
         client.models.delete(model_id)
@@ -259,8 +326,8 @@ def _prepare(args: argparse.Namespace):
             for ex in split:
                 f.write(json.dumps({"messages": _messages(ex, True)}) + "\n")
 
-    tokenizer = get_tokenizer(TOKENIZER_MODEL)
-    renderer = get_renderer(RENDERER_NAME, tokenizer)
+    tokenizer = get_tokenizer(MODELS[args.model]["tokenizer"])
+    renderer = get_renderer(MODELS[args.model]["renderer"], tokenizer)
     model_input, weights = renderer.build_supervised_example(
         _messages(train_ex[0], True), train_on_what=TrainOnWhat.LAST_ASSISTANT_TURN
     )
@@ -332,6 +399,7 @@ def _resume_command(args: argparse.Namespace, checkpoint: str) -> str:
     """Return the launch command that continues this run from ``checkpoint`` with the same settings."""
     parts = ["python", "-m", "examples.sft.muse_glimmer_starter", "launch", "--surface", "serverless"]
     for name in (
+        "model",
         "run_id",
         "file",
         "log_path",
@@ -445,7 +513,7 @@ def _train(training_client, datums: list, args: argparse.Namespace, log, progres
 
 
 def cmd_launch_serverless(args: argparse.Namespace) -> int:
-    if not promotion_active() and not args.allow_paid:
+    if MODELS[args.model]["promotional"] and not promotion_active(model=args.model) and not args.allow_paid:
         sys.exit("The Muse Glimmer promotion has ended. Re-run with --allow-paid after approving the live rate.")
     if args.dcp_save_interval < 0:
         sys.exit("--dcp-save-interval must be 0 (no checkpoints) or a positive number of steps.")
@@ -510,12 +578,12 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         accuracy_metric="eval/exact_match",
         accuracy_label="exact match",
         run_dir=run_dir,
-        title=f"Muse Glimmer SFT · {args.run_id}",
+        title=f"{MODELS[args.model]['display_name']} SFT · {args.run_id}",
     )
     display(
         "run_started",
         method="sft",
-        base_model=BASE_MODEL,
+        base_model=MODELS[args.model]["base_model"],
         total_steps=total_steps,
         run_id=args.run_id,
         stop_hint="Ctrl-C stops the run and prints how to continue it.",
@@ -564,7 +632,7 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
             ):
                 training_client = create_serverless_lora_training_client(
                     service,
-                    base_model=BASE_MODEL,
+                    base_model=MODELS[args.model]["base_model"],
                     rank=args.lora_rank,
                     alpha=LORA_ALPHA,
                     on_error=start_error,
@@ -615,7 +683,8 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
                     display("evaluation_rollout_finished", step=eval_step)
                     msg, termination = renderer.parse_response(out_tokens)
                     text = get_text_content(msg)
-                    truncated = not termination.is_clean
+                    # Most renderers return a ParseTermination; GLM-5.x returns a plain "clean" bool.
+                    truncated = not getattr(termination, "is_clean", termination)
                     hit_limit += truncated
                     gold = str(ex["messages"][-1].get("content") or "")
                     ok, fields = _score(text, gold)
@@ -671,7 +740,9 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
             base = evaluate("base", base_snapshot)
             step = _train(training_client, datums, args, log, progress, notify=display)
             tuned = evaluate("tuned")
-            promoted = None if args.no_promote else _promote_tuned(service, account, args.run_id, notify=display)
+            promoted = (
+                None if args.no_promote else _promote_tuned(service, account, args.run_id, args.model, notify=display)
+            )
         except BaseException as exc:
             if not isinstance(exc, KeyboardInterrupt):
                 display(
@@ -703,11 +774,15 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         prompt_tokens = base["prompt_tokens"] + tuned["prompt_tokens"]
         sampled_tokens = base["sampled_tokens"] + tuned["sampled_tokens"]
         summary["cost"] = {
-            "training": "$0 (promotional)" if promotion_active() else "paid at the live rate",
+            "training": training_cost_line(args.model),
             "evaluation_sampling": {
                 "prompt_tokens": prompt_tokens,
                 "sampled_tokens": sampled_tokens,
-                "note": "billed separately from training at published " "per-token rates",
+                "note": (
+                    "$0 on the free tier"
+                    if free_tier_requested(args.model)
+                    else "billed separately from training at published per-token rates"
+                ),
             },
         }
         attempt = " in this attempt" if args.init_from_checkpoint else ""
@@ -724,12 +799,12 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         )
         display.note(
             f"  Cost: training {summary['cost']['training']}; evaluation sampling{attempt} used {prompt_tokens} "
-            f"prompt + {sampled_tokens} sampled tokens, billed separately at published per-token rates"
+            f"prompt + {sampled_tokens} sampled tokens ({summary['cost']['evaluation_sampling']['note']})"
         )
     return 0
 
 
-def _promote_tuned(service, account: str, run_id: str, notify=None) -> str | None:
+def _promote_tuned(service, account: str, run_id: str, model: str = DEFAULT_MODEL, notify=None) -> str | None:
     """Promote the tuned sampler checkpoint to a LoRA model, saying so first."""
     from fireworks.training.sdk import FireworksClient
 
@@ -747,10 +822,12 @@ def _promote_tuned(service, account: str, run_id: str, notify=None) -> str | Non
         return None
     notify = notify or _notify_nothing
     target = max(rows, key=lambda r: r.get("createTime", ""))
-    model_id = _serverless_model_id(run_id)
+    model_id = _serverless_model_id(run_id, model)
     name = f"accounts/{account}/models/{model_id}"
     notify("promoting", model=name, checkpoint=target["name"])
-    fw.promote_session_checkpoint(name=target["name"], output_model_id=model_id, base_model=BASE_MODEL)
+    fw.promote_session_checkpoint(
+        name=target["name"], output_model_id=model_id, base_model=MODELS[model]["base_model"]
+    )
     notify("promoted", model=name, checkpoint=target["name"])
     return name
 
@@ -761,6 +838,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     for name in ("plan", "prepare", "launch", "cleanup"):
         s = sub.add_parser(name)
         s.add_argument("--surface", choices=("serverless",), default="serverless")
+        s.add_argument(
+            "--model",
+            choices=tuple(MODELS),
+            default=DEFAULT_MODEL,
+            help="Base model to fine-tune. Use the same value for plan, prepare, launch, and cleanup.",
+        )
         s.add_argument(
             "--run-id",
             default=None,
