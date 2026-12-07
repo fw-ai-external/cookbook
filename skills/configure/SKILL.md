@@ -183,16 +183,19 @@ exact command and ask the user to run it.
    `fireworks-training-runs/<run-id>/run.md`.
 2. Create resources with stable IDs. If a response is lost or reports
    `AlreadyExists`, query the planned ID and reuse only an exact match.
-3. Stay actively monitoring while a run is in progress. State alone is not
-   progress; report the numeric signal (Training API step, loss, and
-   gradient norm). Where the script writes `progress.jsonl`, read new lines
-   from it instead of polling, and give the user the run page link it prints. Check
-   render samples and queue status per `../fireworks-training/references/execution-notes.md`.
+3. As soon as the script prints `Run page:`, send the user that exact link,
+   as plain text and not in backticks, before you start monitoring (it is
+   also `page_url` in the `run_started` row of `progress.jsonl`). Then stay
+   actively monitoring while a run is in progress.
+   State alone is not progress; report the numeric signal (Training API step,
+   loss, and gradient norm). Where the script writes `progress.jsonl`, read
+   new lines from it instead of polling. Check render samples and queue
+   status per `../fireworks-training/references/execution-notes.md`.
 4. On the approved no-progress timeout, gather evidence and route to `debug`.
    Never launch a replacement before reconciling the prior run.
 5. At completion, report terminal state, output model, measured metrics, cost
-   incurred, and that nothing billable is still running. The live page link
-   closes when the script exits; give the saved `file://` page link it prints.
+   incurred, and that nothing billable is still running. Give the run page
+   link again; it keeps working after the script exits.
 6. Evaluate base and tuned behavior on the same held-out set, keeping
    per-example predictions for a paired comparison. Then offer the serving
    options, SMI first when SMI supports the adapter

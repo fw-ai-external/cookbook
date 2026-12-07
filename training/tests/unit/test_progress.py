@@ -5,7 +5,6 @@ import json
 import re
 import threading
 import time
-import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -227,92 +226,105 @@ def test_error_label_never_includes_the_server_message() -> None:
     assert error_label(RuntimeError("secret")) == "RuntimeError"
 
 
-def test_without_the_local_address_the_links_are_clickable_file_links(tmp_path) -> None:
+def test_one_file_link_at_the_start_and_the_end(tmp_path) -> None:
     run_dir = tmp_path / "a run"
     out = io.StringIO()
-    progress = TerminalProgress(run_dir=run_dir, serve=False, console=Console(file=out, force_terminal=True, width=300))
+    progress = TerminalProgress(run_dir=run_dir, console=Console(file=out, force_terminal=True, width=300))
     progress("run_started", method="sft", run_id="r1")
-    progress.close()
-    uri = (run_dir / "run.html").resolve().as_uri()
-    assert "%20" in uri
-    # An OSC 8 hyperlink around the visible file:// URL.
-    text = _without_colors(out.getvalue())
-    assert "\x1b]8;" in text and f"{uri}\x1b]8;;" in text
-
-
-def _get(url: str) -> tuple[int, str, str]:
-    try:
-        with urllib.request.urlopen(url, timeout=5) as response:
-            return response.status, response.headers["Content-Type"], response.read().decode()
-    except urllib.error.HTTPError as exc:
-        return exc.code, "", ""
-
-
-def test_the_page_and_log_are_served_on_a_local_address(tmp_path, monkeypatch) -> None:
-    # This test's own requests look like an open page; don't wait for it to update.
-    monkeypatch.setattr(progress_module, "_FINAL_UPDATE_WAIT_S", 0.0)
-    out = io.StringIO()
-    progress = TerminalProgress(run_dir=tmp_path, console=Console(file=out, force_terminal=True, width=300))
-    progress("run_started", method="sft", run_id="r1")
-    page_url = progress.page_url
-    assert page_url and re.fullmatch(r"http://127\.0\.0\.1:\d+/[\w-]{20,}/run\.html", page_url)
-    log_url = page_url.replace("run.html", "progress.jsonl")
-    # Clickable http links in the terminal, and the same links in the log for agents.
-    text = _without_colors(out.getvalue())
-    assert f"{page_url}\x1b]8;;" in text and f"{log_url}\x1b]8;;" in text
-    row = _events(tmp_path / "progress.jsonl")[0]
-    assert row["page_url"] == page_url and row["log_url"] == log_url
-
-    status, content_type, body = _get(page_url)
-    assert status == 200 and content_type.startswith("text/html") and '"run_id": "r1"' in body
-    assert _get(page_url.removesuffix("run.html"))[0] == 200
-    status, content_type, body = _get(log_url)
-    assert status == 200 and content_type.startswith("text/plain") and '"event": "run_started"' in body
-    # Nothing else in the run directory is served.
-    (tmp_path / "metrics.jsonl").write_text("{}")
-    assert _get(page_url.replace("run.html", "metrics.jsonl"))[0] == 404
-    assert _get(page_url.replace("run.html", "../progress.jsonl"))[0] == 404
-    # Without the random part of the path, nothing is served, so other local users can't guess it.
-    origin = page_url.split("/", 3)
-    assert _get(f"{origin[0]}//{origin[2]}/run.html")[0] == 404
-    assert _get(f"{origin[0]}//{origin[2]}/")[0] == 404
-    # A request naming another host (DNS rebinding) is refused even with the right path.
-    request = urllib.request.Request(page_url, headers={"Host": f"evil.example:{origin[2].split(':')[1]}"})
-    with pytest.raises(urllib.error.HTTPError):
-        urllib.request.urlopen(request, timeout=5)
-
-    # The address stays up between runs' close() calls and goes away once the run is over.
-    progress.close()
-    assert _get(page_url)[0] == 200
     progress.print_summary({"steps": 0})
-    with pytest.raises(urllib.error.URLError):
-        urllib.request.urlopen(page_url, timeout=2)
-    assert "Saved run page: " in out.getvalue() and (tmp_path / "run.html").resolve().as_uri() in out.getvalue()
+    uri = (run_dir / "run.html").resolve().as_uri()
+    assert progress.page_url == uri and "%20" in uri
+    text = _without_colors(out.getvalue())
+    # The same clickable link (an OSC 8 hyperlink around the visible URL), printed twice.
+    assert text.count(f"{uri}\x1b]8;;") == 2 and text.count("Run page: ") == 2
+    assert "http://" not in text and "Event log" not in text
+    # Agents read the same link from the log.
+    assert _events(run_dir / "progress.jsonl")[0]["page_url"] == uri
 
 
-def test_an_open_page_gets_the_final_update_before_the_address_goes_away(tmp_path) -> None:
-    progress = TerminalProgress(run_dir=tmp_path, console=_quiet_console())
+def test_the_page_opens_in_the_browser_once_on_a_desktop(tmp_path, monkeypatch) -> None:
+    opened = []
+
+    def fake_open(url):
+        # The page is on disk before the browser asks for it.
+        assert Path(urllib.request.url2pathname(url.removeprefix("file://"))).is_file()
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr(progress_module.webbrowser, "open", fake_open)
+    monkeypatch.setattr(progress_module.sys, "platform", "darwin")
+    for name in ("FIREWORKS_OPEN_RUN_PAGE", "CI", "SSH_CONNECTION", "SSH_TTY"):
+        monkeypatch.delenv(name, raising=False)
+    out = io.StringIO()
+    progress = TerminalProgress(run_dir=tmp_path, console=Console(file=out, width=300))
     progress("run_started", method="sft", run_id="r1")
-    assert _get(progress.page_url)[0] == 200  # a browser is watching
-    progress("stopped", reason="ctrl_c")
-    seen = []
-    # The page asks again a moment later, as it does every few seconds.
-    fetch = threading.Timer(0.5, lambda: seen.append(_get(progress.page_url)[2]))
-    fetch.start()
-    started = time.monotonic()
-    progress.close()
-    fetch.join()
-    assert '"finished": true' in seen[0]
-    assert time.monotonic() - started < 3
-
-
-def test_close_does_not_wait_when_no_page_is_open(tmp_path) -> None:
-    progress = TerminalProgress(run_dir=tmp_path, console=_quiet_console())
     progress("run_started", method="sft", run_id="r1")
-    progress("stopped", reason="error")
-    started = time.monotonic()
     progress.close()
-    assert time.monotonic() - started < 0.5
+    assert opened == [progress.page_url]
+    assert out.getvalue().count("Opened in your browser.") == 1
+
+
+@pytest.mark.parametrize(
+    ("env", "platform"),
+    [
+        ({"FIREWORKS_OPEN_RUN_PAGE": "0"}, "darwin"),
+        ({"CI": "true"}, "darwin"),
+        ({"SSH_CONNECTION": "10.0.0.1 22 10.0.0.2 22"}, "darwin"),
+        ({}, "linux"),  # no display
+    ],
+)
+def test_the_page_does_not_open_without_a_desktop(tmp_path, monkeypatch, env, platform) -> None:
+    opened = []
+    monkeypatch.setattr(progress_module.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(progress_module.sys, "platform", platform)
+    for name in ("FIREWORKS_OPEN_RUN_PAGE", "CI", "SSH_CONNECTION", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    out = io.StringIO()
+    progress = TerminalProgress(run_dir=tmp_path, console=Console(file=out, width=300))
+    progress("run_started", method="sft", run_id="r1")
+    progress.close()
+    assert opened == [] and "Opened in your browser" not in out.getvalue()
+    assert "Run page: " in out.getvalue()
+
+
+def test_a_browser_error_does_not_stop_the_run(tmp_path, monkeypatch) -> None:
+    def broken_open(url):
+        raise RuntimeError("no browser")
+
+    monkeypatch.setattr(progress_module.webbrowser, "open", broken_open)
+    monkeypatch.setattr(progress_module, "_can_open_browser", lambda: True)
+    out = io.StringIO()
+    progress = TerminalProgress(run_dir=tmp_path, console=Console(file=out, width=300))
+    progress("run_started", method="sft", run_id="r1")
+    progress.close()
+    assert "Run page: " in out.getvalue() and "Opened in your browser" not in out.getvalue()
+
+
+def test_a_browser_that_never_returns_does_not_hold_up_training(tmp_path, monkeypatch) -> None:
+    release = threading.Event()
+    monkeypatch.setattr(progress_module.webbrowser, "open", lambda url: release.wait(30))
+    monkeypatch.setattr(progress_module, "_can_open_browser", lambda: True)
+    monkeypatch.setattr(progress_module, "_BROWSER_LAUNCH_WAIT_S", 0.2)
+    out = io.StringIO()
+    progress = TerminalProgress(run_dir=tmp_path, console=Console(file=out, width=300))
+    started = time.monotonic()
+    try:
+        progress("run_started", method="sft", run_id="r1")
+        progress("step_finished", step=1, total_steps=1, loss=0.5)
+        assert time.monotonic() - started < 2
+        assert "Run page: " in out.getvalue() and "Opened in your browser" not in out.getvalue()
+    finally:
+        release.set()
+        progress.close()
+
+
+def test_the_page_reloads_from_disk_until_the_run_is_over() -> None:
+    running = render_run_page([{"event": "run_started", "t": "2026-01-01T00:00:00+00:00"}])
+    assert "location.reload()" in running and "fetch(" not in running
+    finished = render_run_page([{"event": "run_started"}, {"event": "run_finished", "steps": 1}])
+    assert '"finished": true' in finished
 
 
 def test_the_demo_replays_a_run_and_its_failure(tmp_path) -> None:
@@ -355,10 +367,9 @@ def _fake_sft(steps: int, *, fail: BaseException | None = None):
 
 
 def test_run_with_progress_records_a_finished_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(progress_module, "_FINAL_UPDATE_WAIT_S", 0.0)
     config = type("Config", (), {"base_model": "accounts/fireworks/models/glm-5p3-flash"})()
     result = progress_module.run_with_progress(
-        _fake_sft(2), config, run_dir=tmp_path / "run-a", method="sft", title="SFT", serve=False
+        _fake_sft(2), config, run_dir=tmp_path / "run-a", method="sft", title="SFT"
     )
     assert result == {"steps": 2}
     events = _events(tmp_path / "run-a" / "progress.jsonl")
@@ -373,10 +384,9 @@ def test_run_with_progress_records_a_finished_run(tmp_path: Path, monkeypatch: p
 def test_run_with_progress_records_why_a_run_stopped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException, reason: str
 ) -> None:
-    monkeypatch.setattr(progress_module, "_FINAL_UPDATE_WAIT_S", 0.0)
     with pytest.raises(type(failure)):
         progress_module.run_with_progress(
-            _fake_sft(1, fail=failure), object(), run_dir=tmp_path, method="sft", title="SFT", serve=False
+            _fake_sft(1, fail=failure), object(), run_dir=tmp_path, method="sft", title="SFT"
         )
     events = _events(tmp_path / "progress.jsonl")
     assert events[-1]["event"] == "stopped" and events[-1]["reason"] == reason
@@ -384,7 +394,7 @@ def test_run_with_progress_records_why_a_run_stopped(
 
 def test_held_out_loss_prints_without_an_accuracy_metric(tmp_path: Path) -> None:
     out = io.StringIO()
-    progress = TerminalProgress(console=Console(file=out, width=200), run_dir=tmp_path, serve=False)
+    progress = TerminalProgress(console=Console(file=out, width=200), run_dir=tmp_path)
     with progress:
         progress("evaluation_started", step=0)
         progress("evaluation_finished", step=0, metrics={"eval/loss": 0.4321})
@@ -428,14 +438,14 @@ def test_log_to_file_keeps_json_metrics_off_the_terminal(tmp_path, capsys, monke
 def test_links_are_underlined_on_a_terminal_and_plain_otherwise(tmp_path):
     styled = io.StringIO()
     TerminalProgress(console=Console(file=styled, force_terminal=True, color_system="standard"))._print_link(
-        "  Live run page: ", "http://127.0.0.1:1/x/run.html"
+        "  Run page: ", "file:///tmp/x/run.html"
     )
     assert "\x1b[4" in styled.getvalue() or ";4m" in styled.getvalue()
     plain = io.StringIO()
     TerminalProgress(console=Console(file=plain, force_terminal=False))._print_link(
-        "  Live run page: ", "http://127.0.0.1:1/x/run.html"
+        "  Run page: ", "file:///tmp/x/run.html"
     )
-    assert plain.getvalue() == "  Live run page: http://127.0.0.1:1/x/run.html\n"
+    assert plain.getvalue() == "  Run page: file:///tmp/x/run.html\n"
 
 
 def test_status_after_connecting_says_training_is_being_prepared():

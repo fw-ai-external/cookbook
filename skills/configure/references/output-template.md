@@ -40,6 +40,7 @@ Ready to launch. Nothing has been created yet.
 | Cost | <sourced estimate, assumptions, and excluded work> |
 | Eval | <baseline, holdout, metric, and success threshold> |
 | Monitor / teardown | <progress + timeout>; <resources removed or retained> |
+| Run page | Opens in your browser when training starts; I'll send you the link too |
 
 Approve and I'll launch and watch it.
 ```
@@ -100,6 +101,7 @@ Approve and I'll launch.
 Done: <job ID> COMPLETED in <minutes>. Output model `<name>`.
 Train loss <first> → <last>; eval loss <value>.
 Cost: training $0 (promotion). Nothing billable is running.
+Run page: <the same file:// link the script printed, as plain text>
 Next: <one concrete option, with its cost>.
 ```
 

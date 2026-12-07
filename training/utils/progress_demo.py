@@ -6,7 +6,8 @@ a real run produces them, so they can be checked without an account or cost::
     python -m training.utils.progress_demo
     python -m training.utils.progress_demo --fail-at-step 3   # the error path
 
-Click the "Live run page" link it prints. Press Ctrl-C to see a stopped run.
+The run page opens in your browser; the "Run page" link it prints reopens it.
+Press Ctrl-C to see a stopped run.
 """
 
 from __future__ import annotations

@@ -17,16 +17,17 @@ per phase change instead of animating.
 With ``run_dir`` it also appends every event to ``<run_dir>/progress.jsonl``,
 one JSON object per line, flushed as it is written, and rewrites
 ``<run_dir>/run.html``, a page that updates itself while the run is going.
-While the script runs it also serves both files on ``http://127.0.0.1:<port>``
-(see :mod:`training.utils.run_server`) and prints those links, which any
-terminal can open; if the port cannot be opened it prints ``file://`` links.
-Agents read the JSONL file; people open the page. Each line has ``t`` (UTC
+It prints one ``file://`` link to the page, the same at the start and the end,
+and opens the page in the browser when the run starts on a desktop session
+(not over SSH or in CI; ``FIREWORKS_OPEN_RUN_PAGE=0`` turns that off). The page
+keeps working after the script exits. Agents read the JSONL file; people open
+the page. Each line has ``t`` (UTC
 ISO time), ``elapsed_s``, ``event``, and the event's fields.
 
 Events and their fields (all optional unless the recipe always sends them):
 
 - ``run_started``: method (``sft``/``rl``), base_model, total_steps, run_id,
-  stop_hint, plus page_url and log_url (the local links, when served)
+  stop_hint, plus page_url (the run page's ``file://`` link)
 - ``session_starting``: base_model; ``waiting``: phase, waited_s, hint
 - ``session_started``: session, run (the script is connected to the pool)
 - ``phase``: name (what the script is doing now)
@@ -49,8 +50,11 @@ import importlib
 import json
 import logging
 import math
+import os
+import sys
 import threading
 import time
+import webbrowser
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -64,8 +68,7 @@ from rich.text import Text
 from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn, TimeElapsedColumn
 
 from training.utils.logging import send_metrics_json_to_log
-from training.utils.run_page import RELOAD_S, write_run_page
-from training.utils.run_server import RunServer
+from training.utils.run_page import write_run_page
 from training.utils.termination import TerminatedBySignal
 
 __all__ = [
@@ -88,9 +91,10 @@ RUN_PAGE_FILE = "run.html"
 WAITING_INTERVAL_S = 30.0
 # Without a terminal, how often rollout and evaluation counts may print a line.
 _COUNTER_LINE_INTERVAL_S = 30.0
-# At the end of a run, how long an open page gets to pick up the final update.
-_FINAL_UPDATE_WAIT_S = RELOAD_S + 2.0
-_TERMINAL_EVENTS = frozenset({"run_finished", "stopped"})
+# Set to 0 to keep the run page from opening in the browser.
+OPEN_RUN_PAGE_ENV = "FIREWORKS_OPEN_RUN_PAGE"
+# How long the run waits for the browser to accept the page before going on without it.
+_BROWSER_LAUNCH_WAIT_S = 2.0
 
 
 class ProgressFn(Protocol):
@@ -145,7 +149,7 @@ class TerminalProgress:
     evaluation, shown as ``24/64``. ``accuracy_metric`` names the evaluation
     metric printed as a percentage after each evaluation and in the final
     summary. ``run_dir`` turns on ``progress.jsonl`` and ``run.html``;
-    ``serve=False`` keeps them off the local web address.
+    ``open_page=False`` keeps the page from opening in the browser.
     """
 
     def __init__(
@@ -157,7 +161,7 @@ class TerminalProgress:
         run_dir: str | Path | None = None,
         title: str | None = None,
         accuracy_label: str = "accuracy",
-        serve: bool = True,
+        open_page: bool = True,
     ) -> None:
         self.evaluation_samples = evaluation_samples
         self.accuracy_metric = accuracy_metric
@@ -193,8 +197,7 @@ class TerminalProgress:
         self._log: TextIO | None = None
         self._recorded: list[dict[str, Any]] = []
         self._recording = self.run_dir is not None
-        self._serve = serve
-        self._server: RunServer | None = None
+        self._open_page = open_page
 
     def __enter__(self) -> TerminalProgress:
         return self
@@ -212,8 +215,8 @@ class TerminalProgress:
 
     @property
     def page_url(self) -> str | None:
-        """The run page's local http:// address while the script serves it."""
-        return self._server.url(RUN_PAGE_FILE) if self._server is not None else None
+        """The run page's ``file://`` link, the one printed at the start and the end."""
+        return self.run_page.resolve().as_uri() if self.run_page is not None else None
 
     def close(self) -> None:
         with self._lock:
@@ -223,10 +226,6 @@ class TerminalProgress:
             if self._log is not None:
                 self._log.close()
                 self._log = None
-            if self._server is not None and self._recorded and self._recorded[-1]["event"] in _TERMINAL_EVENTS:
-                # Let an open page show "Finished" or "Stopped" before the address goes away.
-                self._server.wait_for_viewers(_FINAL_UPDATE_WAIT_S)
-                self._server.stop()
 
     def __call__(self, event: str, /, **fields: Any) -> None:
         with self._lock:
@@ -309,8 +308,8 @@ class TerminalProgress:
         run_dir = run_dir if run_dir is not None else self.run_dir
         if run_dir is not None:
             self._print(f"  Metrics and checkpoint paths: {run_dir}")
-        if self.run_page is not None and self._recording:
-            self._print_link("  Saved run page: ", self.run_page.resolve().as_uri())
+        if self.page_url is not None and self._recording:
+            self._print_link("  Run page: ", self.page_url)
 
     def note(self, line: str) -> None:
         """Print a plain line above the status line (not recorded as an event)."""
@@ -336,10 +335,13 @@ class TerminalProgress:
         what = method.upper() + (f" on {base_model.rsplit('/', 1)[-1]}" if base_model else "")
         steps = f", {total_steps} steps" if total_steps else ""
         self._print(f"Run {run_id}: {what}{steps}" if run_id else f"Starting {what}{steps}")
-        if self.run_page is not None and self._recording:
-            page, log = self._links()
-            self._print_link("  Live run page: ", page)
-            self._print_link("  Event log: ", log)
+        if self.page_url is not None and self._recording:
+            self._print_link("  Run page: ", self.page_url)
+            if self._open_page and _can_open_browser():
+                self._open_page = False
+                self._write_page()  # the page must exist before the browser asks for it
+                if _open_in_browser(self.page_url):
+                    self._print("  Opened in your browser. It updates as training runs.")
         if stop_hint:
             self._print(f"  {stop_hint}")
 
@@ -535,12 +537,6 @@ class TerminalProgress:
     def _print(self, line: str) -> None:
         self.console.print(line, markup=False, highlight=False, soft_wrap=True)
 
-    def _links(self) -> tuple[str, str]:
-        """The page and log addresses: local http:// while served, else file://."""
-        if self._server is not None and self._server.base_url:
-            return self._server.url(RUN_PAGE_FILE), self._server.url(PROGRESS_FILE)
-        return self.run_page.resolve().as_uri(), self.progress_file.resolve().as_uri()
-
     def _print_link(self, label: str, uri: str) -> None:
         """Print ``uri`` underlined in cyan so terminals open it on Cmd-click.
 
@@ -567,10 +563,9 @@ class TerminalProgress:
                 self.run_dir.mkdir(parents=True, exist_ok=True)
                 # Line-buffered: every event reaches the file as it happens.
                 self._log = (self.run_dir / PROGRESS_FILE).open("a", buffering=1)
-                self._start_server()
-            if event == "run_started" and self._server is not None and self._server.base_url:
-                # Agents read the same links from the log that people click in the terminal.
-                row["page_url"], row["log_url"] = self._links()
+            if event == "run_started":
+                # Agents give the user the same link that the terminal prints.
+                row["page_url"] = self.page_url
             self._log.write(json.dumps(row) + "\n")
             self._recorded.append(row)
         except OSError as exc:
@@ -591,18 +586,6 @@ class TerminalProgress:
             )
         except OSError as exc:
             self._stop_recording(exc)
-            return
-        if self._server is not None:
-            self._server.page_version += 1
-
-    def _start_server(self) -> None:
-        # Once per run: a later reopen of the log (after close) does not restart it.
-        if not self._serve or self.run_dir is None:
-            return
-        self._serve = False
-        server = RunServer(self.run_dir, page_file=RUN_PAGE_FILE, log_file=PROGRESS_FILE)
-        if server.start():
-            self._server = server
 
     def _stop_recording(self, exc: OSError) -> None:
         # A full disk or a read-only directory must not stop training.
@@ -691,7 +674,7 @@ def run_with_progress(
 ) -> Mapping[str, Any]:
     """Run ``train(config, progress_fn=...)`` with a :class:`TerminalProgress` in ``run_dir``.
 
-    Prints the run's milestones and links to the live run page and event log,
+    Prints the run's milestones and the run page link, opens the page,
     records a Ctrl-C, signal or failure as the run's last event, and prints the
     summary after a finished run.
     """
@@ -712,6 +695,38 @@ def run_with_progress(
             raise
     progress.print_summary(result, run_dir=run_dir)
     return result
+
+
+def _can_open_browser() -> bool:
+    """Whether this looks like a desktop session where a browser tab can open."""
+    if os.environ.get(OPEN_RUN_PAGE_ENV, "").strip().lower() in {"0", "false", "no", "off"}:
+        return False
+    if os.environ.get("CI") or os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
+        return False
+    if sys.platform in ("darwin", "win32"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _open_in_browser(url: str) -> bool:
+    """Ask the browser to open ``url``; return whether it accepted within a moment.
+
+    Some launchers (a custom ``BROWSER`` command, for one) wait until the browser
+    exits, so the request runs on a daemon thread and training goes on without it.
+    Opening a tab is a convenience; it must never stop or delay a training run.
+    """
+    accepted: list[bool] = []
+
+    def launch() -> None:
+        try:
+            accepted.append(bool(webbrowser.open(url)))
+        except Exception:
+            logger.debug("Could not open the run page in a browser", exc_info=True)
+
+    thread = threading.Thread(target=launch, name="open-run-page", daemon=True)
+    thread.start()
+    thread.join(_BROWSER_LAUNCH_WAIT_S)
+    return bool(accepted and accepted[0])
 
 
 def error_label(exc: BaseException) -> str:

@@ -55,8 +55,8 @@ report it.
   serverless RL example. A script that
   calls `sft_loop.main` or `dpo_loop.main` gets the same through
   `run_with_progress(main, config, run_dir=..., method=..., title=...)` from
-  `training.utils.progress`. It records `run_started`, prints the links, marks
-  how the run ended, and closes the local address. A bare `TerminalProgress`
+  `training.utils.progress`. It records `run_started`, prints the run page
+  link, and marks how the run ended. A bare `TerminalProgress`
   passed as `progress_fn` does none of that. `progress.jsonl` has
   one JSON object per event, written as it happens: `t`, `elapsed_s`, `event`,
   and the event's fields. Read the lines added since your last check instead
@@ -80,16 +80,20 @@ report it.
   training time left (from recent steps; it leaves out promotion), the loss or
   reward chart with held-out eval loss as dots, held-out accuracy (a before and
   after card, or a chart once there are 3 or more evaluations), errors, and
-  recent events. While the script runs, it serves the
-  page and the event log on `http://127.0.0.1:<port>/<random>/run.html` and
-  `.../progress.jsonl`, and prints both as "Live run page" and "Event log". The
-  `run_started` row has the same links as `page_url` and `log_url`. Give the
-  user those exact links, including the random part; they open in a browser on
-  the machine running the script. The address closes when the script exits, and the summary then
-  points to the saved copy (a `file://` link); give the user that link at the end. When the port cannot be opened,
-  the script prints `file://` links instead. The page shows "No update" when
-  the script has written nothing for 3 minutes, and "Lost contact" when the
-  script is gone.
+  recent events. The script prints one `Run page:` link (a `file://` link) at
+  the start and again at the end; the `run_started` row has it as `page_url`.
+  The same link works during the run and after the script exits. As soon as
+  it appears, send the user a message with it before you start monitoring;
+  don't wait for the run to finish. Repeat it in the final report. Write it as
+  plain text, not in backticks, so it stays clickable. On a
+  desktop session the script also opens the page in the browser and prints
+  "Opened in your browser"; then tell the user the page is open. Over SSH or
+  in CI it opens nothing, and the link only opens on the machine that ran the
+  script. `FIREWORKS_OPEN_RUN_PAGE=0` turns the browser tab off. Some
+  terminals open a `file://` link as a text file; if the user says the link
+  shows code, run `open <path>` (macOS) or `xdg-open <path>` (Linux) to show
+  it in a browser. The page shows "No update" when the script has written
+  nothing for 3 minutes.
 - Ctrl-C stops the starter. Once it is connected, it prints a `launch` command
   that continues from the newest checkpoint, or says there is none. Once its
   service client exists, the starter releases the training slot on Ctrl-C, an
