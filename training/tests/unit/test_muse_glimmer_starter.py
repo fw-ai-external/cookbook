@@ -84,6 +84,7 @@ def test_glm_plan_reports_the_free_tier(monkeypatch, capsys):
     assert cost["training"] == "$0 (free tier)"
     assert cost["training_tier"] == "free"
     assert cost["evaluation_sampling"] == "$0 on the free tier"
+    assert "RL" not in cost["excluded"]
 
 
 def test_training_cost_line_without_the_free_tier(monkeypatch):
@@ -98,6 +99,7 @@ def test_training_cost_line_without_the_free_tier(monkeypatch):
 def test_free_tier_needs_the_exact_value_and_a_covered_model(monkeypatch):
     monkeypatch.setenv("FIREWORKS_TRAINING_TIER", "FREE")
     assert starter.training_cost_line("glm-5p3-flash").startswith("paid")
+    assert "launch will fail" in starter.training_tier_line("glm-5p3-flash")
     monkeypatch.setenv("FIREWORKS_TRAINING_TIER", "free")
     assert starter.training_cost_line("glm-5p3-flash") == "$0 (free tier)"
     assert not starter.free_tier_requested("muse-glimmer-30b")
