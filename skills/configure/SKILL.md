@@ -197,7 +197,8 @@ exact command and ask the user to run it.
    per-example predictions for a paired comparison. Then offer the serving
    options, SMI first when SMI supports the adapter
    (`../fireworks-training/references/deploy-and-troubleshoot.md`). Serve only
-   after separate approval, then prove serving with a real request.
+   after separate approval and prove serving with a real request. For a model
+   that stays served, give the user a Playground link and a curl to try it.
 7. Tear down billable resources and report final state.
 
 For Training API SFT and RL, pass `emit_grad_norm_metrics=True` to each

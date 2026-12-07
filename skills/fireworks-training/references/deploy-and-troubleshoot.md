@@ -193,10 +193,69 @@ Addressing the inference `model` depends on where the adapter is loaded:
 - **Live-merge deployment:** the bare model id returns `NOT_FOUND` on a fresh deployment, and so does `model="<model>#<short-deployment-name>"`. Use the **full** reference `model="<full-model-path>#<full-deployment-resource-path>"` — e.g. `accounts/acme/models/my-tune#accounts/acme/deployments/my-tune-dep`.
 - **Multi-LoRA:** route `model="<model_name>#<deployment_name>"`.
 
-- **Playground:** open the deployment in the [dashboard](https://app.fireworks.ai), send prompts.
-- **API:** `POST https://api.fireworks.ai/inference/v1/chat/completions`. A base-only response usually means the adapter wasn't promoted/loaded; a `NOT_FOUND` usually means wrong addressing for the serving path above.
+Send the request to `POST https://api.fireworks.ai/inference/v1/chat/completions`. A base-only response usually means the adapter wasn't promoted/loaded; a `NOT_FOUND` usually means wrong addressing for the serving path above.
 
 > **Reasoning base models (e.g. Qwen3):** the model emits `<think>…</think>` before the answer. Budget enough `max_tokens` for the thinking span — a small value like 16 truncates before the answer (`finish_reason=length`) and makes serving look broken — or disable reasoning, and parse the label **after** `</think>`.
+
+### Give the user a way to try it
+
+After the request returns HTTP 200, give the user two ways to try the model
+themselves, with the real IDs filled in. Do this only for a model that stays
+served: SMI, or an on-demand deployment the user keeps. Skip it for a
+deployment the plan deletes, since neither way works once it is gone.
+
+- **Playground link** (SMI or a live-merge deployment):
+  `https://app.fireworks.ai/playground?model=<NAME>`. On SMI, `<NAME>` is the
+  model, `accounts/<account>/models/<FINE_TUNED_MODEL_ID>`. On a live-merge
+  deployment, it is the deployment,
+  `accounts/<account>/deployments/<DEPLOYMENT_ID>`. On a multi-LoRA
+  deployment, give only the curl command: the link names the deployment, not
+  the adapter.
+- **A curl command to run in their own terminal.** Fill in:
+  - `<PROJECT_DIR>` in the key-loading block from [SDK setup](sdk-setup.md)
+    step 3, which goes first, so the key comes from `.env` and is never
+    printed.
+  - `<MODEL>` as in the list above for the serving path.
+  - `<MAX_TOKENS>`: at least what the smoke-test request needed to finish
+    (`finish_reason` `stop`), and 1024 or more for a reasoning model.
+  - `<PROMPT>`: a prompt like the training data, pasted as is on the line
+    before `FIREWORKS_PROMPT_END`. The shell passes it to Python as plain text
+    and Python builds the JSON, so quotes or shell syntax in it cannot break
+    the command or run anything. If the prompt contains a line
+    `FIREWORKS_PROMPT_END`, pick another prompt. If it contains a line of
+    three or more backticks, show the command in a fence with more backticks
+    than that line, so the chat shows it as one block.
+  - `<IMAGE_PATH>`: if the training rows include an image, the path to a
+    similar image file (no quotes in the path); otherwise leave it empty.
+
+```bash
+# key-loading block from sdk-setup.md step 3 goes here
+export FW_MODEL='<MODEL>' FW_MAX_TOKENS='<MAX_TOKENS>' FW_IMAGE='<IMAGE_PATH>'
+python3 -c '
+import base64, json, mimetypes, os, sys
+
+content = sys.stdin.read().rstrip("\n")
+if os.environ["FW_IMAGE"]:
+    path = os.environ["FW_IMAGE"]
+    kind = mimetypes.guess_type(path)[0] or "image/jpeg"
+    with open(path, "rb") as f:
+        data = base64.b64encode(f.read()).decode()
+    content = [
+        {"type": "image_url", "image_url": {"url": f"data:{kind};base64,{data}"}},
+        {"type": "text", "text": content},
+    ]
+print(json.dumps({
+    "model": os.environ["FW_MODEL"],
+    "max_tokens": int(os.environ["FW_MAX_TOKENS"]),
+    "messages": [{"role": "user", "content": content}],
+}))
+' <<'FIREWORKS_PROMPT_END' | curl -sS --max-time 300 https://api.fireworks.ai/inference/v1/chat/completions \
+  -H "Authorization: Bearer $FIREWORKS_API_KEY" \
+  -H "Content-Type: application/json" \
+  --data-binary @-
+<PROMPT>
+FIREWORKS_PROMPT_END
+```
 
 ## CLEAN UP — stop the spend
 
