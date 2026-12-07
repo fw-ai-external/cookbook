@@ -30,9 +30,9 @@ Minimal scripts; often the best match for novel domains.
 
 | Path | Method | Task signal | Bundled data |
 |---|---|---|---|
-| `muse_glimmer/README.md` | SFT | Mini cookbook: free Muse Glimmer serverless SFT end to end (public example or own data, base-vs-tuned eval, cleanup; paid DeepMath RL as an extra) | HF / bundled |
-| `sft/muse_glimmer_starter.py` | SFT | Free Muse Glimmer first job: serverless SFT with base-vs-tuned holdout | HF / local |
-| `sft/train_sft.py`, `sft/train_sft_serverless.py` | SFT | Generic supervised fine-tuning (dedicated / serverless) | local JSONL |
+| `muse_glimmer/README.md` | SFT | Mini cookbook: paid Muse Glimmer serverless SFT end to end (public example or own data, base-vs-tuned eval, cleanup; paid DeepMath RL as an extra) | HF / bundled |
+| `sft/muse_glimmer_starter.py` | SFT | Paid Muse Glimmer first job: serverless SFT with base-vs-tuned holdout; launches only with `--allow-paid` | HF / local |
+| `sft/train_sft.py`, `sft/train_sft_serverless.py` | SFT | Generic supervised fine-tuning (dedicated / serverless); the serverless script with `--base-model accounts/fireworks/models/glm-5p3-flash --training-tier free` is the free first run | local JSONL / bundled support-triage sample |
 | `dpo/train_dpo.py`, `dpo/train_dpo_serverless.py` | DPO | Preference tuning (dedicated / serverless) | local JSONL / prepared UltraFeedback |
 | `embedding/train_embedding.py` | embedding | Query and passage pairs | local JSONL |
 | `orpo/ifeval/train_ifeval_orpo.py` | ORPO | Instruction preferences | prepared IFEval data |

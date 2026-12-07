@@ -16,7 +16,7 @@ quickstart", match it to their goal:
 | Goal | Quickstart | Data |
 | --- | --- | --- |
 | Train a first model | [Serverless Training Quickstart](https://docs.fireworks.ai/fine-tuning/training-api/serverless.md#quickstart): RL on MATH level 5 with GLM 5.3 Flash at low reasoning effort; the [GLM 5.3 Flash quickstart](../../../training/examples/glm53_flash/README.md) adds an SFT run | Public MATH problems, downloaded by `prepare_math` |
-| A free first SFT run | [Muse Glimmer first fine-tune](https://docs.fireworks.ai/fine-tuning/training-api/cookbook/muse-glimmer.md) | Included |
+| A free first SFT run | [Free Serverless Training](https://docs.fireworks.ai/fine-tuning/training-api/free-training): `python -m examples.sft.train_sft_serverless --base-model accounts/fireworks/models/glm-5p3-flash --training-tier free` (`training/examples/sft/train_sft_serverless.py`) | Included: a 72-row support-triage sample |
 | Train a LoRA and serve it per token | Train with Serverless Training, then follow the [SMI steps](https://docs.fireworks.ai/serverless/specialized-model-inference/overview.md) to load and call it | The user's own chat JSONL, or a sample from **Sample datasets** in `../../research/references/cookbook-catalog.md` |
 | Set up an account and an API key | [Serverless inference quickstart](https://docs.fireworks.ai/getting-started/quickstart.md) | None |
 
@@ -96,7 +96,7 @@ firectl quota list                           # GPU quota headroom (no SDK equiva
 - **Model support:** confirm that the model supports your training method in the [fine-tuning guide](https://docs.fireworks.ai/fine-tuning/finetuning-intro.md).
 - **Quota:** there is no SDK quota call. If `firectl` is installed, `firectl quota list` is a safe read-only check; otherwise ask the user to check quota in the dashboard when a create is rejected for capacity.
 - **Upgrade an outdated CLI (when you use `firectl`):** if `firectl version` is behind the latest, run `sudo firectl upgrade`. An older CLI can send fields the backend has removed — e.g. 1.7.16 sends `gradient_accumulation_steps`, which **Training V2 rejects** (`InvalidArgument … deprecated and not supported by Training V2`).
-- **Billing:** the account needs an active payment method on file. Without one, job create is rejected up front, and credits alone do not satisfy it. Add a payment method in the billing settings at https://app.fireworks.ai before your first job. Exception: the temporary Muse Glimmer promotion in `../../configure/references/cost-estimation.md` states no credit card is required.
+- **Billing:** the account needs an active payment method on file. Without one, job create is rejected up front, and credits alone do not satisfy it. Add a payment method in the billing settings at https://app.fireworks.ai before your first job. Free-tier runs need one too (`PAYMENT_METHOD_REQUIRED`).
 - **Full model path:** always pass the full base-model path `accounts/fireworks/models/<MODEL_ID>`, never a bare name. A bare name resolves against your own account, so the public base model fails to resolve when your acting account is not `fireworks`.
 - **Quota vs billing are different gates:** quota is a GPU ceiling; billing is a payment-method / spend control. Check both.
 
@@ -112,14 +112,18 @@ The agent runs SFT on the Training API from a local JSONL file: the
 `training-api.md#quick-reference-serverless-sft`. For a Managed migration,
 use the original training and evaluation files.
 
+For a free first run, use `train_sft_serverless.py` with
+`--base-model accounts/fireworks/models/glm-5p3-flash --training-tier free`.
 For a Muse Glimmer starter run, use
 `training/examples/sft/muse_glimmer_starter.py`. Pass `--surface serverless`
-when running `plan` or `launch` with local data.
+when running `plan` or `launch` with local data. Muse Glimmer training is paid:
+`launch` needs `--allow-paid`, after the user approves the live rate.
 
 - **Always** verify the base model supports LoRA SFT (`supervisedLoraTunable`) first.
-- Never infer a free training tier from model size. Confirm the exact model,
-  method, surface, and deadline on the live
-  [pricing page](https://fireworks.ai/pricing) or the promotion's source page.
+- Never infer a free training tier from model size. Only GLM 5.3 Flash and
+  Inkling 2 Small have one, on Serverless Training with `training_tier="free"`
+  ([free tier page](https://docs.fireworks.ai/fine-tuning/training-api/free-training)).
+  For other models, read the live [pricing page](https://fireworks.ai/pricing).
 
 ## 4. Check your quota
 

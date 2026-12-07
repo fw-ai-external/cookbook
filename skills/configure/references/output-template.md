@@ -45,9 +45,9 @@ Ready to launch. Nothing has been created yet.
 Approve and I'll launch and watch it.
 ```
 
-For the temporary Muse starter values, read
-`../../research/references/starter-jobs.md`; do not copy dated model, parameter,
-or promotion values into this generic template.
+For built-in starter values, read
+`../../research/references/starter-jobs.md`; do not copy model, parameter, or
+free-tier values into this generic template.
 
 ## Final plan (full cost block when cost is non-trivial)
 
@@ -60,9 +60,9 @@ or starter), method, and why in one sentence.
 | | |
 |---|---|
 | Recommended path | Serverless / Dedicated (estimator page) / RL handoff |
-| Estimate type | Promotional / Planning range / Unpadded baseline / Not calculated |
+| Estimate type | Free tier / Planning range / Unpadded baseline / Not calculated |
 | Cost result | $0 / $low–$high / Baseline $value / <$0.01 / **Not calculated** |
-| Rate certainty | product promotion / published / unavailable |
+| Rate certainty | free tier / published / unavailable |
 | Usage certainty | dataset-derived / observed / inferred / unknown |
 
 | Line | Estimate | Assumptions / source |
@@ -75,7 +75,7 @@ or starter), method, and why in one sentence.
 
 Dedicated SFT/DPO: **Not calculated** — use
 <https://docs.fireworks.ai/fine-tuning/cost-estimator>. RL outside the
-promotion: contact the Training team.
+free tier: contact the Training team.
 
 Pricing: <live URL> (fetched <UTC>). Never call an estimate a quote.
 
@@ -100,7 +100,7 @@ Approve and I'll launch.
 
 Done: <job ID> COMPLETED in <minutes>. Output model `<name>`.
 Train loss <first> → <last>; eval loss <value>.
-Cost: training $0 (promotion). Nothing billable is running.
+Cost: training $0 (free tier). Nothing billable is running.
 Run page: <the same file:// link the script printed, as plain text>
 Next: <one concrete option, with its cost>.
 ```

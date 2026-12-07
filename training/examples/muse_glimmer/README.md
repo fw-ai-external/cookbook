@@ -1,11 +1,14 @@
 # Muse Glimmer mini cookbook
 
 Fine-tune Muse Glimmer 30B on a public Hugging Face example or your own data.
-Muse Glimmer 30B LoRA SFT is free on Serverless Training until December 7,
-2026 ([source](https://docs.fireworks.ai/fine-tuning/models)). The promotion
-covers jobs started before `2026-12-08T00:00:00-08:00`; full-parameter SFT, RL,
-deployments, inference, DPO, and Dedicated trainers are not covered. The starter
-refuses to launch after the deadline unless you pass `--allow-paid`.
+The free Muse Glimmer 30B LoRA SFT promotion covers runs started before
+`2026-12-08T00:00:00-08:00`. After that, training is billed at the live rates on
+<https://fireworks.ai/pricing>, so `launch` needs `--allow-paid` to confirm a paid
+run. For a free first run, train GLM 5.3 Flash or Inkling 2 Small on the
+[free Serverless Training tier](https://docs.fireworks.ai/fine-tuning/training-api/free-training).
+Muse Glimmer is not on the free tier. If you configured `FIREWORKS_TRAINING_TIER=free`
+for other runs (in your shell or `.env`), prefix the approved Muse launch with
+`FIREWORKS_TRAINING_TIER=paid`.
 
 | | |
 |---|---|
@@ -53,7 +56,7 @@ RUN=tickets-$(date +%Y%m%d-%H%M%S)  # use a fresh ID for every run
 python -m examples.sft.example_datasets --example prompt-router
 python -m examples.sft.muse_glimmer_starter prepare --file prompt-router.jsonl --run-id $RUN
 python -m examples.sft.muse_glimmer_starter plan --surface serverless --file prompt-router.jsonl
-python -m examples.sft.muse_glimmer_starter launch --surface serverless --file prompt-router.jsonl --run-id $RUN
+python -m examples.sft.muse_glimmer_starter launch --surface serverless --file prompt-router.jsonl --run-id $RUN --allow-paid
 ```
 
 The starter uses the Serverless Training API. Follow the
@@ -78,7 +81,7 @@ copy of the page. To see this output and page without an account or cost, run
 `python -m training.utils.progress_demo` from `training/`.
 
 In-session sampling does not require a deployment but is billed per token
-separately from free training. The run reports its sampled token counts. The
+separately from training. The run reports its sampled token counts. The
 tuned checkpoint is promoted to
 `accounts/<account>/models/muse-starter-sl-$RUN`; pass `--no-promote` to skip.
 
@@ -106,8 +109,7 @@ enough for a first signal.
 
 ## RL on DeepMath (paid)
 
-RL is not covered by the promotion. Price a run before launching it, and keep
-its first run small:
+Price a run before launching it, and keep its first run small:
 
 ```bash
 python -m examples.rl.deepmath.train_deepmath_serverless \

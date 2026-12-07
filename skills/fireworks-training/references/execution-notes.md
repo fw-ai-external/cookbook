@@ -107,9 +107,10 @@ report it.
 Name only documented facts. The serverless docs say checkpoint storage is
 currently included at no charge. No public page states a storage price for
 promoted LoRA models, so say the model stays on the account and that no
-storage charge is documented, rather than calling it free. The promotion
-covers training, not sampling: report in-session evaluation sampling as its own
-cost line (estimated or unverified), never inside a `$0` total. On-demand
+storage charge is documented, rather than calling it free. A free-tier run
+(`training_tier="free"`) costs `$0` for training and in-session checkpoint
+sampling. On a paid run, report in-session evaluation sampling as its own cost
+line (estimated or unverified). On-demand
 deployments bill per GPU-hour while replicas are running.
 
 ## Evaluation

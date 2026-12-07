@@ -23,8 +23,10 @@ built on the [Fireworks Python SDK](https://github.com/fw-ai-external/python-sdk
     for older installs.
 - **Installing these skills:** follow the Install section of
   [`skills/GETTING-STARTED.md`](skills/GETTING-STARTED.md#install).
-- **A first fine-tune:** [`training/examples/muse_glimmer/`](training/examples/muse_glimmer/README.md)
-  runs a small Serverless Training SFT job on public example data.
+- **A first fine-tune:** `python -m examples.sft.train_sft_serverless --base-model accounts/fireworks/models/glm-5p3-flash --training-tier free`
+  (from `training/`) runs a small SFT job on the free Serverless Training tier.
+  [`training/examples/muse_glimmer/`](training/examples/muse_glimmer/README.md)
+  is a paid alternative with a base-versus-tuned comparison.
 - **Changing recipe or example code:** [`training/README.md`](training/README.md)
   explains the layout and where each kind of change belongs.
 
@@ -101,8 +103,9 @@ python -m unittest skills.configure.tests.test_cost_estimation_contract -v
 - Free covers GLM 5.3 Flash and Inkling 2 Small only, one active free run per
   account per model. Free runs share contested capacity, so they can be slower.
   Deployments are still billed.
-- When the user picks an eligible model, offer the free tier once and get their
-  approval. Show the tier in the plan.
+- When the user picks an eligible model, put `training_tier: free` in the plan
+  by default and say the one-run-per-model limit. The plan approval enables it;
+  never switch a run to paid without the user's approval.
 - A refusal raises `fireworks.training.sdk.FreeTierError` and is not retried.
   Use its `reason` to decide what to do, not its message:
   - `FREE_TIER_CONCURRENCY_LIMIT`: a free run of this model is already active.
