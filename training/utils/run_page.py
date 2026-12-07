@@ -1,13 +1,11 @@
 """A self-contained HTML page that shows a training run as it happens.
 
 :class:`training.utils.progress.TerminalProgress` rewrites the page after each
-event. The events are embedded in the file, so a browser can open it straight
-from disk. While the script runs it also serves the page on a local address
-(:mod:`training.utils.run_server`); there the page fetches itself every few
-seconds and redraws in place, and if the script goes away it keeps the last
-update and says so. Opened from disk it reloads instead. Either way it stops
-once the run finishes, stops, or fails. It reads the same rows as
-``progress.jsonl``.
+event. The events are embedded in the file, so a browser opens it straight
+from disk, during the run and after it. While the run is going the page reloads
+itself every few seconds; it stops once the run finishes, stops, or fails. If
+the script writes nothing for a few minutes, the page says so. It reads the
+same rows as ``progress.jsonl``.
 """
 
 from __future__ import annotations
@@ -124,7 +122,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;
 const dur = s => { s = Math.round(s || 0); if (s < 60) return s + "s"; const m = Math.floor(s / 60);
   return m < 60 ? m + "m " + String(s % 60).padStart(2, "0") + "s" : Math.floor(m / 60) + "h " + String(m % 60).padStart(2, "0") + "m"; };
 const num = v => typeof v !== "number" ? "–" : Number.isInteger(v) ? String(v) : Math.abs(v) >= 100 ? v.toFixed(0) : String(+v.toPrecision(4));
-function render(D, lost) {
+function render(D) {
 const E = D.events, last = name => [...E].reverse().find(e => e.event === name);
 const start = last("run_started") || {}, steps = E.filter(e => e.event === "step_finished");
 const fin = last("run_finished"), stop = last("stopped"), err = last("error"), end = E[E.length - 1] || {};
@@ -132,7 +130,6 @@ const ageS = end.t ? (Date.now() - Date.parse(end.t)) / 1000 : 0;
 let status = "running", label = "Running";
 if (fin) { status = "finished"; label = "Finished"; }
 else if (stop) { status = stop.reason === "error" ? "failed" : "stopped"; label = status === "failed" ? "Failed" : "Stopped"; }
-else if (lost) { status = "stale"; label = "Lost contact"; }
 else if (ageS > 180) { status = "stale"; label = "No update for " + dur(ageS); }
 // Before the first step, the method decides: RL reports reward, SFT and DPO report loss.
 const metric = steps.some(s => typeof s.loss === "number") ? "loss"
@@ -145,12 +142,11 @@ html += `<p class="sub">${esc([start.method && start.method.toUpperCase(), start
   last("session_started")?.session ? " · session " + esc(last("session_started").session) : ""}</p>`;
 if (err) html += `<div class="notice"><b>${esc(err.message)}</b> ${esc(err.hint || "")}${err.detail ? "<br><small>" + esc(err.detail) + "</small>" : ""}</div>`;
 if (stop && stop.message) html += `<div class="notice warn"><pre style="white-space:pre-wrap;margin:0">${esc(stop.message)}</pre></div>`;
-if (lost && status === "stale") html += `<div class="notice warn">Lost contact with the training script, so this page stopped updating. This is the last update it received. Check the terminal.</div>`;
-else if (status === "stale") html += `<div class="notice warn">The script has not written an event for ${dur(ageS)}. It may still be waiting on the trainer, or it may have stopped. Check the terminal.</div>`;
+if (status === "stale") html += `<div class="notice warn">The script has not written an event for ${dur(ageS)}. It may still be waiting on the trainer, or it may have stopped. Check the terminal.</div>`;
 // A finished run shows the steps it ran; the planned total is only an estimate.
 const stepText = fin ? String(fin.steps ?? lastStep.step ?? 0) : (lastStep.step || 0) + (total ? " / " + total : "");
-// Counts up every second while the run is live; frozen once it is over or out of contact.
-ticking = !fin && !stop && !lost && typeof D.started_at === "number";
+// Counts up every second while the run is live; frozen once it is over or has gone quiet.
+ticking = !fin && !stop && status !== "stale" && typeof D.started_at === "number";
 const cards = [["Step", stepText],
   [metric === "loss" ? "Loss" : "Reward", num(lastStep[metric])], ["Elapsed", ticking ? liveElapsed() : dur(fin ? fin.duration_s : end.elapsed_s)]];
 // Time left in training, from the pace of the last few steps (they include checkpoint and
@@ -224,22 +220,12 @@ html += `<h2>Recent events</h2><table>${recent.map(e => `<tr class="${e.event ==
 html += `<footer>${fin || stop ? "This run is over; the page no longer updates." : "Updates every __RELOAD_S__ seconds while the run is going."} The same events are in the <a href="progress.jsonl">event log</a> (progress.jsonl, next to this page).</footer>`;
 app.innerHTML = html;
 }
-let D = JSON.parse(document.getElementById("data").textContent), ticking = false;
+const D = JSON.parse(document.getElementById("data").textContent);
+let ticking = false;
 const liveElapsed = () => dur(Date.now() / 1000 - D.started_at);
-render(D, false);
+render(D);
 setInterval(() => { const el = document.getElementById("elapsed"); if (ticking && el) el.textContent = liveElapsed(); }, 1000);
-// Served by the script: fetch the page and redraw in place, so scrolling is kept
-// and a lost connection leaves the last update on screen. From disk: reload.
-async function update() {
-  try {
-    const r = await fetch(location.pathname, {cache: "no-store"});
-    if (!r.ok) throw new Error(r.status);
-    const doc = new DOMParser().parseFromString(await r.text(), "text/html");
-    D = JSON.parse(doc.getElementById("data").textContent);
-    render(D, false);
-  } catch (e) { render(D, true); }
-  if (!D.finished) setTimeout(update, RELOAD_MS);
-}
-if (!D.finished) setTimeout(location.protocol.startsWith("http") ? update : () => location.reload(), RELOAD_MS);
+// The script rewrites this file after each event; reload to pick up the latest.
+if (!D.finished) setTimeout(() => location.reload(), RELOAD_MS);
 </script></body></html>
 """.replace("__RELOAD_S__", str(RELOAD_S)).replace("__GLYPH_URL__", _GLYPH.replace(" ", "%20")).replace("__GLYPH__", _GLYPH)

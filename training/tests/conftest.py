@@ -9,6 +9,12 @@ def _disable_trainer_cancel_grace_period(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _keep_run_pages_out_of_the_browser(monkeypatch):
+    # Tests that write a run page must not open browser tabs.
+    monkeypatch.setenv("FIREWORKS_OPEN_RUN_PAGE", "0")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_mlflow(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     # CPU tests must not discover the developer's real MLflow configuration.
     if "e2e" not in request.keywords:

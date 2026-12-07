@@ -118,7 +118,9 @@ match_confidence: high | medium
 
 3. In the same turn, run Configure's read-only preflight and show the complete
    final plan (`../../configure/SKILL.md`, Mandatory final-plan gate). Ask for
-   approval of that plan. On approval, launch, monitor, and report.
+   approval of that plan. On approval, launch. As soon as the script prints
+   `Run page:`, send the user that link as plain text (not in backticks)
+   before you start monitoring. Then monitor and report.
 
 ## Rules
 
