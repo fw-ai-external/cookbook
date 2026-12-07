@@ -71,7 +71,7 @@ local run state. Telemetry must never block or slow training.
 3. Public cookbook code at the recorded commit.
 4. This skill and its installed references for stable workflow rules.
 
-Never guess current models, shapes, prices, limits, or defaults. Read model IDs and serverless support from `https://docs.fireworks.ai/training-catalog.json` with the parse command in [models and shapes](../fireworks-training/references/models-shapes-and-cost.md#supported-base-models); never grep it, since each entry's serverless fields follow its long `dedicated` list. Never quote an excluded deployment/inference rate unless fetched in this transcript; otherwise say `separately priced`. State promotion deadlines unambiguously (`2026-12-08T00:00:00-08:00` or through Dec 7 Pacific).
+Never guess current models, shapes, prices, limits, or defaults. Read model IDs and serverless support from `https://docs.fireworks.ai/training-catalog.json` with the parse command in [models and shapes](../fireworks-training/references/models-shapes-and-cost.md#supported-base-models); never grep it, since each entry's serverless fields follow its long `dedicated` list. Never quote an excluded deployment/inference rate unless fetched in this transcript; otherwise say `separately priced`.
 
 ## Execution surface
 
@@ -107,9 +107,11 @@ preflight and plan in the same turn when evidence supports it. Do not add a
 ceremonial gate; ask only for a required fact that cannot be safely resolved or
 defaulted. The next complete approved plan launches.
 
-For Muse Glimmer, follow [the starter commands](../research/references/starter-jobs.md) with
-`--surface serverless` for `plan` and `launch`. If the script is missing, use
-the [Training API quick reference](../fireworks-training/references/training-api.md#quick-reference-serverless-sft).
+For a built-in starter, follow [the starter commands](../research/references/starter-jobs.md).
+The Muse Glimmer starter is paid: pass `--surface serverless` to `plan` and
+`launch`, and `--allow-paid` to `launch` only after the user approves the live
+rate. If the Muse script is missing, use the [Training API quick reference](../fireworks-training/references/training-api.md#quick-reference-serverless-sft).
+If `glm_free_sft`'s script is missing, update the cookbook checkout; never substitute a paid run.
 
 ## Read-only preflight
 
@@ -134,9 +136,8 @@ Read `references/cost-estimation.md`. For a direct route comparison, lead with t
 2. Calculate Serverless SFT from trainer tokens. For DPO, return an unpadded
    baseline with policy train tokens plus one-time all-uncached reference
    prefill; list padding and optional sampling as excluded work.
-3. Apply the dated Muse Glimmer LoRA SFT promotion (Serverless Training API SFT) exactly as in `references/cost-estimation.md`; RL is not covered. Price excluded operations separately. For `training_tier="free"`, return `$0` for training and in-session sampling as described there.
-4. Do not calculate vision SFT, DPO, or RL without visual token accounting,
-   except a qualifying `$0` promotional SFT line; visual tokens still gate context.
+3. For `training_tier="free"` on GLM 5.3 Flash or Inkling 2 Small, return `$0` for training and for sampling the free run's own checkpoints as described in `references/cost-estimation.md`; a DPO resume that reuses a paid run's reference checkpoint still pays its reference sampling. Price excluded operations, such as deployment, separately.
+4. Do not calculate vision SFT, DPO, or RL without visual token accounting.
 5. Do not calculate Dedicated SFT or DPO. Direct the user to
    <https://docs.fireworks.ai/fine-tuning/cost-estimator>.
 6. Managed SFT, DPO, and ORPO no longer accept jobs; do not plan or price them.
@@ -150,7 +151,7 @@ Cost estimation does not replace the mandatory final-plan confirmation.
 Before any upload, evaluator registration, paid inference, training creation,
 checkpoint promotion, or deployment, show one complete plan:
 
-1. Account, method, workflow path, and execution surface. For Serverless GLM 5.3 Flash or Inkling 2 Small, also include `training_tier`: `free` (1 active run/account/model, configured share of contested dispatches) or `paid` (default).
+1. Account, method, workflow path, and execution surface. For Serverless GLM 5.3 Flash or Inkling 2 Small, also include `training_tier: free` as the default (1 active free run/account/model, free runs use spare capacity and can wait behind paid work); use `paid` (the SDK default) when the user asks for it or the free run for that model is taken.
 2. Base model, dataset, split, schema, and row counts.
 3. Evaluator, reward, loss, and success metric.
 4. Stable resource IDs.
@@ -164,7 +165,7 @@ checkpoint promotion, or deployment, show one complete plan:
 Keep it compact: one short table or list, no repeated explanations. Ask the user
 to approve that exact plan. Any change to method, model, parameters, sweep
 breadth, or cost ceiling requires renewed confirmation. Promotion and deployment
-require separate confirmation; say the Muse promotion does not cover deployment.
+require separate confirmation; say the free tier does not cover deployment.
 
 ## Agent execution boundary
 

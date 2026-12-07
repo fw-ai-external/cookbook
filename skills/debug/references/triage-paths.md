@@ -40,7 +40,7 @@ answer to `triage_category` (`job_state`, `error_message`, `quality`,
    trainer). Managed SFT, DPO, ORPO, and RFT no longer accept jobs, so none can
    be newly running; for a question about an old one, read it once and point
    new runs at the Training API (`training/examples/tools/README.md` covers
-   migrating a managed job; RFT: `../fireworks-training/references/managed-rft-operations.md`).
+   migrating a managed job; RFT: `../../fireworks-training/references/managed-rft-operations.md`).
 2. Read-only `get` through the SDK (`pip install fireworks-ai` into a venv if it
    is missing) or `firectl ... get <id> -o json` — note state, timestamps,
    step progress, and `status.message`. Fetch metrics files

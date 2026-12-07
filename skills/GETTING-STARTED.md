@@ -65,29 +65,28 @@ If you are just getting started, ask for something free to try:
 Is there something free I can run right now to see how training works?
 ```
 
-The agent offers a starter, shows one plan, and after you approve it launches
-and monitors the job. Built-in starters (see
+The agent suggests a free first run, shows one plan, and after you approve it
+launches and monitors the job. Built-in starters (see
 `research/references/starter-jobs.md`):
 
-| Starter | Data | Easiest surface |
+| Starter | Data | Cost |
 |---|---|---|
-| Code-first SFT with a base-vs-tuned comparison | your own chat JSONL or a public Hugging Face example | Serverless Training API |
+| SFT on GLM 5.3 Flash on the Serverless Training API | a bundled 72-row support-triage sample, or your own chat JSONL | free tier |
+| SFT on Muse Glimmer 30B with a base-vs-tuned comparison | your own chat JSONL or a public Hugging Face example | paid |
 
-Muse Glimmer 30B LoRA SFT is free for jobs started before `2026-12-08T00:00:00-08:00`
-(Dec 7) on the Serverless Training API
-([source](https://docs.fireworks.ai/fine-tuning/models)). RL, DPO,
-deployments, inference, and Dedicated trainers are not covered. After the
-deadline the agent resolves live pricing instead.
+The free Serverless Training tier
+([source](https://docs.fireworks.ai/fine-tuning/training-api/free-training))
+covers training and in-session checkpoint sampling on GLM 5.3 Flash and
+Inkling 2 Small when the run sets `training_tier="free"`. Each account gets one
+active free run per model. Deployments are priced separately, and the account
+still needs a payment method on file.
 
-To run it yourself, follow the [Muse Glimmer mini cookbook](../training/examples/muse_glimmer/README.md), or in short:
+To run the free starter yourself:
 
 ```bash
 git clone --depth 1 https://github.com/fw-ai-external/cookbook && cd cookbook/training
 python3 -m venv .venv && source .venv/bin/activate && pip install -e .   # needs Python 3.11+: check python3 --version, else use python3.12
-python -m examples.sft.example_datasets --example prompt-router
-RUN=router-$(date +%Y%m%d-%H%M%S)   # fresh ID per run
-python -m examples.sft.muse_glimmer_starter plan --surface serverless --file prompt-router.jsonl --run-id $RUN
-python -m examples.sft.muse_glimmer_starter launch --surface serverless --file prompt-router.jsonl --run-id $RUN
+python -m examples.sft.train_sft_serverless --base-model accounts/fireworks/models/glm-5p3-flash --training-tier free
 ```
 
 Other examples:
@@ -113,9 +112,9 @@ cost before asking for approval, then runs the job itself.
 
 1. Start a new chat with the first example above.
 2. Confirm the first reply offers concrete starters and asks one question.
-3. Pick the prompt-router starter.
-4. Confirm the next reply is a complete plan (Serverless Training API, `$0` training line)
-   and that nothing has been created.
+3. Pick the free GLM 5.3 Flash starter.
+4. Confirm the next reply is a complete plan (Serverless Training API,
+   `training_tier: free`, `$0` training line) and that nothing has been created.
 5. Do not approve the plan.
 
 ## Connect your account

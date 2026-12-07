@@ -9,30 +9,28 @@ Configure's fast path: read-only preflight plus the complete final plan in the
 same turn. Do not add a separate readiness-package or handoff question; the
 user's next approval launches the job.
 
-## Onboarding promotion
+## Free tier
 
-Source: <https://docs.fireworks.ai/fine-tuning/models>. Muse Glimmer 30B
-(`accounts/fireworks/models/muse-glimmer-30b`) is free for jobs started before
-`2026-12-08T00:00:00-08:00` (Dec 7) on:
-
-- **Serverless Training API LoRA SFT.**
-
-Not covered: full-parameter SFT, RL (on any surface), DPO, Managed RFT, Dedicated trainers,
-deployments, inference outside the training run, and other models. Say this in
-one line; do not list every exclusion unless the user asks.
+Source: <https://docs.fireworks.ai/fine-tuning/training-api/free-training>. A
+Serverless Training run with `training_tier="free"` (`--training-tier free`)
+on `accounts/fireworks/models/glm-5p3-flash` (GLM 5.3 Flash) or
+`accounts/fireworks/models/inkling-2-small` (Inkling 2 Small) costs `$0` for
+trainer tokens and in-session checkpoint sampling. Each account gets 1 active
+free run per model, and free runs use spare capacity and can wait behind paid
+work, so they can be slower. Deployments are priced separately. The SDK default is
+`paid`, and the account still needs a payment method on file. Say this in one
+or two lines; do not list every limit unless the user asks.
 
 Before calling a starter free:
 
-1. Confirm the current UTC time is before the deadline. State it unambiguously
-   as `2026-12-08T00:00:00-08:00` or "through Dec 7 Pacific".
-2. Confirm the chosen surface is enabled for the account (read-only check).
-3. Keep paid work (deployment, inference evaluation) out of the plan or show it
+1. Confirm the plan's model is one of the two above and the plan sets
+   `training_tier: free`.
+2. Keep paid work (deployment, inference evaluation) out of the plan or show it
    as a separate line that needs its own approval. Say `separately priced`
    unless its live rate was fetched in this transcript.
-4. After the deadline, ignore this section. In the same reply, open
-   <https://fireworks.ai/pricing> (or the catalog), read the live rate for
-   the recommended starter, and give a rough estimate (dataset tokens ×
-   epochs × rate, labeled estimated). Do not defer the number to a later plan.
+3. If the free run for that model is already taken
+   (`FREE_TIER_CONCURRENCY_LIMIT`), say so. The user can wait for it to finish,
+   or rerun as paid after approving the paid plan.
 
 ## Public examples
 
@@ -44,32 +42,32 @@ python -m examples.sft.example_datasets --example cord-receipts
 ```
 
 These commands create local files only. They do not read or create Fireworks
-account datasets. Pass the resulting file with `--file`.
+account datasets. Pass the resulting file with `--file` to the Muse starter or
+`--dataset` to `train_sft_serverless`.
 
 ## Built-in starters
 
-The human-readable walkthrough for every starter below is
-`training/examples/muse_glimmer/README.md`; link it when the user wants to run
-the steps themselves.
-
-The commands call `training/examples/sft/muse_glimmer_starter.py`. Pass
-`--surface serverless` to `plan` and `launch` for local data. Run them from
-`$COOKBOOK_DIR/training` after the one-time install in
+Run the commands from `$COOKBOOK_DIR/training` after the one-time install in
 `../../fireworks-training/references/cookbook-code.md`; the installed skill
 folder does not contain the scripts.
 
 | Option ID | Goal | Data | Easiest entry | Evaluation |
 |---|---|---|---|---|
-| `muse_serverless_own_data` | Code-first SFT on the Serverless Training API with a base-vs-tuned comparison | The user's local chat JSONL | Before approval run `python -m examples.sft.muse_glimmer_starter prepare --file <data.jsonl>` (local, free): it validates the file, writes `train.jsonl` and `holdout.jsonl`, and prints one rendered example; show it. Then run `launch --surface serverless --file <data.jsonl>` | Exact match (per-key accuracy for JSON answers), base vs tuned on the holdout, in-session sampling |
+| `glm_free_sft` | A free first SFT run on the Serverless Training API with GLM 5.3 Flash | The bundled 72-row support-triage sample (`training/examples/sft/data/support_triage_train.jsonl`), or the user's local chat JSONL with `--dataset <data.jsonl>` | `python -m examples.sft.train_sft_serverless --base-model accounts/fireworks/models/glm-5p3-flash --training-tier free` (code: `training/examples/sft/train_sft_serverless.py`) | Training loss per step, which should fall as the model learns the JSON answer format |
+| `muse_serverless_own_data` | Paid code-first SFT on Muse Glimmer 30B with a base-vs-tuned comparison | The user's local chat JSONL or the prompt-router public example | Before approval run `python -m examples.sft.muse_glimmer_starter prepare --file <data.jsonl> --run-id <id>` (local, no charge): it validates the file, writes `train.jsonl` and `holdout.jsonl`, and prints one rendered example; show it. Then run `launch --surface serverless --allow-paid --file <data.jsonl> --run-id <id>` with the same `<id>` (code: `training/examples/sft/muse_glimmer_starter.py`; walkthrough: `training/examples/muse_glimmer/README.md`) | Exact match (per-key accuracy for JSON answers), base vs tuned on the holdout, in-session sampling |
 | `explore_custom` | I have my own task or data | — | continue with a direct recommendation | — |
 
-RL is not part of the promotion. For a user who wants RL, route to the
-Training API RL path (for example `training/examples/rl/deepmath/`) and price it
-in Configure like any other paid run.
+Recommend `glm_free_sft`. Offer `muse_serverless_own_data` when the user wants
+the base-vs-tuned holdout comparison and accepts a paid run: the Muse starter
+launches only with `--allow-paid`, after the user approves the live rate in the
+plan.
 
-Recommend `muse_serverless_own_data` with the prompt-router public example or
-the user's local file. Choose it to write code, see the training loop, or get a behavioral comparison
-without paying for a deployment.
+RL is not a built-in starter. For a user who wants RL, route to the Training
+API RL path (for example `training/examples/rl/deepmath/`). On GLM 5.3 Flash or
+Inkling 2 Small it runs on the free tier like SFT (`--training-tier free`);
+on other models, price it in Configure. The RL script leaves its training
+session open when it ends, so delete that session before starting another free
+run on the same model.
 
 Muse Glimmer public serverless inference was deprecated on 2026-09-25. A tuned
 Muse LoRA can be sampled in-session on the Serverless Training API, or served
@@ -77,9 +75,9 @@ from a paid on-demand deployment that needs separate approval.
 
 ## First turn shape
 
-Answer in under 150 words: one sentence on what is free and until when, the
-starter table trimmed to Goal and Data, a one-line recommendation, and one
-question. Show the privacy notice after that, once.
+Answer in under 150 words: one sentence on what the free tier covers and its
+one-run-per-model limit, the starter table trimmed to Goal and Data, a
+one-line recommendation, and one question. Show the privacy notice after that, once.
 
 ## AskQuestion — What should we try first?
 
@@ -105,12 +103,12 @@ implied_method: sft | rft
 suggested_path: serverless
 supervision_signal: gold input-output pairs | verifiable answers
 dataset_plan:
-  source: user_file
+  source: cookbook_bundled | local
   candidates:
-    - <local chat JSONL path>
+    - <bundled sample or local chat JSONL path>
 eval_plan:
-  metric: eval_loss | exact_match | json_f1 | verifier_score
-  baseline_required: true
+  metric: train_loss | eval_loss | exact_match | json_f1 | verifier_score
+  baseline_required: true | false   # false for glm_free_sft (no holdout)
   cookbook_eval_hook: recipe_inline | gap
   cookbook_eval_entry: <path when adaptation exists>
 match_confidence: high | medium
@@ -124,10 +122,10 @@ match_confidence: high | medium
 
 ## Rules
 
-- Apply the Muse Glimmer promotion only inside the exact model, methods,
-  surfaces, and deadline above. Otherwise resolve live rates in Configure.
-  Label a positive rate as published price, credit-covered, or estimated
-  maximum — never as free.
+- Call a run free only when it sets `training_tier: free` on one of the two
+  free-tier models above. Otherwise resolve live rates in Configure. Label a
+  positive rate as published price, credit-covered, or estimated maximum —
+  never as free. Muse Glimmer 30B training is paid.
 - Prefer the Serverless Training API. Do not default to Dedicated trainers or
   deployments for a starter.
 - Keep the first run tiny: one epoch or a few RL steps, no deployment unless
@@ -138,8 +136,8 @@ match_confidence: high | medium
   Serverless Training API, set an explicit max sequence length and render and
   inspect one example before launch.
 - Treat receipt extraction as a vision run. Validate image chunks and visual
-  token counts before final approval; do not estimate post-promotion vision SFT
-  cost without model-specific visual token accounting.
+  token counts before final approval; do not estimate vision SFT cost without
+  model-specific visual token accounting.
 - Managed RFT has been removed. Route RL starters to the Serverless Training API.
 - If the selected starter's path is unavailable for the account, say so and
   offer the next supported starter or `explore_custom`.

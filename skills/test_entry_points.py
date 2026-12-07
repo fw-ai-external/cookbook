@@ -90,11 +90,18 @@ def test_starter_jobs_are_linked() -> None:
     assert "onboarding-prompt-router" not in starters
     assert "onboarding-cord-receipts" not in starters
     assert not re.search(r"accounts/(?!<current-account>)[^/\s]+/datasets/onboarding-", starters)
-    assert "2026-12-08T00:00:00-08:00" in starters
-    assert "https://docs.fireworks.ai/fine-tuning/models" in starters
-    assert "**Serverless Training API LoRA SFT.**" in starters
-    assert "RL (on any surface)" in starters
+    assert "https://docs.fireworks.ai/fine-tuning/training-api/free-training" in starters
+    assert (
+        "python -m examples.sft.train_sft_serverless --base-model "
+        "accounts/fireworks/models/glm-5p3-flash --training-tier free"
+    ) in starters
+    assert "Recommend `glm_free_sft`" in starters
     assert "muse_glimmer_starter.py" in starters
+    assert "--allow-paid" in starters
+    for path in SKILLS_DIR.rglob("*.md"):
+        text = read(path)
+        assert "2026-12-08" not in text, path
+        assert "credit card" not in text.lower(), path
     assert "Do not add a separate readiness-package or handoff question" in starters
     assert "Muse Glimmer verifiable math RL smoke" not in starters
     assert "renderSamplesSignedUrl" not in read(

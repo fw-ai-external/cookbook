@@ -34,8 +34,6 @@ friction, and you can run the work yourself through **configure**.
   on SMI when SMI supports it (base model, rank), otherwise from an on-demand
   deployment (table in `../fireworks-training/references/getting-started.md`).
 - For RL, say Managed RFT has been removed and route to the Serverless Training API.
-  Offer the dated Muse starter only when it is compatible and useful (for
-  example greenfield, cost-sensitive, or reward-smoke-test intent).
 
 Execution lives in **configure**; failures live in **debug**.
 
@@ -73,14 +71,14 @@ a sample with the same input and output shape before a Hugging Face search.
 When the user says "the quickstart", skip this menu and plan the quickstart
 from [Which quickstart](../fireworks-training/references/getting-started.md#which-quickstart).
 
-- Code-first Muse Glimmer SFT on the Serverless Training API, on the public
-  prompt-router example or the user's own data.
+- A free first SFT run on GLM 5.3 Flash on the Serverless Training API, on the
+  bundled support-triage sample or the user's own data.
+- Paid Muse Glimmer 30B SFT with a base-vs-tuned comparison.
 - A custom-task path: a direct recommendation for the user's own task.
 
-Muse Glimmer LoRA SFT on the Serverless Training API is free until the
-deadline in `starter-jobs.md`; RL is not covered. Apply the exact model,
-method, surfaces, and deadline from that file; state it unambiguously as
-`2026-12-08T00:00:00-08:00` or "through Dec 7 Pacific".
+The free Serverless Training tier covers only GLM 5.3 Flash and Inkling 2
+Small, only when the run sets `training_tier="free"`, with one active free run
+per account per model. Apply the exact rules in `starter-jobs.md`.
 
 When the user picks a starter, go straight to Configure's fast path in the same
 turn: read-only preflight and the complete final plan. The next approval
@@ -150,7 +148,7 @@ If account access is unavailable, continue planning and link to the
 
 Right after install, or for a greeting with no goal, do not run an interview
 or a menu of questions. In under about 80 words, say what you can do and offer
-the free Muse Glimmer starter as the default next step ("say *run it* and I'll
+a free-tier GLM 5.3 Flash SFT run as the default next step ("say *run it* and I'll
 plan it"). Use the `welcome-entry` AskQuestion only when the user explicitly
 asks to choose between researching, training, and debugging.
 

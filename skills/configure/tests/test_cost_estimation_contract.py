@@ -105,25 +105,44 @@ class CostEstimationContractTest(unittest.TestCase):
         self.assertIn("`<$0.01` for a positive sub-cent result", REFERENCE)
         self.assertIn("<$0.01", OUTPUT_TEMPLATE)
 
-    def test_muse_glimmer_sft_promotion_is_bounded(self) -> None:
+    def test_free_tier_is_bounded(self) -> None:
+        reference = " ".join(REFERENCE.split())
+        skill = " ".join(SKILL.split())
         for marker in (
-            "accounts/fireworks/models/muse-glimmer-30b",
-            "2026-12-08T00:00:00-08:00",
-            "https://docs.fireworks.ai/fine-tuning/models",
-            "| LoRA SFT | Serverless Training API |",
-            "It does not cover full-parameter SFT, RL, DPO, Managed RFT,",
-            "$0` for the SFT training line",
-            "Promotional",
-            "product_promotion",
-            "at or after\nthe deadline",
+            "https://docs.fireworks.ai/fine-tuning/training-api/free-training",
+            "`training_tier=\"free\"`",
+            "accounts/fireworks/models/glm-5p3-flash",
+            "accounts/fireworks/models/inkling-2-small",
+            "1 active free run/account/model",
+            "deployment priced separately",
+            "default is `paid`",
+            "put `training_tier: free` in the plan as the default",
+            "The user's approval of the plan enables it.",
+            "Never switch a run to paid without the user's approval.",
+            "**Estimate type:** `Free tier`",
+            "`$0` for the training line",
+            "free_tier | planning_range",
+            "rate_certainty: free_tier | published | unavailable",
         ):
-            self.assertIn(marker, REFERENCE)
-        self.assertNotIn("| RL | Serverless Training API |", REFERENCE)
-        self.assertIn("RL is not covered", " ".join(SKILL.split()))
-        self.assertIn("(Serverless Training API SFT)", " ".join(SKILL.split()))
-        self.assertIn("Price excluded operations separately", " ".join(SKILL.split()))
-        self.assertIn("Promotional / Planning range", OUTPUT_TEMPLATE)
+            self.assertIn(marker, reference)
+        self.assertIn("also include `training_tier: free` as the default", skill)
+        self.assertIn("Price excluded operations", skill)
+        self.assertIn("say the free tier does not cover deployment", skill)
+        self.assertIn("Free tier / Planning range", OUTPUT_TEMPLATE)
         self.assertIn("| Cost result | $0 /", OUTPUT_TEMPLATE)
+
+    def test_ended_muse_glimmer_promotion_is_gone(self) -> None:
+        for text in (REFERENCE, SKILL, OUTPUT_TEMPLATE):
+            for stale in (
+                "muse-glimmer-30b",
+                "2026-12-08",
+                "Promotional",
+                "promotional",
+                "product_promotion",
+                "product promotion",
+                "credit card",
+            ):
+                self.assertNotIn(stale, text)
 
     def test_manifest_uses_canonical_estimated_cost_key(self) -> None:
         self.assertIn("estimated_cost:", REFERENCE)
