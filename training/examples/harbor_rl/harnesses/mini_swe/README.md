@@ -14,6 +14,12 @@ uv run python -m training.examples.harbor_rl.harnesses.mini_swe.prepare_tasks \
   --destination /path/to/prepared/tasks
 ```
 
+For SWE-bench Verified (whose verifier runs `uv run parser.py` and `pip install -e .`
+inside the offline TITO sandbox), pass `--offline-verifier-cache` (or
+`prepare(..., offline_verifier_cache=True)`) to prewarm the verifier cache and
+set `UV_OFFLINE=1 PIP_NO_BUILD_ISOLATION=0 PIP_NO_INDEX=1` (off by default,
+idempotent).
+
 The Mini-SWE-Agent CLI itself remains owned and installed by Harbor. Cookbook
 users construct the rollout through
 `training.examples.harbor_rl.harnesses.mini_swe.rollout.make_rollout_fn` (the shared

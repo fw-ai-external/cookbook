@@ -34,6 +34,7 @@ def prepare(
     version: str = DEFAULT_OPENCODE_VERSION,
     *,
     base_image: str | None = None,
+    offline_verifier_cache: bool = False,
 ) -> list[Path]:
     return prepare_with_installer(
         source,
@@ -42,6 +43,7 @@ def prepare(
         compatible_markers=(_TRANSITIONAL_MARKER,),
         suffix_builder=lambda restore_user: _suffix(version, restore_user),
         base_image=base_image,
+        offline_verifier_cache=offline_verifier_cache,
     )
 
 
@@ -58,9 +60,17 @@ def main() -> None:
         default=None,
         help="Optional immutable image@sha256 base for a single prepared task",
     )
+    parser.add_argument(
+        "--offline-verifier-cache",
+        action="store_true",
+        help="Prewarm SWE-bench uv verifier dependencies and set offline uv/pip env vars",
+    )
     args = parser.parse_args()
     installer = partial(
-        prepare, version=args.opencode_version, base_image=args.base_image
+        prepare,
+        version=args.opencode_version,
+        base_image=args.base_image,
+        offline_verifier_cache=args.offline_verifier_cache,
     )
     if args.manifest is not None:
         manifest = prepare_harbor_tasks(

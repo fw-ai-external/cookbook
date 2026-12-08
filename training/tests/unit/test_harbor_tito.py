@@ -2711,3 +2711,185 @@ def test_isolated_sidecar_listener_settings(monkeypatch, address, port, expected
     else:
         assert sidecar_runtime._sidecar_listener() == expected
     assert not Path(sidecar_runtime.SIDECAR_CONTEXT_OVERFLOW_PATH).is_relative_to(sidecar_runtime.SIDECAR_ROOT)
+
+
+def test_prepare_offline_verifier_cache_off_on_and_idempotent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from training.examples.harbor_rl.tito import prepare_tasks as tito_prepare_mod
+    from training.examples.harbor_rl.tito.prepare_tasks import (
+        OFFLINE_VERIFIER_CACHE_MARKER,
+        append_offline_verifier_cache_layer,
+    )
+
+    source = tmp_path / "source" / "task"
+    environment = source / "environment"
+    environment.mkdir(parents=True)
+    (source / "task.toml").write_text('[metadata]\nname = "task"\n', encoding="utf-8")
+    (environment / "Dockerfile").write_text(
+        "FROM debian:bookworm\nUSER task-user\n",
+        encoding="utf-8",
+    )
+
+    # 1. Option off (default): Dockerfile has no offline-verifier precompile layer or UV_OFFLINE env.
+    prepared_off = prepare_mini_swe_tasks.prepare(source, tmp_path / "prepared_off")
+    df_off = (prepared_off[0] / "environment" / "Dockerfile").read_text(encoding="utf-8")
+    assert OFFLINE_VERIFIER_CACHE_MARKER not in df_off
+    assert "swebench==4.0.3" not in df_off
+    assert "UV_OFFLINE=1" not in df_off
+    assert df_off.rstrip().endswith("USER task-user")
+
+    # 2. Option on: order is base -> harness install -> verifier prewarm (with uv bootstrap fallback) -> offline ENV last.
+    prepared_on = prepare_mini_swe_tasks.prepare(
+        source,
+        tmp_path / "prepared_on",
+        offline_verifier_cache=True,
+    )
+    df_on_path = prepared_on[0] / "environment" / "Dockerfile"
+    df_on = df_on_path.read_text(encoding="utf-8")
+    assert df_on.count(OFFLINE_VERIFIER_CACHE_MARKER) == 1
+    assert "swebench==4.0.3" in df_on
+    assert "PIP_NO_BUILD_ISOLATION=0" in df_on
+    assert "PIP_NO_BUILD_ISOLATION=1" not in df_on
+    assert "command -v uv" in df_on and "uv==0.12.17" in df_on
+    assert df_on.rstrip().endswith("USER task-user")
+
+    idx_from = df_on.index("FROM debian:bookworm")
+    idx_harness = df_on.index("mini-swe-agent==")
+    idx_prewarm = df_on.index("uv run /tmp/_warm_swebench_verifier.py")
+    idx_offline_env = df_on.index("UV_OFFLINE=1")
+    assert idx_from < idx_harness < idx_prewarm < idx_offline_env
+
+    # Empirical check: PIP_NO_BUILD_ISOLATION=0 + PIP_NO_INDEX=1 lets pip prepare editable pyproject.toml offline.
+    venv_dir = tmp_path / "pip_isolation_venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
+    pip_py = venv_dir / "bin" / "python"
+    has_pip = subprocess.run([str(pip_py), "-c", "import pip, setuptools"], check=False).returncode == 0
+    if not has_pip and Path("/usr/share/python-wheels").is_dir():
+        subprocess.run(
+            [str(pip_py), "-m", "ensurepip", "--upgrade"],
+            check=False,
+            capture_output=True,
+        )
+        subprocess.run(
+            [str(pip_py), "-m", "pip", "install", "--no-index", "--find-links=/usr/share/python-wheels", "setuptools"],
+            check=False,
+            capture_output=True,
+        )
+        has_pip = subprocess.run([str(pip_py), "-c", "import pip, setuptools"], check=False).returncode == 0
+    if has_pip:
+        dummy_proj = tmp_path / "dummy_editable"
+        (dummy_proj / "dummy_editable").mkdir(parents=True)
+        (dummy_proj / "pyproject.toml").write_text(
+            '[build-system]\nrequires = ["setuptools>=40"]\nbuild-backend = "setuptools.build_meta"\n'
+            '[project]\nname = "dummy-editable"\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        (dummy_proj / "dummy_editable" / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
+        offline_env = {
+            **dict(__import__("os").environ),
+            "UV_OFFLINE": "1",
+            "PIP_NO_BUILD_ISOLATION": "0",
+            "PIP_NO_INDEX": "1",
+        }
+        res_ok = subprocess.run(
+            [str(pip_py), "-m", "pip", "install", "--no-deps", "--dry-run", "-e", str(dummy_proj)],
+            env=offline_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_ok.returncode == 0, res_ok.stderr
+
+    # 3. Direct helper is idempotent; preparing an already-prewarmed task keeps base -> harness -> prewarm -> offline ENV last.
+    append_offline_verifier_cache_layer(df_on_path)
+    assert df_on_path.read_text(encoding="utf-8") == df_on
+
+    prelayered = tmp_path / "prelayered" / "task"
+    (prelayered / "environment").mkdir(parents=True)
+    (prelayered / "task.toml").write_text('[metadata]\nname = "task"\n', encoding="utf-8")
+    df_prelayered = prelayered / "environment" / "Dockerfile"
+    df_prelayered.write_text("FROM debian:bookworm\nUSER task-user\n", encoding="utf-8")
+    append_offline_verifier_cache_layer(df_prelayered)
+
+    prepared_twice = prepare_mini_swe_tasks.prepare(
+        prelayered,
+        tmp_path / "prepared_twice",
+        offline_verifier_cache=True,
+    )
+    df_twice = (prepared_twice[0] / "environment" / "Dockerfile").read_text(encoding="utf-8")
+    assert df_twice.count(OFFLINE_VERIFIER_CACHE_MARKER) == 1
+    assert df_twice.count("UV_OFFLINE=1") == 1
+    assert (
+        df_twice.index("FROM debian:bookworm")
+        < df_twice.index("mini-swe-agent==")
+        < df_twice.index("uv run /tmp/_warm_swebench_verifier.py")
+        < df_twice.index("UV_OFFLINE=1")
+    )
+    assert df_twice.rstrip().endswith("USER task-user")
+
+    # 4. --base-image override without preinstalled uv installs pinned uv before running uv prewarm.
+    monkeypatch.setattr(tito_prepare_mod, "_base_image_user", lambda _img: "base-user")
+    digest_base = "debian@sha256:" + "a" * 64
+    prepared_base = prepare_mini_swe_tasks.prepare(
+        source,
+        tmp_path / "prepared_base_override",
+        base_image=digest_base,
+        offline_verifier_cache=True,
+    )
+    df_base = (prepared_base[0] / "environment" / "Dockerfile").read_text(encoding="utf-8")
+    assert df_base.startswith(f"FROM {digest_base}\n")
+    assert (
+        df_base.index("mini-swe-agent==")
+        < df_base.index("uv==0.12.17")
+        < df_base.index("uv run /tmp/_warm_swebench_verifier.py")
+        < df_base.index("UV_OFFLINE=1")
+    )
+    assert df_base.rstrip().endswith("USER base-user")
+
+    # 5. Bootstrap uv lives in a private venv and only /opt/fireworks-uv/bin-only (containing solely uv) is on PATH,
+    #    so the task image's python/python3/pip are never shadowed.
+    env_lines = [ln.strip() for ln in df_base.splitlines() if ln.strip().startswith("ENV ") and "UV_OFFLINE=1" in ln]
+    assert len(env_lines) == 1
+    env_line = env_lines[0]
+    assert '/opt/fireworks-uv/bin-only:${PATH}' in env_line
+    assert '/opt/fireworks-uv/venv/bin' not in env_line
+    assert '/opt/fireworks-uv/bin:' not in env_line
+    assert 'ln -sf /opt/fireworks-uv/venv/bin/uv /opt/fireworks-uv/bin-only/uv' in df_base
+
+    # Empirically verify the PATH/symlink layout exposes uv without changing resolved python/python3/pip.
+    sim_root = tmp_path / "uv_isolation_sim"
+    venv_bin = sim_root / "opt_fw_uv" / "venv" / "bin"
+    bin_only = sim_root / "opt_fw_uv" / "bin-only"
+    task_bin = sim_root / "task_python_bin"
+    venv_bin.mkdir(parents=True)
+    bin_only.mkdir(parents=True)
+    task_bin.mkdir(parents=True)
+    for tool in ("python", "python3", "pip", "uv"):
+        p = venv_bin / tool
+        p.write_text("#!/bin/sh\necho venv\n", encoding="utf-8")
+        p.chmod(0o755)
+    for tool in ("python", "python3", "pip"):
+        p = task_bin / tool
+        p.write_text("#!/bin/sh\necho task\n", encoding="utf-8")
+        p.chmod(0o755)
+    (bin_only / "uv").symlink_to(venv_bin / "uv")
+
+    sim_path = env_line.split('PATH="', 1)[1].split('"', 1)[0]
+    sim_path = sim_path.replace("/opt/fireworks-uv", str(sim_root / "opt_fw_uv")).replace(
+        "${PATH}", f"{task_bin}:/usr/bin:/bin"
+    )
+    resolved_bins = subprocess.check_output(
+        ["/bin/sh", "-c", "command -v uv && command -v python && command -v python3 && command -v pip"],
+        env={"PATH": sim_path},
+        text=True,
+    ).splitlines()
+    assert resolved_bins == [
+        str(bin_only / "uv"),
+        str(task_bin / "python"),
+        str(task_bin / "python3"),
+        str(task_bin / "pip"),
+    ]
+
+
