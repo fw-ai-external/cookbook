@@ -152,7 +152,7 @@ Before any upload, evaluator registration, paid inference, training creation,
 checkpoint promotion, or deployment, show one complete plan:
 
 1. Account, method, workflow path, and execution surface. For Serverless GLM 5.3 Flash or Inkling 2 Small, also include `training_tier: free` as the default (1 active free run/account/model, free runs use spare capacity and can wait behind paid work); use `paid` (the SDK default) when the user asks for it or the free run for that model is taken.
-2. Base model, dataset, split, schema, and row counts.
+2. Base model, dataset, split, schema, and row counts. For Inkling 2 Small, the command must pass `--tokenizer-model thinkingmachines/Inkling-2-Small` (the cookbook has no default for it yet).
 3. Evaluator, reward, loss, and success metric.
 4. Stable resource IDs.
 5. Every user-set parameter and every platform default that can be resolved

@@ -1,5 +1,6 @@
 """Tier configuration from cookbook recipes and CLI through the SDK (v1 & v2)."""
 
+import json
 from contextlib import ExitStack, closing
 from importlib import import_module
 from unittest.mock import MagicMock
@@ -73,3 +74,140 @@ def test_serverless_example_cli(monkeypatch, capsys):
     with pytest.raises(SystemExit) as exited:
         mod.main(["--training-tier", "free", "--base-model", GLM_FLASH])
     assert exited.value.code == 3 and "active free run" in capsys.readouterr().err
+
+
+
+def _write_progress(run_dir, events):
+    (run_dir / "progress.jsonl").write_text(
+        "\n".join(e if isinstance(e, str) else json.dumps(e) for e in events) + "\n"
+    )
+
+
+def test_sft_serverless_note_names_this_runs_open_session(tmp_path):
+    from training.examples.sft import train_sft_serverless as sft_example
+
+    _write_progress(
+        tmp_path,
+        [
+            {"event": "run_started"},
+            {"event": "session_started", "session": "accounts/acme/trainingSessions/ts-old"},
+            {"event": "run_started"},  # a resumed run appends to the same file
+            "not json",
+            {"event": "session_started", "session": "accounts/acme/trainingSessions/ts-new"},
+            {"event": "run_finished"},
+        ],
+    )
+
+    note = sft_example.open_session_note(str(tmp_path))
+
+    assert "accounts/acme/trainingSessions/ts-new is still open" in note
+    assert "ts-old" not in note
+    assert (
+        "python -m training.examples.sft.train_sft_serverless --delete-session accounts/acme/trainingSessions/ts-new"
+        in note
+    )
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [None, "https://api.fireworks.ai/", "https://api.fireworks.ai/training/v1/serverless"],
+)
+def test_sft_serverless_delete_session_uses_the_gateway_root(monkeypatch, capsys, base_url):
+    from training.examples.sft import train_sft_serverless as sft_example
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, *, api_key, base_url):
+            calls.append(("init", api_key, base_url))
+
+        def delete_training_session(self, name):
+            calls.append(("delete", name))
+
+        def close(self):
+            calls.append(("close",))
+
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-key")
+    if base_url is None:
+        monkeypatch.delenv("FIREWORKS_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("FIREWORKS_BASE_URL", base_url)
+    monkeypatch.setattr(sft_example.sdk, "FireworksClient", FakeClient)
+    monkeypatch.setattr(
+        sft_example.progress_utils, "run_with_progress", lambda *a, **k: pytest.fail("must not train")
+    )
+
+    result = sft_example.main(["--delete-session", "accounts/acme/trainingSessions/ts-1"])
+
+    assert result == {"deleted_session": "accounts/acme/trainingSessions/ts-1"}
+    assert calls == [
+        ("init", "test-key", "https://api.fireworks.ai"),
+        ("delete", "accounts/acme/trainingSessions/ts-1"),
+        ("close",),
+    ]
+    assert "Deleted training session accounts/acme/trainingSessions/ts-1." in capsys.readouterr().out
+
+
+def test_sft_serverless_delete_session_needs_a_key(monkeypatch):
+    from training.examples.sft import train_sft_serverless as sft_example
+
+    monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
+    with pytest.raises(SystemExit, match="FIREWORKS_API_KEY is not set"):
+        sft_example.delete_session("accounts/acme/trainingSessions/ts-1")
+
+
+def test_sft_serverless_note_skips_runs_without_their_own_session(tmp_path):
+    from training.examples.sft import train_sft_serverless as sft_example
+
+    assert sft_example.open_session_note(str(tmp_path)) == ""
+    # The previous run's session is not this run's: a refused resume opens none.
+    _write_progress(
+        tmp_path,
+        [
+            {"event": "run_started"},
+            {"event": "session_started", "session": "accounts/acme/trainingSessions/ts-old"},
+            {"event": "run_started"},
+        ],
+    )
+    assert sft_example.open_session_note(str(tmp_path)) == ""
+    _write_progress(tmp_path, [{"event": "run_started"}, {"event": "session_started", "session": "ts-bare"}])
+    assert "serverless#step-3-clean-up" in sft_example.open_session_note(str(tmp_path))
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_sft_serverless_main_prints_the_note_after_success_and_failure(tmp_path, monkeypatch, capsys, fails):
+    from training.examples.sft import train_sft_serverless as sft_example
+
+    def fake_run(_main, _config, *, run_dir, **_kwargs):
+        _write_progress(
+            tmp_path,
+            [{"event": "run_started"}, {"event": "session_started", "session": "accounts/acme/trainingSessions/ts-1"}],
+        )
+        if fails:
+            raise RuntimeError("step failed")
+        return {"steps": 1}
+
+    monkeypatch.setattr(sft_example.progress_utils, "run_with_progress", fake_run)
+    args = ["--base-model", GLM_FLASH, "--log-path", str(tmp_path)]
+    if fails:
+        with pytest.raises(RuntimeError):
+            sft_example.main(args)
+    else:
+        assert sft_example.main(args) == {"steps": 1}
+    assert "accounts/acme/trainingSessions/ts-1 is still open" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "accounts/acme/models/my-model", "accounts/acme/trainingSessions/ts-1/extra", "ts-1"],
+)
+def test_sft_serverless_delete_session_rejects_other_names(monkeypatch, name):
+    from training.examples.sft import train_sft_serverless as sft_example
+
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-key")
+    monkeypatch.setattr(sft_example.sdk, "FireworksClient", lambda **_: pytest.fail("must not call the API"))
+    monkeypatch.setattr(
+        sft_example.progress_utils, "run_with_progress", lambda *a, **k: pytest.fail("must not train")
+    )
+    with pytest.raises(SystemExit, match="needs a training session name"):
+        sft_example.main(["--delete-session", name])
