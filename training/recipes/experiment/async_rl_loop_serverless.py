@@ -89,7 +89,7 @@ from training.utils.rl.streaming import (
     submission_window,
     track_group,
 )
-from training.utils.serverless import serverless_base_url, training_tier_kwargs
+from training.utils.serverless import require_training_sdk, serverless_base_url, training_tier_kwargs
 from training.utils.termination import close_in_thread, run_in_thread, with_signals
 from training.utils.timer import elapsed_timer, flush_timing, wall_timer
 
@@ -301,6 +301,7 @@ def _start_cursor(cfg: Config) -> int:
 
 
 def _make_service(api_key: str, base_url: str) -> FiretitanServiceClient:
+    require_training_sdk()
     headers = read_api_extra_headers_env()
     return FiretitanServiceClient(
         api_key=api_key,
