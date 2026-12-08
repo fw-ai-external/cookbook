@@ -2,11 +2,14 @@
 """Serverless SFT starter: a first LoRA job on a public Hugging Face example or your data.
 
 ``--model`` picks the base model: ``muse-glimmer-30b`` (default) or
-``glm-5p3-flash``. Muse Glimmer 30B LoRA SFT is promotional ``$0`` on the
-Serverless Training API for jobs started before ``2026-12-08T00:00:00-08:00``.
-Source: https://docs.fireworks.ai/fine-tuning/models. RL, DPO, deployments,
-inference, and Dedicated resources are not covered. Other models train at the
-live rate shown on https://fireworks.ai/pricing.
+``glm-5p3-flash``. GLM 5.3 Flash trains for ``$0`` on the free Serverless
+Training tier when ``FIREWORKS_TRAINING_TIER=free`` is set: one active free run
+per model per account, and the account needs a payment method on file
+(https://docs.fireworks.ai/fine-tuning/training-api/free-training). Without it,
+GLM 5.3 Flash trains at the live rate. The Muse Glimmer 30B promotion covers
+jobs started before ``2026-12-08T00:00:00-08:00``; after that, Muse runs need
+``--allow-paid`` and train at the live rate shown on https://fireworks.ai/pricing.
+Deployments and inference outside the run are billed separately.
 
 Download the public prompt-routing example at runtime, without a Fireworks dataset::
 
@@ -520,7 +523,10 @@ def _train(training_client, datums: list, args: argparse.Namespace, log, progres
 
 def cmd_launch_serverless(args: argparse.Namespace) -> int:
     if MODELS[args.model]["promotional"] and not promotion_active(model=args.model) and not args.allow_paid:
-        sys.exit("The Muse Glimmer promotion has ended. Re-run with --allow-paid after approving the live rate.")
+        sys.exit(
+            "The Muse Glimmer promotion has ended. For a free run, use --model glm-5p3-flash with "
+            "FIREWORKS_TRAINING_TIER=free. To train Muse Glimmer at the live rate, re-run with --allow-paid."
+        )
     if args.dcp_save_interval < 0:
         sys.exit("--dcp-save-interval must be 0 (no checkpoints) or a positive number of steps.")
     progress = _Progress()
