@@ -1,7 +1,9 @@
-"""Transparent local / GCS file I/O.
+"""Transparent local / GCS / S3 file I/O.
 
-All functions accept either a local path or a ``gs://bucket/key`` URI.
-The scheme is detected automatically -- callers never branch on storage type.
+All functions accept a local path, a ``gs://bucket/key`` URI or an
+``s3://bucket/key`` URI. The scheme is detected automatically -- callers never
+branch on storage type. ``s3://`` needs ``boto3`` (not a cookbook dependency)
+and uses its default credential chain.
 """
 
 from __future__ import annotations
@@ -14,6 +16,62 @@ from urllib.parse import urlparse
 
 def _is_gcs(path: str) -> bool:
     return urlparse(path).scheme == "gs"
+
+
+def _is_s3(path: str) -> bool:
+    return urlparse(path).scheme == "s3"
+
+
+def _is_remote(path: str) -> bool:
+    return _is_gcs(path) or _is_s3(path)
+
+
+def _s3_client():
+    try:
+        import boto3
+    except ImportError as error:
+        raise ImportError("s3:// paths need boto3: pip install boto3") from error
+    return boto3.client("s3")
+
+
+def _s3_bucket_key(path: str) -> tuple[str, str]:
+    """The bucket and key of ``s3://bucket/key``, refusing a URI that could name another key.
+
+    A URL parser drops what follows ``?`` or ``#``, and an empty ``//``
+    segment is kept by S3 but dropped by code that joins segments, so two
+    paths could share one object. Such paths raise ``ValueError``.
+    """
+    if not path.startswith("s3://"):
+        # "s3:/bucket/key" parses as s3 too; cutting a fixed "s3://" off it
+        # would drop the bucket's first character and name another bucket.
+        raise ValueError(f"{path!r} is not an s3://bucket/key URI")
+    bucket, _, key = path[len("s3://") :].partition("/")
+    if not bucket or not key or "@" in bucket or "?" in path or "#" in path or "" in key.split("/"):
+        raise ValueError(f"{path!r} is not an s3://bucket/key URI without '?', '#' or empty path segments")
+    return bucket, key
+
+
+def _s3_error_code(error: Exception) -> str:
+    response = getattr(error, "response", None) or {}
+    return str((response.get("Error") or {}).get("Code", ""))
+
+
+def _is_s3_missing_key(client: Any, error: Exception, bucket: str, key: str) -> bool:
+    """Whether a failed GET means the key does not exist.
+
+    With ``ListBucket`` granted only on a prefix, S3 answers 403 rather than
+    404 for a missing key. A 403 then counts as missing only when a listing
+    from the key shows no exact match (an exact match sorts first). A denied
+    listing raises. Directory buckets (``--x-s3``) don't list in order, so a
+    403 there is never treated as missing.
+    """
+    code = _s3_error_code(error)
+    if code in ("404", "NoSuchKey", "NotFound"):
+        return True
+    if code not in ("403", "AccessDenied", "Forbidden") or bucket.endswith("--x-s3"):
+        return False
+    matches = client.list_objects_v2(Bucket=bucket, Prefix=key, MaxKeys=1).get("Contents", [])
+    return not matches or matches[0]["Key"] != key
 
 
 def _gcs_bucket_blob(path: str):
@@ -31,6 +89,17 @@ def _gcs_bucket_blob(path: str):
 
 def read_bytes(path: str) -> bytes:
     """Read entire file. Returns ``b""`` if the file does not exist."""
+    if _is_s3(path):
+        bucket, key = _s3_bucket_key(path)
+        client = _s3_client()
+        try:
+            body = client.get_object(Bucket=bucket, Key=key)["Body"]
+        except Exception as error:
+            if _is_s3_missing_key(client, error, bucket, key):
+                return b""
+            raise
+        with body:
+            return body.read()
     if _is_gcs(path):
         _, blob = _gcs_bucket_blob(path)
         if blob.exists():
@@ -43,8 +112,11 @@ def read_bytes(path: str) -> bytes:
 
 
 def write_bytes(path: str, data: bytes) -> None:
-    """Atomically overwrite a file (local: tmp+rename, GCS: upload)."""
-    if _is_gcs(path):
+    """Atomically overwrite a file (local: tmp+rename, GCS / S3: upload)."""
+    if _is_s3(path):
+        bucket, key = _s3_bucket_key(path)
+        _s3_client().put_object(Bucket=bucket, Key=key, Body=data)
+    elif _is_gcs(path):
         _, blob = _gcs_bucket_blob(path)
         blob.upload_from_string(data)
     else:
@@ -58,8 +130,11 @@ def write_bytes(path: str, data: bytes) -> None:
 
 
 def append_line(path: str, line: str) -> None:
-    """Append a single text line (caller supplies trailing newline)."""
-    if _is_gcs(path):
+    """Append a single text line (caller supplies trailing newline).
+
+    GCS and S3 objects cannot be appended to, so this rewrites the object.
+    """
+    if _is_remote(path):
         existing = read_bytes(path)
         write_bytes(path, existing + line.encode())
     else:
@@ -75,8 +150,8 @@ def read_text(path: str) -> str:
 
 
 def makedirs(path: str) -> None:
-    """Ensure directory exists. No-op for GCS paths."""
-    if not _is_gcs(path):
+    """Ensure directory exists. No-op for GCS and S3 paths."""
+    if not _is_remote(path):
         os.makedirs(path, exist_ok=True)
 
 
@@ -112,7 +187,7 @@ def read_jsonl(path: str) -> list[dict[str, Any]]:
 
 
 def join(base: str, *parts: str) -> str:
-    """Join path segments. Works for both local and GCS paths."""
-    if _is_gcs(base):
+    """Join path segments. Works for local, GCS and S3 paths."""
+    if _is_remote(base):
         return base.rstrip("/") + "/" + "/".join(parts)
     return os.path.join(base, *parts)
