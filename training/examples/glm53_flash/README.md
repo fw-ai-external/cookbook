@@ -69,8 +69,12 @@ Commentary and Markets.
 
 The tuned checkpoint is promoted to
 `accounts/<account>/models/glm-starter-sl-$RUN`; pass `--no-promote` to skip.
-See the [Muse Glimmer guide](../muse_glimmer/README.md) for checkpoints,
-resuming a stopped run, and the chat JSONL format for your own data.
+To sample the tuned adapter after the run ends, use the
+`create_sampling_client(model_path=...)` line the summary prints (also
+`sampler_checkpoints.tuned` in `summary.json`). The `starter-step-<N>`
+checkpoints printed during training only resume a stopped run and cannot be
+sampled. See the [Muse Glimmer guide](../muse_glimmer/README.md) for
+checkpoints, resuming a stopped run, and the chat JSONL format for your own data.
 
 ## RL: MATH level 5 at low reasoning effort
 

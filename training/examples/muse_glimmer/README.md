@@ -85,15 +85,35 @@ separately from training. The run reports its sampled token counts. The
 tuned checkpoint is promoted to
 `accounts/<account>/models/muse-starter-sl-$RUN`; pass `--no-promote` to skip.
 
+The run also saves the base and tuned adapters as sampler checkpoints. The
+final summary prints the tuned one's path, and `summary.json` lists both under
+`sampler_checkpoints`. They can be sampled after the run ends, for about 30
+days, from a new serverless client:
+
+```python
+import os
+from fireworks.training.sdk import FiretitanServiceClient
+from training.renderer.tokenizer import get_tokenizer
+
+service = FiretitanServiceClient(api_key=os.environ["FIREWORKS_API_KEY"],
+                                 base_url="https://api.fireworks.ai/training/v1/serverless")
+sampler = service.create_sampling_client(model_path="<sampler_checkpoints.tuned from summary.json>",
+                                         tokenizer=get_tokenizer("meta-models/Muse-Glimmer-30B"))
+# sampler.sample(...) as in the starter's evaluate(); call service.close() when done.
+```
+
 Every 20 optimizer steps the run saves a resumable checkpoint, the LoRA weights
-and optimizer state, and prints its reference. `--dcp-save-interval N` changes
-the interval, and `0` turns saving off. If the run fails or you stop it with
-Ctrl-C, it prints a `launch` command that continues from the newest checkpoint
-with `--init-from-checkpoint <reference>`; after any other stop, rerun the
-same `launch` with that flag and the newest printed reference. The resumed run
-restores the weights and optimizer state, skips the steps already done, and
-evaluates the base model again for the comparison. Keep the checkpoint reference
-and verify the checkpoint is still available before resuming into a new session.
+and optimizer state, and prints its `<account>/run-<id>/starter-step-<N>`
+reference. These checkpoints only resume training, through
+`--init-from-checkpoint` or `load_state`; `create_sampling_client` cannot load
+them. `--dcp-save-interval N` changes the interval, and `0` turns saving off.
+If the run fails or you stop it with Ctrl-C, it prints a `launch` command that
+continues from the newest checkpoint with `--init-from-checkpoint <reference>`;
+after any other stop, rerun the same `launch` with that flag and the newest
+printed reference. The resumed run restores the weights and optimizer state,
+skips the steps already done, and evaluates the base model again for the
+comparison. Keep the checkpoint reference and verify the checkpoint is still
+available before resuming into a new session.
 
 ## Your chat data
 

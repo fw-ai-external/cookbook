@@ -154,7 +154,9 @@ def test_sft_steps_print_loss_and_the_summary_names_the_model(tmp_path) -> None:
     lines = out.getvalue().splitlines()
     assert "[0s] Step 1/2: training" in lines
     assert "✓ Step 1/2 done in 0s · loss 1.235" in lines
-    assert "✓ Saved a checkpoint at step 1: acme/run-1/starter-step-1" in lines
+    # The reference resumes training only, so the line says it cannot be sampled.
+    saved = "✓ Saved a resumable checkpoint at step 1: acme/run-1/starter-step-1 (resume only; cannot be sampled)"
+    assert saved in lines
     assert "✓ Base model exact match: 25.0%" in lines
     # Promotion is announced before it happens.
     assert lines.index("Promoting the tuned adapter to model accounts/acme/models/x so it can be deployed") < lines.index(
@@ -171,6 +173,14 @@ def test_rl_steps_print_reward() -> None:
     progress("step_finished", step=1, total_steps=3, reward=0.4375, grad_norm=0.2)
     assert "✓ Step 1/3 done in 0s · reward 0.4375" in out.getvalue()
     assert progress.summary({"steps": 1}) == "✓ Done in 0s: 1 training step, final reward 0.4375"
+
+
+def test_a_save_without_a_resume_reference_is_not_labeled_resume_only() -> None:
+    # A sampler-only save reports no reference; only a DCP reference is resume-only.
+    out = io.StringIO()
+    progress = TerminalProgress(console=Console(file=out, force_terminal=False, width=200))
+    progress("checkpoint_saved", step=3)
+    assert out.getvalue().splitlines() == ["✓ Saved a checkpoint at step 3"]
 
 
 def test_waiting_prints_a_line_while_a_call_blocks(tmp_path) -> None:

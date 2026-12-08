@@ -25,6 +25,11 @@ inspect it before launching::
     python -m examples.sft.muse_glimmer_starter prepare --file data.jsonl  # prints a fresh run id
     python -m examples.sft.muse_glimmer_starter launch --surface serverless --file data.jsonl --run-id <same id>
 
+The final summary prints the tuned adapter's sampler checkpoint, which
+``create_sampling_client`` can load after the run ends; ``summary.json`` lists
+it with the base one under ``sampler_checkpoints``. The ``starter-step-N``
+checkpoints printed during training only resume a stopped run.
+
 ``cleanup --run-id <id>`` deletes the promoted model for that run.
 ``plan`` is read-only. ``launch`` creates billable-surface resources and should
 run only after the user approves the printed plan. Run from ``training/`` with
@@ -376,11 +381,19 @@ def cmd_prepare(args: argparse.Namespace) -> int:
 # Serverless runs save a resumable checkpoint (LoRA weights and optimizer state)
 # every this many optimizer steps. LoRA state is small, and the default run is
 # about 35 steps, so the recipes' 50-step default would never save one.
+# These checkpoints only resume training: create_sampling_client cannot load
+# them. The starter-base and starter-tuned sampler checkpoints are the ones to sample.
 DCP_SAVE_INTERVAL = 20
 CHECKPOINT_PREFIX = "starter-step-"
 # What a serverless save returns: <account>/run-<32 hex>/starter-step-<N>.
 _CHECKPOINT_REF = re.compile(
     r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?/run-[0-9a-f]{32}/" + CHECKPOINT_PREFIX + r"(\d+)(?:-[a-z0-9]+)*"
+)
+# What summary.json's sampler_checkpoints (the starter-base and starter-tuned paths) are for.
+SAMPLER_CHECKPOINTS_NOTE = (
+    "Pass base or tuned to create_sampling_client(model_path=...) on a serverless FiretitanServiceClient; "
+    f"this works after the run ends (kept about 30 days). The {CHECKPOINT_PREFIX}N checkpoints only resume "
+    "training (--init-from-checkpoint); create_sampling_client cannot load them."
 )
 
 
@@ -440,9 +453,19 @@ def _stopped_message(args: argparse.Namespace, progress: _Progress) -> str:
         )
     return (
         f"The run stopped after step {progress.step}. To continue from its step-{progress.checkpoint_step} "
-        "checkpoint (kept for about 30 days), run:"
+        "checkpoint (kept for about 30 days; it resumes training only and cannot be sampled), run:"
         f"\n  {_resume_command(args, progress.checkpoint)}"
     )
+
+
+def _sampling_lines(snapshots: dict[str, str]) -> list[str]:
+    """Final summary lines that name the sampler checkpoints, not the resume-only ones."""
+    return [
+        "  Sample the tuned adapter (works after the run ends, kept about 30 days):",
+        f'    create_sampling_client(model_path="{snapshots["tuned"]}")',
+        f"  Base adapter for comparison: {snapshots['base']}. The {CHECKPOINT_PREFIX}N checkpoints only resume "
+        "training (--init-from-checkpoint); create_sampling_client cannot load them.",
+    ]
 
 
 def _notify_nothing(_event: str, /, **_fields) -> None:
@@ -671,11 +694,14 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         )
 
         per_example: dict[str, list[bool]] = {}
+        # Sampler checkpoint paths by label: what create_sampling_client loads, also after the run ends.
+        snapshots: dict[str, str] = {}
 
         def evaluate(label: str, snapshot: str | None = None) -> dict:
             eval_step = progress.step if label == "tuned" else 0
             display("evaluation_started", step=eval_step, label=label)
             snapshot = snapshot or training_client.save_weights_for_sampler(f"starter-{label}").result().path
+            snapshots[label] = snapshot
             sampler = service.create_sampling_client(model_path=snapshot, tokenizer=tokenizer)
             hits: dict[str, int] = {}
             seen: dict[str, int] = {}
@@ -775,6 +801,11 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
         summary = {
             "steps": step,
             "resumed_from": args.init_from_checkpoint,
+            "sampler_checkpoints": {
+                "base": snapshots["base"],
+                "tuned": snapshots["tuned"],
+                "note": SAMPLER_CHECKPOINTS_NOTE,
+            },
             "base": base,
             "tuned": tuned,
             "promoted_model": promoted,
@@ -813,6 +844,8 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
             f"  Cost: training {summary['cost']['training']}; evaluation sampling{attempt} used {prompt_tokens} "
             f"prompt + {sampled_tokens} sampled tokens ({summary['cost']['evaluation_sampling']['note']})"
         )
+        for line in _sampling_lines(snapshots):
+            display.note(line)
     return 0
 
 
@@ -887,13 +920,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             type=int,
             default=DCP_SAVE_INTERVAL,
             help="Serverless: save a resumable checkpoint (LoRA weights and optimizer state) every N optimizer "
-            "steps; 0 turns saving off.",
+            "steps; 0 turns saving off. These resume a stopped run only; they cannot be sampled.",
         )
         s.add_argument(
             "--init-from-checkpoint",
             default=None,
-            help="Serverless: continue a run from a checkpoint reference it printed, with the run's other flags. "
-            "Restores the weights and optimizer state and skips the steps already done.",
+            help=f"Serverless: continue a run from a {CHECKPOINT_PREFIX}N checkpoint reference it printed, with the "
+            "run's other flags. Restores the weights and optimizer state and skips the steps already done.",
         )
     args = p.parse_args(argv)
     if args.run_id is None and args.command in ("plan", "prepare", "launch"):
