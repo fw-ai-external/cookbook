@@ -1796,6 +1796,64 @@ def test_serverless_main_freezes_reference_and_finalizes_policy(monkeypatch, tmp
     assert sampler.close.called and service.close.called
 
 
+@pytest.mark.parametrize("output_model_id", ["trained", None])
+def test_dedicated_resume_at_final_step_finalizes_output_model(monkeypatch, tmp_path, output_model_id):
+    """A dedicated run that stopped after its last periodic checkpoint landed on
+    the final step resumes with no steps left. It must still save a promotable
+    final checkpoint and promote the output model; without an output model it
+    has nothing to finalize."""
+
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-key")
+    for name in [
+        "setup_wandb",
+        "log_metrics",
+        "wandb_finish",
+        "validate_config",
+        "validate_warm_start_config",
+        "_init_pair_worker",
+    ]:
+        monkeypatch.setattr(module, name, Mock())
+    monkeypatch.setattr(module, "resolve_renderer_snapshot", lambda **kwargs: "qwen3")
+    service, ckpt = Mock(), Mock()
+    service.trainer_job_id = "policy-job"
+    service.max_context_length = 512
+    monkeypatch.setattr(module, "build_service_client", lambda **kwargs: service)
+    monkeypatch.setattr(module, "setup_serverless_training", Mock(side_effect=AssertionError("serverless")))
+    monkeypatch.setattr(module.ReconnectableClient, "from_training_client", Mock())
+    monkeypatch.setattr(module, "TrainingCheckpoints", lambda *args, **kwargs: ckpt)
+    monkeypatch.setattr(module, "JsonlRenderDataset", lambda *args: ["pair"] * 8)
+    ckpt.resume.return_value = ResumeInfo(step=8, data_consumed=8)
+
+    async def train(*args, **kwargs):
+        cursor = kwargs["cursor"]
+        assert cursor.value == 8
+        return args[6]  # step_offset: no batches left to train
+
+    monkeypatch.setattr(module, "_train_loop", train)
+    cfg = module.Config(
+        log_path=str(tmp_path),
+        dataset="preferences.jsonl",
+        tokenizer_model="Qwen/Qwen3-8B",
+        lora_rank=8,
+        max_seq_len=512,
+        render_workers=0,
+        output_model_id=output_model_id,
+    )
+
+    result = module.main(cfg)
+
+    assert result["steps"] == 8
+    if output_model_id is None:
+        ckpt.save.assert_not_called()
+        ckpt.promote_latest.assert_not_called()
+        return
+    ckpt.save.assert_called_once_with("step-8", resumable=False, promotable=True, data_consumed=8)
+    # Promotion names the checkpoint just saved. A resume from an older
+    # checkpoint may leave a newer export on the trainer; TrainingCheckpoints
+    # promotes only the named row (see test_full_parameter_promotion_resolves_export_name).
+    ckpt.promote_latest.assert_called_once_with("trained", cfg.base_model, checkpoint_name="step-8")
+
+
 # ---------------------------------------------------------------------------
 # Multi-shard (staged directory) datasets -- FIR2-2500
 # ---------------------------------------------------------------------------
