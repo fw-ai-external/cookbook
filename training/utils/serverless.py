@@ -12,7 +12,9 @@ path so the training loop is identical from there on.
 from __future__ import annotations
 
 import logging
+import shlex
 import sys
+from importlib import metadata
 from http import HTTPStatus
 from collections.abc import Callable
 from typing import Any
@@ -27,11 +29,56 @@ from fireworks.training.sdk import (
 
 from training.utils.checkpoints import TrainingCheckpoints
 from training.utils.client import DEFAULT_TIMEOUT_S, ReconnectableClient
+from training.utils.errors import SdkVersionError
 from training.utils.sft_runtime import SFTRuntime
 
 logger = logging.getLogger(__name__)
 
 _SERVERLESS_PATH = "/training/v1/serverless"
+
+MIN_TRAINING_SDK_VERSION = "1.2.44"
+"""Keep equal to the ``fireworks-ai`` floor in pyproject.toml (a unit test checks).
+
+An editable install records its dependencies once, so pulling a newer cookbook
+into an existing environment leaves an older SDK in place; checking at runtime
+turns the resulting TypeError into an upgrade command."""
+
+
+def require_training_sdk(minimum: str = MIN_TRAINING_SDK_VERSION) -> None:
+    """Raise :class:`SdkVersionError` when the installed ``fireworks-ai`` is older than ``minimum``.
+
+    Skips the check when ``packaging`` or the package metadata is missing, or
+    the version is unparseable (for example, the SDK imported from a source tree).
+    """
+    try:
+        from packaging.version import Version  # transitive via transformers; not a direct dependency
+
+        installed = metadata.version("fireworks-ai")
+        too_old = Version(installed) < Version(minimum)
+    except (ImportError, metadata.PackageNotFoundError, ValueError):  # InvalidVersion is a ValueError
+        return
+    if too_old:
+        # Name the interpreter running training: a bare ``pip`` may belong to another environment.
+        spec = f"fireworks-ai>={minimum},<2"
+        head = f"fireworks-ai {installed} is installed; this cookbook needs {minimum} or later. "
+        # Each command sits on its own line with nothing after it, so a copy picks up no punctuation.
+        if sys.platform == "win32":
+            # sys.platform names the interpreter, not the shell, so label each shell's form.
+            # PowerShell needs the call operator before a quoted program and escapes ' by doubling.
+            ps_python = "'" + sys.executable.replace("'", "''") + "'"
+            raise SdkVersionError(
+                head + "Upgrade it for the Python that runs training, then rerun.\n"
+                f"  PowerShell: & {ps_python} -m pip install -U '{spec}'\n"
+                f'  Command Prompt or Git Bash: "{sys.executable}" -m pip install -U "{spec}"\n'
+                f'  With uv: uv pip install --python "{sys.executable}" -U "{spec}"'
+            )
+        python = shlex.quote(sys.executable)
+        requirement = shlex.quote(spec)
+        raise SdkVersionError(
+            head + "Upgrade it for the Python that runs training, then rerun:\n"
+            f"  {python} -m pip install -U {requirement}\n"
+            f"  With uv: uv pip install --python {python} -U {requirement}"
+        )
 
 
 def validate_training_tier(*, serverless: bool, training_tier: str | None) -> None:
@@ -195,6 +242,7 @@ def setup_serverless_training(
     session ends that run's checkpoint lifecycle. This option cannot be used
     with a caller-owned runtime.
     """
+    require_training_sdk()
     if cfg.lora_rank <= 0:
         raise ValueError(
             "serverless mode requires lora_rank > 0 (the pool is LoRA-only)."

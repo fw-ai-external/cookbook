@@ -140,7 +140,10 @@ const evals = E.filter(e => e.event === "evaluation_finished");
 let html = `<h1>${esc(D.title || start.run_id || "Training run")}<span class="pill ${status}">${esc(label)}</span></h1>`;
 html += `<p class="sub">${esc([start.method && start.method.toUpperCase(), start.base_model].filter(Boolean).join(" · "))}${
   last("session_started")?.session ? " · session " + esc(last("session_started").session) : ""}</p>`;
-if (err) html += `<div class="notice"><b>${esc(err.message)}</b> ${esc(err.hint || "")}${err.detail ? "<br><small>" + esc(err.detail) + "</small>" : ""}</div>`;
+// The page shows the error's text as its detail; only the terminal has the traceback.
+const errHint = err && err.kind === "unexpected" ? "The full traceback is in the terminal where the run started." : (err && err.hint) || "";
+// pre-wrap keeps line breaks, so a message that lists commands one per line copies cleanly.
+if (err) html += `<div class="notice" style="white-space:pre-wrap"><b>${esc(err.message)}</b> ${esc(errHint)}${err.detail ? "<br><small>" + esc(err.detail) + "</small>" : ""}</div>`;
 if (stop && stop.message) html += `<div class="notice warn"><pre style="white-space:pre-wrap;margin:0">${esc(stop.message)}</pre></div>`;
 if (status === "stale") html += `<div class="notice warn">The script has not written an event for ${dur(ageS)}. It may still be waiting on the trainer, or it may have stopped. Check the terminal.</div>`;
 // A finished run shows the steps it ran; the planned total is only an estimate.

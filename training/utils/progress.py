@@ -67,6 +67,7 @@ from rich.table import Column
 from rich.text import Text
 from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn, TimeElapsedColumn
 
+from training.utils.errors import UserConfigError
 from training.utils.logging import send_metrics_json_to_log
 from training.utils.run_page import write_run_page
 from training.utils.termination import TerminatedBySignal
@@ -625,9 +626,30 @@ def progress_stop(progress: ProgressFn, exc: BaseException) -> None:
         progress("stopped", reason="ctrl_c")
     elif isinstance(exc, TerminatedBySignal):
         progress("stopped", reason="signal", message=f"Stopped by {exc.signal_name}.")
-    else:
-        progress("error", kind="unexpected", message=f"The run failed ({error_label(exc)}).", hint="The full error follows.")
+    elif isinstance(exc, UserConfigError):
+        # Cookbook-written text about the user's own setup or data; safe to show on the page.
+        progress("error", kind="config", message=str(exc))
         progress("stopped", reason="error")
+    else:
+        # The error's own text goes to the page too; the traceback stays in the terminal.
+        detail = _error_text(exc)
+        progress(
+            "error",
+            kind="unexpected",
+            message=f"The run failed ({error_label(exc)}).",
+            hint="The full error follows.",
+            **({"detail": detail} if detail else {}),
+        )
+        progress("stopped", reason="error")
+
+
+_ERROR_TEXT_LIMIT = 2000
+
+
+def _error_text(exc: BaseException) -> str:
+    """The exception's own message, capped; the type is already in the event's message."""
+    text = str(exc).strip()
+    return text if len(text) <= _ERROR_TEXT_LIMIT else text[: _ERROR_TEXT_LIMIT - 1] + "…"
 
 
 def log_to_file(run_dir: str | Path, name: str = "train.log") -> Path:
@@ -732,8 +754,8 @@ def _open_in_browser(url: str) -> bool:
 def error_label(exc: BaseException) -> str:
     """Name an error by HTTP status or type only.
 
-    The server's own message stays in the traceback; printed hints and the
-    event log carry fixed text (see ``create_serverless_lora_training_client``).
+    Used in fixed headlines. A run that fails unexpectedly records the error's
+    own text separately, as the error event's ``detail``.
     """
     status = getattr(exc, "status_code", None)
     return f"HTTP {status}" if isinstance(status, int) else type(exc).__name__
