@@ -82,6 +82,7 @@ def prepare(
     *,
     base_image: str | None = None,
     task_names: list[str] | None = None,
+    offline_verifier_cache: bool = False,
 ) -> list[Path]:
     prepared = prepare_with_installer(
         source,
@@ -90,6 +91,7 @@ def prepare(
         suffix_builder=_suffix,
         base_image=base_image,
         task_names=task_names,
+        offline_verifier_cache=offline_verifier_cache,
     )
     driver = Path(__file__).with_name("driver.py")
     tools = Path(__file__).with_name("mcp_tools.py")
@@ -112,8 +114,18 @@ def main() -> None:
         default=None,
         help="Optional immutable image@sha256 base for a single prepared task",
     )
+    parser.add_argument(
+        "--offline-verifier-cache",
+        action="store_true",
+        help="Prewarm SWE-bench uv verifier dependencies and set offline uv/pip env vars",
+    )
     args = parser.parse_args()
-    prepared = prepare(args.source, args.destination, base_image=args.base_image)
+    prepared = prepare(
+        args.source,
+        args.destination,
+        base_image=args.base_image,
+        offline_verifier_cache=args.offline_verifier_cache,
+    )
     print(
         f"prepared {len(prepared)} Harbor task image contexts in "
         f"{args.destination} with the pinned mimoagent harness"

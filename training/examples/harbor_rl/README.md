@@ -72,7 +72,14 @@ The runner packages these images into a reusable E2B template. For local
 Docker, use the same prebuilt image workflow for third-party tasks or
 builds that need downloads. Local offline builds disable networking for
 Dockerfile `RUN` instructions and still depend on the Docker daemon's
-network policy for resolving build inputs.
+network policy for resolving build inputs. For SWE-bench Verified and similar
+benchmarks whose verifier invokes `uv run` with inline script dependencies or
+editable `pip install -e .` inside the offline TITO sandbox, pass
+`offline_verifier_cache=True` to `tito.prepare_tasks.prepare_with_installer` /
+each harness's `prepare(..., offline_verifier_cache=True)` (or
+`--offline-verifier-cache` on the CLI) to prewarm the `swebench` verifier cache
+at image build time and set `UV_OFFLINE=1 PIP_NO_BUILD_ISOLATION=0 PIP_NO_INDEX=1`
+(off by default, idempotent across repeated runs).
 
 Sampling settings in `RolloutSetup.sample_kwargs` are authoritative for MiMo,
 Mini-SWE, Pi and OpenCode: the shared TITO sidecar overrides agent-supplied
