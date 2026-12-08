@@ -34,7 +34,9 @@ Events and their fields (all optional unless the recipe always sends them):
 - ``training_started`` / ``step_started``: step, total_steps
 - ``step_finished``: step, total_steps, loss (SFT) or reward (RL), plus any
   other numeric metrics such as grad_norm
-- ``checkpoint_saving`` / ``checkpoint_saved``: step, ref
+- ``checkpoint_saving`` / ``checkpoint_saved``: step, ref (the resumable DCP
+  reference from ``save_state``; it resumes training only, and
+  ``create_sampling_client`` cannot load it)
 - ``evaluation_started`` / ``evaluation_finished``: step (0 is the base
   model), metrics
 - ``promoting`` / ``promoted``: model
@@ -416,7 +418,11 @@ class TerminalProgress:
         self._phase = f"Saving checkpoint (step {step})"
 
     def _on_checkpoint_saved(self, *, step: int, ref: str | None = None, **_: Any) -> None:
-        self._print(f"✓ Saved a checkpoint at step {step}" + (f": {ref}" if ref else ""))
+        if ref:
+            # A resume (DCP) reference looks like a sampler path, but create_sampling_client cannot load it.
+            self._print(f"✓ Saved a resumable checkpoint at step {step}: {ref} (resume only; cannot be sampled)")
+        else:
+            self._print(f"✓ Saved a checkpoint at step {step}")
         # The next step's time should not include the save.
         self._step_started_at = time.monotonic()
         self._phase = _TRAINING if self._method != "rl" and step < self._total_steps else ""

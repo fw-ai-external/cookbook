@@ -71,6 +71,8 @@ report it.
     plus `grad_norm`. Report these numbers.
   - `checkpoint_saved` (`ref`), `evaluation_finished` (`metrics`), `promoting`
     and `promoted` (`model`). Tell the user before promotion finishes, not after.
+    A `checkpoint_saved` `ref` resumes training only; never offer it for
+    `create_sampling_client`.
   - `error` (`kind`, fixed `message`, `detail` with the HTTP status or error
     type) and `stopped` (`reason`, and a `message` with the resume command).
     The full error is in the console traceback.
@@ -127,4 +129,6 @@ false): those ran out of `max_tokens` and measure the budget, not the model. Kee
 report a paired comparison (for example an exact McNemar test) and intervals,
 not only two means. The starter's serverless path writes
 `predictions_base.jsonl`, `predictions_tuned.jsonl`, and a `paired` block in
-`summary.json`.
+`summary.json`. Its `sampler_checkpoints` block has the base and tuned sampler
+paths. Give the user those for sampling after the run, not a `starter-step-N`
+reference.
