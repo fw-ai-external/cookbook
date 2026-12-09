@@ -52,10 +52,12 @@ class UIDesignRL(L.ServerlessAntislopRL):
         try:
             with httpx.Client() as client:
                 s = R.score(content, brief, brief_path, ref, workdir=work, client=client)
+        except httpx.HTTPStatusError:   # a judge request the service will never accept: stop, do not drop groups forever
+            raise
         except Exception as e:  # noqa: BLE001  (a harness error is not a verdict)
             print("score error:", str(e)[:160], flush=True)
             return None
-        if s.get("rendered") and s.get("design_error"):
+        if s.get("rendered") and (s.get("design_error") or s.get("judge_error")):
             return None
         self.score_log.write(json.dumps({"source_id": gt["source_id"], "phase": self.phase, **{k: v for k, v in s.items() if k != "workdir"}}) + "\n"); self.score_log.flush()
         import shutil

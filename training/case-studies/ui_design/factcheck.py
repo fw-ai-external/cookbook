@@ -63,7 +63,11 @@ def check(client: httpx.Client, brief: dict, text: str) -> dict:
             if r.status_code in (429, 500, 502, 503, 504):
                 time.sleep(2 ** attempt); continue
             r.raise_for_status(); d = r.json(); break
-        except (httpx.TransportError, httpx.HTTPStatusError):
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (400, 401, 403, 404):
+                raise
+            time.sleep(2 ** attempt)
+        except httpx.TransportError:
             time.sleep(2 ** attempt)
     else:
         return {"error": "request_failed"}
