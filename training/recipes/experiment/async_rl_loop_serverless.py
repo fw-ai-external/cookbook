@@ -89,7 +89,7 @@ from training.utils.rl.streaming import (
     submission_window,
     track_group,
 )
-from training.utils.serverless import require_training_sdk, serverless_base_url, training_tier_kwargs
+from training.utils.serverless import require_training_sdk, run_summary, serverless_base_url, training_tier_kwargs
 from training.utils.termination import close_in_thread, run_in_thread, with_signals
 from training.utils.timer import elapsed_timer, flush_timing, wall_timer
 
@@ -534,6 +534,7 @@ async def main(
     """
 
     cfg = config
+    run_started_at = time.monotonic()
     _validate_selector(rollout_buffer_selector, cfg.sampling_steps_ahead)
     _validate_config(cfg)
     if cfg.reinforce is None:
@@ -966,6 +967,11 @@ async def main(
                 notify("checkpoint_saving", step=steps)
                 final_checkpoint = await save_and_report(run_in_thread, steps, final_cursor)
         session, run = session_and_run(service, training_client)
+        logger.info(
+            "Training complete: %d optimizer steps; %s",
+            steps,
+            run_summary(started_at=run_started_at, service=service, training_tier=cfg.training_tier),
+        )
         return {
             "steps": steps,
             "accepted_groups": step_offset * cfg.prompt_groups_per_step + int(final_stats["total_accepted"]),

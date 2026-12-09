@@ -151,7 +151,7 @@ Cost estimation does not replace the mandatory final-plan confirmation.
 Before any upload, evaluator registration, paid inference, training creation,
 checkpoint promotion, or deployment, show one complete plan:
 
-1. Account, method, workflow path, and execution surface. For Serverless GLM 5.3 Flash or Inkling 2 Small, also include `training_tier: free` as the default (1 active free run/account/model, free runs use spare capacity and can wait behind paid work); use `paid` (the SDK default) when the user asks for it or the free run for that model is taken.
+1. Account, method, workflow path, and execution surface. For Serverless GLM 5.3 Flash or Inkling 2 Small, also include `training_tier: free` as the default and say once that free runs have lower rate limits and are slower than paid (1 active free run/account/model; free runs can wait behind paid work; after the run, report per [free-tier runs](../fireworks-training/references/execution-notes.md#free-tier-runs)); use `paid` (the SDK default) when the user asks for it or the free run for that model is taken.
 2. Base model, dataset, split, schema, and row counts. For Inkling 2 Small, the command must pass `--tokenizer-model thinkingmachines/Inkling-2-Small` (the cookbook has no default for it yet).
 3. Evaluator, reward, loss, and success metric.
 4. Stable resource IDs.
