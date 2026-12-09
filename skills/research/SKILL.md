@@ -37,6 +37,8 @@ friction, and you can run the work yourself through **configure**.
 
 Execution lives in **configure**; failures live in **debug**.
 
+Once per session, first run the check in [skill updates](../fireworks-training/references/skill-updates.md).
+
 Every `training/...` path is in the fw-ai-external/cookbook repo, not this skill folder.
 Resolve the cookbook root with `../fireworks-training/references/cookbook-code.md`
 before opening or citing code.

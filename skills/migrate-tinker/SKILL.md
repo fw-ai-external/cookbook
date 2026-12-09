@@ -17,6 +17,8 @@ The Fireworks SDK owns its classes, transport, futures, and errors. Familiar
 method names are not a promise of drop-in compatibility with Tinker. Do not
 replace `tinker` globally or send a current Tinker client to a Fireworks URL.
 
+Once per session, first run the check in [skill updates](../fireworks-training/references/skill-updates.md).
+
 ## Establish the migration boundary
 
 Record the source Tinker/cookbook versions, target Fireworks SDK version, and
