@@ -12,6 +12,8 @@ Compare visual design and functionality across a base model, a skill prompt, SFT
 
 [Open the notebook](taste_walkthrough.ipynb) · [All case studies](../README.md)
 
+**Credit:** the skill in this study is [Taste Skill](https://github.com/Leonxlnx/taste-skill) by Leonxlnx, used under the MIT license. The files in [`skill/`](skill/) are copied from commit `6010f91`; see [`skill/SOURCE.md`](skill/SOURCE.md) for what was included and [`skill/LICENSE`](skill/LICENSE) for the original notice.
+
 ## What this study shows
 
 Start with the recorded four-arm comparison. RL improves judged visual preference over the plain base in this experiment, but functionality regresses. Retain the prompted skill and SFT baselines, and do not treat selected showcase websites as aggregate evidence.
@@ -28,6 +30,8 @@ Read the recorded results before enabling training or evaluation. Cells marked f
 - [Earlier SFT comparison](results/V2_COMPARISON.md).
 - Data preparation: `build_pack.py`; SFT: `train_sft.py`; RL: `ui_rl.py`.
 - Rendering and scoring: `generate.py`, `render.py`, `reward.py`.
+
+The reward drops a sample when its fact-check or design judge call fails, instead of scoring it, and stops the run on a judge request the service rejects outright (HTTP 400, 401, 403 or 404). The historical RL20 run predates this: there a failed fact check counted as zero unsupported claims.
 
 The notebook is a recorded-results walkthrough, not an end-to-end reproduction of the historical RL20 training run. The RL implementation shares the sibling `rl_lipogram` loop.
 

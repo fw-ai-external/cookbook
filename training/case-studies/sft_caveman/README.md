@@ -14,6 +14,8 @@ Teach concise answers without dropping the facts.
 
 The rendered link is a fixed snapshot at commit `68750d4`. For the current code and setup, use the notebook source in this checkout.
 
+**Credit:** the skill in this study is [Caveman](https://github.com/JuliusBrussee/caveman) by Julius Brussee, used under the MIT license. [`sources/SKILL.md`](sources/SKILL.md) is copied unchanged from commit `2fd153c`; see [`sources/SOURCE.md`](sources/SOURCE.md), [`sources/LICENSE`](sources/LICENSE) and [`sources/LICENSING.md`](sources/LICENSING.md).
+
 ## What this study shows
 
 The frozen v2c release includes training, development and test examples, recorded comparisons, and a training plan. The selected run cost $4.68 for training only; data generation and evaluation are additional. The test set was reused during model selection.

@@ -46,6 +46,10 @@ def functional_share(rec: dict, brief: dict) -> float:
 
 
 def score(response_text: str, brief: dict, brief_path: Path, reference_render: Path | None, workdir: Path | None = None, client: httpx.Client | None = None) -> dict:
+    if reference_render is not None:
+        for size in (390, 1440):
+            if not (reference_render / f"shots/{size}.png").is_file():
+                raise ValueError("Missing fixed reference screenshot; restore and validate the Taste bundle")
     work = Path(workdir) if workdir else Path(tempfile.mkdtemp(prefix="reward-"))
     work.mkdir(parents=True, exist_ok=True)
     (work / "response.txt").write_text(response_text)
@@ -62,7 +66,10 @@ def score(response_text: str, brief: dict, brief_path: Path, reference_render: P
     c = client or httpx.Client()
     try:
         fc = factcheck.check(c, brief, factcheck.page_text(work / "render"))
-        claims = len(fc.get("policy_claims", [])) if not fc.get("error") else 0
+        if fc.get("error"):
+            out["judge_error"] = True
+            return out
+        claims = len(fc.get("policy_claims", []))
         out["policy_claims"] = claims; out["fidelity"] = round(max(0.0, 1 - claims / 4), 3)
         if reference_render and (reference_render / "shots/390.png").exists():
             vs = [judge_design.compare(c, brief, work / "render", reference_render, seed=s) for s in (0, 1)]
