@@ -122,6 +122,15 @@ def check_entry_skills(errors: list[str]) -> None:
         ),
         errors,
     )
+    for name in ACTIVE_SKILLS:
+        # Installed skills don't update on their own; each entry checks once.
+        require_markers(
+            SKILLS_DIR / name / "SKILL.md",
+            ("../fireworks-training/references/skill-updates.md",),
+            errors,
+        )
+    if not (SKILLS_DIR / "fireworks-training" / "scripts" / "check_skills_current.py").is_file():
+        errors.append("fireworks-training/scripts/check_skills_current.py is missing")
     for name in REDIRECTS:
         require_markers(
             SKILLS_DIR / name / "SKILL.md",

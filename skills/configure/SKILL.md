@@ -26,7 +26,7 @@ clean up. Do not stop at advice when the user has approved a plan.
   for depth or safe execution genuinely needs it. Lead with the result or next
   action, and include detail that changes a decision.
 
-References live in `fireworks-training`. `training/...` paths are in the cookbook repo, not this skill: resolve them with `../fireworks-training/references/cookbook-code.md`.
+References live in `fireworks-training`. `training/...` paths are in the cookbook repo, not this skill: resolve them with `../fireworks-training/references/cookbook-code.md`. Once per session, first run the check in [skill updates](../fireworks-training/references/skill-updates.md).
 
 ## Entry routing
 
