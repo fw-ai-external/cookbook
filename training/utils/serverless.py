@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import shlex
 import sys
+import time
 from importlib import metadata
 from http import HTTPStatus
 from collections.abc import Callable
@@ -90,6 +91,21 @@ def validate_training_tier(*, serverless: bool, training_tier: str | None) -> No
 def training_tier_kwargs(training_tier: str | None) -> dict[str, str]:
     """``create_*_training_client`` kwargs; unset leaves the SDK default."""
     return {"training_tier": training_tier} if training_tier is not None else {}
+
+
+def run_summary(*, started_at: float, service: Any, training_tier: str | None, serverless: bool = True) -> str:
+    """End-of-run wall time and tier, e.g. ``wall time 0:12:05, tier free``.
+
+    ``started_at`` is a ``time.monotonic()`` reading from the start of the run.
+    The tier is the config value, else the service's resolved default, else the
+    server default (paid). Non-serverless runs report ``dedicated``.
+    """
+    seconds = max(0, int(time.monotonic() - started_at))
+    wall = f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
+    if not serverless:
+        return f"wall time {wall}, tier dedicated"
+    tier = training_tier or getattr(service, "default_training_tier", None)
+    return f"wall time {wall}, tier {getattr(tier, 'value', tier) or 'paid'}"
 
 
 def gateway_root_url(base_url: str) -> str:

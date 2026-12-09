@@ -101,7 +101,8 @@ python -m unittest skills.configure.tests.test_cost_estimation_contract -v
   `Config`, `--training-tier free` on a serverless example, or
   `FIREWORKS_TRAINING_TIER=free` to make the next run free.
 - Free covers GLM 5.3 Flash and Inkling 2 Small only, one active free run per
-  account per model. Free runs share contested capacity, so they can be slower.
+  account per model. Free runs have lower rate limits and are slower than paid
+  runs, and they can wait behind paid work. Say so once in the plan.
   Deployments are still billed.
 - When the user picks an eligible model, put `training_tier: free` in the plan
   by default and say the one-run-per-model limit. The plan approval enables it;
@@ -116,7 +117,11 @@ python -m unittest skills.configure.tests.test_cost_estimation_contract -v
   - `PAYMENT_METHOD_REQUIRED`: the user must add a payment method, even for
     free runs.
   - `TRAINING_TIER_INVALID`: the tier must be `free` or `paid`.
-- `FREE_TIER_RATE_LIMITED` (HTTP 429) is a normal retryable rate limit.
+- `FREE_TIER_RATE_LIMITED` (HTTP 429) is a normal retryable rate limit. The SDK
+  logs one warning the first time it is hit.
+- After a free run, report its wall time (recipes log it with the tier in the
+  `Training complete` line). If the run paused for capacity or ran well past
+  its estimate, add one line that a paid run would be faster.
 - Never switch a run to paid without the user's approval.
 - Details: <https://docs.fireworks.ai/fine-tuning/training-api/free-training>.
 

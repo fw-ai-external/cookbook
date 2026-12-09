@@ -211,3 +211,14 @@ def test_sft_serverless_delete_session_rejects_other_names(monkeypatch, name):
     )
     with pytest.raises(SystemExit, match="needs a training session name"):
         sft_example.main(["--delete-session", name])
+
+
+def test_run_summary_reports_wall_time_and_tier(monkeypatch):
+    monkeypatch.setattr(serverless_utils.time, "monotonic", lambda: 3725.0)
+    service = MagicMock(default_training_tier=sdk.TrainingTier.FREE)
+    summary = serverless_utils.run_summary
+
+    assert summary(started_at=0.0, service=service, training_tier=None) == "wall time 1:02:05, tier free"
+    assert summary(started_at=3700.0, service=service, training_tier="paid") == "wall time 0:00:25, tier paid"
+    assert summary(started_at=3725.0, service=MagicMock(default_training_tier=None), training_tier=None).endswith("tier paid")
+    assert summary(started_at=0.0, service=None, training_tier=None, serverless=False).endswith("tier dedicated")
