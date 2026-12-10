@@ -378,18 +378,17 @@ def run_loss_loop(
 def client_loss_metrics(result: LossLoopResult, prefix: str) -> Dict[str, float]:
     """Name a client loss's metrics like its server-side ``metrics`` function.
 
-    ``{prefix}_kl`` (k3 policy/anchor), ``{prefix}_ratio_mean`` and, when the
-    policy function reports ``clip_frac``, ``{prefix}_clip_frac``; both are
-    averaged per datum. Reference-KL metrics pass through unchanged.
+    ``{prefix}_kl`` (k3 policy/anchor), ``{prefix}_ratio_mean`` and any
+    overall or directional clip fractions are averaged per datum.
+    Reference-KL metrics pass through unchanged.
     """
     out = dict(result.base_metrics)
     if "anchor_kl" in out:
         out[f"{prefix}_kl"] = out.pop("anchor_kl")
     ns = result.n_samples
-    if "ratio_mean" in result.extra_sums:
-        out[f"{prefix}_ratio_mean"] = result.extra_sums["ratio_mean"] / ns
-    if "clip_frac" in result.extra_sums:
-        out[f"{prefix}_clip_frac"] = result.extra_sums["clip_frac"] / ns
+    for key in ("ratio_mean", "clip_frac", "clip_low_frac", "clip_high_frac"):
+        if key in result.extra_sums:
+            out[f"{prefix}_{key}"] = result.extra_sums[key] / ns
     return out
 
 
@@ -575,6 +574,7 @@ def policy_ratio_metrics(
     prefix: str,
     outside_trust_region: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
     sequence_level: bool = False,
+    clip_bounds: tuple[float, float] | None = None,
 ) -> Dict[str, float]:
     """Trust-region diagnostics for a server-side policy loss, from its returned logprobs.
 
@@ -587,6 +587,8 @@ def policy_ratio_metrics(
 
     - ``{prefix}_ratio_mean``: mean ratio, averaged per datum.
     - ``{prefix}_clip_frac``: share of ratios outside the trust region.
+    - ``{prefix}_clip_low_frac`` / ``{prefix}_clip_high_frac``: shares below and above
+      ``clip_bounds`` when supplied. The bounds also define the overall clip fraction.
     - ``{prefix}_kl``: k3 estimate of the policy/anchor KL, averaged per datum.
     - ``active_tokens`` / ``total_resp_tokens``: masked and total response tokens.
 
@@ -594,6 +596,7 @@ def policy_ratio_metrics(
     """
     policy = result_logprobs(result)
     ratio_sum = clip_sum = kl_sum = 0.0
+    clip_low_sum = clip_high_sum = 0.0
     samples = active_tokens = 0
     for pair in iter_response_logprobs(
         batch.data,
@@ -607,7 +610,11 @@ def policy_ratio_metrics(
         kl_sum += (torch.expm1(log_ratio) - log_ratio).mean().item()
         ratio = torch.exp(log_ratio.mean() if sequence_level else log_ratio)
         ratio_sum += ratio.mean().item()
-        if outside_trust_region is not None:
+        if clip_bounds is not None:
+            low, high = clip_bounds
+            clip_low_sum += (ratio < low).float().mean().item()
+            clip_high_sum += (ratio > high).float().mean().item()
+        elif outside_trust_region is not None:
             outside = outside_trust_region(ratio, pair.policy, pair.reference)
             clip_sum += outside.float().mean().item()
         samples += 1
@@ -619,6 +626,10 @@ def policy_ratio_metrics(
     if samples:
         metrics[f"{prefix}_ratio_mean"] = ratio_sum / samples
         metrics[f"{prefix}_kl"] = kl_sum / samples
-        if outside_trust_region is not None:
+        if clip_bounds is not None:
+            metrics[f"{prefix}_clip_low_frac"] = clip_low_sum / samples
+            metrics[f"{prefix}_clip_high_frac"] = clip_high_sum / samples
+            metrics[f"{prefix}_clip_frac"] = (clip_low_sum + clip_high_sum) / samples
+        elif outside_trust_region is not None:
             metrics[f"{prefix}_clip_frac"] = clip_sum / samples
     return metrics
