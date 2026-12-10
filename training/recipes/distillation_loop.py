@@ -161,7 +161,7 @@ def main(
 
     ``eval_fn`` is an optional async callback that receives an
     :class:`~training.utils.distillation.eval.EvalContext` and returns
-    ``eval/*`` metrics. ``cancel_on_exit`` deletes the trainer and scales the
+    ``eval/*`` metrics. ``cancel_on_exit`` cancels the trainer and scales the
     deployments this run created to zero on exit.
     """
     cfg = config

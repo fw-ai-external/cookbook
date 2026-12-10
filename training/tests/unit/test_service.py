@@ -912,19 +912,35 @@ def test_trainer_config_does_not_advertise_removed_accelerator_fields():
     assert "accelerator_count" not in parameters
 
 
+class _FakeResponse:
+    is_success = True
+    status_code = 200
+
+
 class _FakeTrainerJobManager:
     existing: set[str] = set()
     deleted: list[str] = []
+    cancelled: list[str] = []
+    account_id = "acct"
 
     def __init__(self, **_kwargs):
         pass
 
     def try_get(self, job_id):
-        return {"name": job_id} if job_id in self.existing else None
+        if job_id not in self.existing:
+            return None
+        state = "JOB_STATE_CANCELLED" if job_id in self.cancelled else "JOB_STATE_RUNNING"
+        return {"name": job_id, "state": state}
 
     def delete(self, job_id):
         self.deleted.append(job_id)
         self.existing.discard(job_id)
+
+    def _post(self, path, **_kwargs):
+        prefix = f"/v1/accounts/{self.account_id}/rlorTrainerJobs/"
+        assert path.startswith(prefix) and path.endswith(":cancel")
+        self.cancelled.append(path[len(prefix) : -len(":cancel")])
+        return _FakeResponse()
 
 
 def _provisioning_kwargs(trainer: TrainerConfig, cleanup: bool = True) -> dict:
@@ -959,6 +975,7 @@ def provisioning(monkeypatch):
 
     _FakeTrainerJobManager.existing = set()
     _FakeTrainerJobManager.deleted = []
+    _FakeTrainerJobManager.cancelled = []
     monkeypatch.setattr(service, "TrainerJobManager", _FakeTrainerJobManager)
     monkeypatch.setattr(service, "_PROVISIONING", {})
     monkeypatch.setattr(service, "_DELETE_RETRY_S", 0.0)
@@ -1017,6 +1034,30 @@ def test_ready_trainer_is_left_to_the_service(provisioning):
         signal_module.raise_signal(signal_module.SIGTERM)
 
     assert _FakeTrainerJobManager.deleted == []
+    assert _FakeTrainerJobManager.cancelled == []
+
+
+def test_closing_the_service_cancels_the_trainer_it_created(provisioning):
+    # The SDK can only delete, so it is not asked to clean up a trainer named here.
+    services = _closable_service(provisioning, sdk_deletes=False)
+    svc = build_service_client(**_provisioning_kwargs(TrainerConfig()))
+    svc.create_training_client("accounts/acct/models/base")
+    svc.close()
+    svc.close()
+
+    assert services[0].closed == 2
+    assert _FakeTrainerJobManager.cancelled == [svc.job_id]
+    assert _FakeTrainerJobManager.deleted == []
+
+
+def test_closing_the_service_deletes_a_trainer_that_was_never_handed_back(provisioning):
+    services = _closable_service(provisioning, sdk_deletes=False)
+    svc = build_service_client(**_provisioning_kwargs(TrainerConfig()))
+    _FakeTrainerJobManager.existing.add(services[0].job_id)
+    svc.close()
+
+    assert _FakeTrainerJobManager.deleted == [services[0].job_id]
+    assert _FakeTrainerJobManager.cancelled == []
 
 
 def test_provisioning_never_deletes_a_reattached_trainer(provisioning):
@@ -1181,6 +1222,55 @@ def test_unconfirmed_delete_is_retried_then_reported(monkeypatch, caplog):
     assert "Could not confirm trainer training-api-service-12345678 was deleted" in caplog.text
 
 
+def test_unconfirmed_cancel_is_retried_then_reported(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(service, "_DELETE_RETRY_S", 0.0)
+    posts = []
+
+    class Manager:
+        account_id = "acct"
+
+        def _post(self, path, **kwargs):
+            posts.append(path)
+            if len(posts) == 1:
+                raise RuntimeError("connection reset")
+            return _FakeResponse()
+
+        def try_get(self, job_id):
+            return {"name": job_id, "state": "JOB_STATE_CANCELLING"}
+
+    assert service._cancel_confirmed(Manager(), "training-api-service-12345678") is True
+    assert posts == ["/v1/accounts/acct/rlorTrainerJobs/training-api-service-12345678:cancel"] * 2
+
+    class RefusedResponse:
+        is_success = False
+        status_code = 400
+
+    class AlreadyStopped(Manager):
+        """A stopped trainer refuses the cancel; its state still confirms it is stopped."""
+
+        def _post(self, path, **kwargs):
+            return RefusedResponse()
+
+        def try_get(self, job_id):
+            return {"name": job_id, "state": "JOB_STATE_COMPLETED"}
+
+    assert service._cancel_confirmed(AlreadyStopped(), "training-api-service-12345678") is True
+
+    class StuckManager(Manager):
+        def _post(self, path, **kwargs):
+            return RefusedResponse()
+
+        def try_get(self, job_id):
+            return {"name": job_id, "state": "JOB_STATE_RUNNING"}
+
+    with caplog.at_level(logging.WARNING, logger=service.logger.name):
+        assert service._cancel_confirmed(StuckManager(), "training-api-service-12345678") is False
+    assert "Could not confirm trainer training-api-service-12345678 was cancelled" in caplog.text
+    assert "firectl rlor-trainer-job cancel training-api-service-12345678" in caplog.text
+
+
 def test_process_exit_waits_for_an_in_flight_trainer_create(tmp_path):
     """A create that lands just after the interrupted process exits must still be deleted."""
     import subprocess
@@ -1239,7 +1329,7 @@ def _closable_service(provisioning, *, sdk_deletes: bool, close_error=None) -> l
     services = []
 
     def from_config(**kwargs):
-        # With an exit stack, the stack (not the SDK) deletes a trainer named here.
+        # The cookbook (not the SDK) stops a trainer named here.
         assert kwargs["cleanup_trainer_on_close"] is sdk_deletes
         svc = _FakeClosableService(kwargs["trainer_job_id"], _ready, close_error)
         services.append(svc)
@@ -1249,14 +1339,16 @@ def _closable_service(provisioning, *, sdk_deletes: bool, close_error=None) -> l
     return services
 
 
-def test_exit_stack_deletes_the_trainer_after_a_finished_run(provisioning):
+def test_exit_stack_cancels_the_trainer_after_a_finished_run(provisioning):
     services = _closable_service(provisioning, sdk_deletes=False)
     with ExitStack() as stack:
         svc = build_service_client(**_provisioning_kwargs(TrainerConfig()), exit_stack=stack)
         svc.create_training_client("accounts/acct/models/base")
 
     assert services[0].closed == 1
-    assert _FakeTrainerJobManager.deleted == [svc.job_id]
+    # The job record is kept: the trainer is cancelled, never deleted.
+    assert _FakeTrainerJobManager.cancelled == [svc.job_id]
+    assert _FakeTrainerJobManager.deleted == []
 
 
 @pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt, SystemExit])
@@ -1270,6 +1362,7 @@ def test_exit_stack_keeps_the_trainer_when_the_run_stops_early(provisioning, cap
 
     assert services[0].closed == 1
     assert _FakeTrainerJobManager.deleted == []
+    assert _FakeTrainerJobManager.cancelled == []
     assert f"trainer {svc.job_id} was kept" in caplog.text
     assert f"trainer.job_id='{svc.job_id}'" in caplog.text
     assert f"firectl rlor-trainer-job delete {svc.job_id}" in caplog.text
@@ -1292,7 +1385,7 @@ def test_kept_full_parameter_trainer_warns_against_a_rerun_without_a_checkpoint(
     assert ("If the log shows no saved DCP checkpoint, delete the trainer" in caplog.text) is full_parameter
 
 
-def test_exit_stack_deletes_after_a_finished_run_even_if_close_fails(provisioning, caplog):
+def test_exit_stack_cancels_after_a_finished_run_even_if_close_fails(provisioning, caplog):
     services = _closable_service(provisioning, sdk_deletes=False, close_error=RuntimeError("close failed"))
     with caplog.at_level(logging.WARNING, logger=service.logger.name), pytest.raises(RuntimeError, match="close"):
         with ExitStack() as stack:
@@ -1300,7 +1393,8 @@ def test_exit_stack_deletes_after_a_finished_run_even_if_close_fails(provisionin
             svc.create_training_client("accounts/acct/models/base")
 
     # The run itself finished, so the trainer is not kept for a resume.
-    assert _FakeTrainerJobManager.deleted == [services[0].job_id]
+    assert _FakeTrainerJobManager.cancelled == [services[0].job_id]
+    assert _FakeTrainerJobManager.deleted == []
     assert "was kept" not in caplog.text
 
 
@@ -1327,6 +1421,7 @@ def test_exit_stack_leaves_trainers_it_did_not_name_to_the_sdk(provisioning, cap
 
     assert services[0].closed == 1
     assert _FakeTrainerJobManager.deleted == []
+    assert _FakeTrainerJobManager.cancelled == []
     assert "was kept" not in caplog.text
 
 
@@ -1349,12 +1444,14 @@ def test_failed_run_records_its_kept_trainer_in_log_path(provisioning, caplog, t
             raise RuntimeError("step failed")
 
     assert _FakeTrainerJobManager.deleted == []
+    assert _FakeTrainerJobManager.cancelled == []
     assert _kept_record(tmp_path) == {"trainer_job_id": svc.job_id}
-    assert "That run deletes the trainer when it finishes." in caplog.text
+    assert "That run cancels the trainer when it finishes." in caplog.text
 
 
-def test_rerun_on_the_kept_trainer_deletes_it_when_the_run_finishes(provisioning, tmp_path):
+def test_rerun_on_the_kept_trainer_cancels_it_when_the_run_finishes(provisioning, tmp_path):
     _write_kept_record(tmp_path, json.dumps({"trainer_job_id": "kept-job"}))
+    _FakeTrainerJobManager.existing.add("kept-job")
     # The cookbook owns the kept trainer again, so the SDK is not asked to delete it.
     services = _closable_service(provisioning, sdk_deletes=False)
     with ExitStack() as stack:
@@ -1364,7 +1461,8 @@ def test_rerun_on_the_kept_trainer_deletes_it_when_the_run_finishes(provisioning
         svc.create_training_client("accounts/acct/models/base")
 
     assert services[0].closed == 1
-    assert _FakeTrainerJobManager.deleted == ["kept-job"]
+    assert _FakeTrainerJobManager.cancelled == ["kept-job"]
+    assert _FakeTrainerJobManager.deleted == []
     assert _kept_record(tmp_path) == {"trainer_job_id": None}
 
 
@@ -1381,6 +1479,7 @@ def test_rerun_on_the_kept_trainer_keeps_it_again_when_it_stops_early(provisioni
             raise error()
 
     assert _FakeTrainerJobManager.deleted == []
+    assert _FakeTrainerJobManager.cancelled == []
     assert "trainer kept-job was kept" in caplog.text
     assert _kept_record(tmp_path) == {"trainer_job_id": "kept-job"}
 
@@ -1409,3 +1508,4 @@ def test_reattached_trainer_stays_with_the_sdk_unless_log_path_kept_it(provision
 
     assert services[0].closed == 1
     assert _FakeTrainerJobManager.deleted == []
+    assert _FakeTrainerJobManager.cancelled == []

@@ -102,7 +102,8 @@ B200 and B300; yours can differ. If creating the trainer fails with HTTP 403 `ti
 payment method or credits; with `quota_exceeded`, request more GPU quota. Full-parameter
 DPO also starts a separate reference trainer, so it needs quota for two
 trainers. Dedicated trainers stop after 60 idle minutes by default, and the
-recipe deletes its trainer when the command exits.
+recipe cancels its trainer when the run finishes: the trainer stops billing and
+its job record stays, in `JOB_STATE_CANCELLED`.
 
 ### How settings map
 

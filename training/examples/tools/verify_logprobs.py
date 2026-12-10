@@ -161,7 +161,7 @@ def parse_args():
     p.add_argument("--max-new-tokens", type=int, default=256, help="Max tokens per completion")
     p.add_argument("--deployment-id", default=None, help="Reuse an existing deployment")
     p.add_argument("--log-dir", default="./verify_logs", help="Output directory for logs and results")
-    p.add_argument("--cleanup", action="store_true", help="Delete resources on exit")
+    p.add_argument("--cleanup", action="store_true", help="Cancel the trainer and scale the deployment to zero on exit")
     return p.parse_args()
 
 
@@ -445,7 +445,7 @@ def main():
         else:
             logger.error("  No valid comparisons completed!")
 
-        # Trainers are deleted by service.close() (cleanup_trainer_on_close);
+        # Trainers are cancelled by service.close() (cleanup_trainer_on_close);
         # scale the deployment we created to zero on cleanup.
         if args.cleanup and not args.deployment_id:
             deploy_mgr.scale_to_zero(dep_id)

@@ -181,7 +181,8 @@ class Config:
     weight_sync_timeout: int = 600
     wandb: WandBConfig = field(default_factory=lambda: WandBConfig(project="rl-async"))
     cleanup_on_exit: bool = True
-    """Clean up SDK-created trainer/deployment resources on close."""
+    """Clean up the trainer and deployment this run created on close. The
+    trainer is cancelled, not deleted, so its job record stays."""
 
     init_from_checkpoint: str | None = None
     """Resume from prior checkpoint; bare name = this job, ``"job:name"``

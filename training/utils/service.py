@@ -241,13 +241,19 @@ def build_service_client(
     failure before ``create_training_client`` returns then deletes that trainer,
     instead of leaving a paid trainer behind that the SDK has not handed back yet.
 
+    Once that trainer has been handed back, the cookbook (not the SDK) stops it,
+    and it is cancelled, not deleted: it stops billing and its job record stays,
+    in ``JOB_STATE_CANCELLED``. The API has no call that marks a trainer completed.
+
+    Without ``exit_stack``, the trainer is cancelled when the service is closed.
+
     With ``exit_stack``, the stack closes the service when it unwinds. A trainer
-    whose ID was chosen here is then deleted only if the stack closes without an
-    exception. If the run raises, the trainer is kept and a warning gives the
-    ``trainer.job_id`` that resumes the run; the trainer's inactivity timeout
+    whose ID was chosen here is then cancelled only if the stack closes without an
+    exception. If the run raises, the trainer is kept running and a warning gives
+    the ``trainer.job_id`` that resumes the run; the trainer's inactivity timeout
     stops it if nobody does. With ``log_path``, the kept trainer is also recorded
     there, and a later run with the same ``log_path`` that reattaches to it owns
-    it the same way: deleted when that run finishes, kept again if it stops early.
+    it the same way: cancelled when that run finishes, kept again if it stops early.
     Any other reattached trainer stays the SDK's.
     """
     provisioning_job_id = None
@@ -259,9 +265,9 @@ def build_service_client(
     if cleanup_trainer_on_close and kept_record is not None and trainer.job_id is not None:
         if provisioning_job_id is None and _read_kept_trainer(kept_record) == trainer.job_id:
             resumed_job_id = trainer.job_id
-    # With an exit stack, the stack (not the SDK) deletes a trainer named here or
-    # resumed from log_path, so that a failed run can keep it.
-    keep_trainer_on_error = exit_stack is not None and (provisioning_job_id or resumed_job_id) is not None
+    # The cookbook (not the SDK, which can only delete) stops a trainer named here or
+    # resumed from log_path, so that it is cancelled and a failed run can keep it.
+    cookbook_stops_trainer = (provisioning_job_id or resumed_job_id) is not None
     service_kwargs = _firetitan_service_kwargs(
         base_model=base_model,
         tokenizer_model=tokenizer_model,
@@ -272,7 +278,7 @@ def build_service_client(
         trainer=trainer,
         deployment=deployment,
         hotload_timeout_s=hotload_timeout_s,
-        cleanup_trainer_on_close=cleanup_trainer_on_close and not keep_trainer_on_error,
+        cleanup_trainer_on_close=cleanup_trainer_on_close and not cookbook_stops_trainer,
         cleanup_deployment_on_close=cleanup_deployment_on_close,
         reference_required=reference_required,
         base_model_type=base_model_type,
@@ -282,17 +288,17 @@ def build_service_client(
         try:
             return TrainerJobManager(api_key=api_key, base_url=base_url, additional_headers=additional_headers)
         except Exception:  # noqa: BLE001 - never mask the error that stopped the run
-            logger.warning("Could not delete trainer %s; delete it manually", job_id, exc_info=True)
+            logger.warning("Could not stop trainer %s; %s", job_id, _stop_manually(job_id), exc_info=True)
             return None
 
     def settle_trainer(job_id: str, *, finished: bool) -> None:
-        """Delete an owned trainer after a finished run; keep and record it after a failed one."""
+        """Cancel an owned trainer after a finished run; keep and record it after a failed one."""
         if finished:
             manager = trainer_manager(job_id)
             if manager is not None:
-                logger.info("Run finished; deleting trainer %s", job_id)
-                deleted = _delete_confirmed(manager, job_id)
-                if deleted and job_id == resumed_job_id and kept_record is not None:
+                logger.info("Run finished; cancelling trainer %s", job_id)
+                cancelled = _cancel_confirmed(manager, job_id)
+                if cancelled and job_id == resumed_job_id and kept_record is not None:
                     _record_kept_trainer(kept_record, None)
             return
         recorded = kept_record is not None and _record_kept_trainer(kept_record, job_id)
@@ -381,6 +387,25 @@ def build_service_client(
                     settle_trainer(provisioning_job_id, finished=exc_type is None)
 
         exit_stack.push(close_service)
+    elif callable(close := getattr(service, "close", None)):
+        cancelled = False
+
+        def close_and_cancel(*args: Any, **kwargs: Any) -> None:
+            # No run outcome is known here, so a closed service always stops its trainer.
+            nonlocal cancelled
+            try:
+                close(*args, **kwargs)
+            finally:
+                if not handed_back:
+                    _abandon_provisioning(provisioning_job_id)
+                elif not cancelled:
+                    cancelled = True
+                    manager = trainer_manager(provisioning_job_id)
+                    if manager is not None:
+                        logger.info("Service closed; cancelling trainer %s", provisioning_job_id)
+                        _cancel_confirmed(manager, provisioning_job_id)
+
+        service.close = close_and_cancel
     _bind_training_metrics(service)
     return service
 
@@ -423,7 +448,7 @@ _PROVISIONING: dict[str, Callable[[], None]] = {}
 
 
 # A run that keeps its trainer records it here, under its log_path, so that a rerun with
-# the same log_path that reattaches to that trainer can delete it when the rerun finishes.
+# the same log_path that reattaches to that trainer can cancel it when the rerun finishes.
 _KEPT_TRAINER_FILE = "kept_trainer.json"
 
 
@@ -434,7 +459,7 @@ def _read_kept_trainer(path: str) -> str | None:
         return json.loads(text).get("trainer_job_id") if text.strip() else None
     except Exception:  # noqa: BLE001 - an unreadable record leaves the trainer to the SDK
         logger.warning(
-            "Could not read %s, so a reattached trainer is not deleted when the run finishes", path, exc_info=True
+            "Could not read %s, so a reattached trainer is not cancelled when the run finishes", path, exc_info=True
         )
         return None
 
@@ -457,7 +482,7 @@ def _kept_trainer_message(job_id: str, *, full_parameter: bool, recorded: bool =
         f"trainer.job_id={job_id!r}.",
     ]
     if recorded:
-        parts.append("That run deletes the trainer when it finishes.")
+        parts.append("That run cancels the trainer when it finishes.")
     if full_parameter:
         # A rerun on a running full-parameter trainer starts from the weights it holds,
         # so without a checkpoint it would not start from the base model.
@@ -503,6 +528,49 @@ def _delete_confirmed(manager: TrainerJobManager, job_id: str) -> bool:
         if job is None or job.get("state") in _GONE_STATES:
             return True
     logger.warning("Could not confirm trainer %s was deleted; delete it manually", job_id)
+    return False
+
+
+# States in which a trainer has stopped billing. A trainer that is already stopped
+# refuses a cancel, so reading one of these back counts as cancelled.
+_STOPPED_STATES = _GONE_STATES | {
+    "JOB_STATE_CANCELLING",
+    "JOB_STATE_CANCELLED",
+    "JOB_STATE_COMPLETED",
+    "JOB_STATE_EARLY_STOPPED",
+    "JOB_STATE_FAILED",
+    "JOB_STATE_PAUSED",
+}
+
+
+def _stop_manually(job_id: str) -> str:
+    return (
+        "it bills until its inactivity timeout stops it (60 minutes by default). "
+        f"To stop it now: firectl rlor-trainer-job cancel {job_id}"
+    )
+
+
+def _cancel_confirmed(manager: TrainerJobManager, job_id: str) -> bool:
+    """Cancel a trainer and confirm it stopped, retrying a few times.
+
+    A cancelled trainer stops billing and keeps its job record. ``TrainerJobManager``
+    has no cancel method, so this posts to the trainer job's ``:cancel`` endpoint.
+    """
+    for attempt in range(_DELETE_ATTEMPTS):
+        if attempt:
+            time.sleep(_DELETE_RETRY_S)
+        try:
+            path = f"/v1/accounts/{manager.account_id}/rlorTrainerJobs/{job_id}:cancel"
+            response = manager._post(path, json={})
+            if not response.is_success:
+                logger.debug("Cancelling trainer %s returned HTTP %s", job_id, response.status_code)
+            job = manager.try_get(job_id)
+        except Exception:  # noqa: BLE001 - cleanup must never mask the error that stopped the run
+            logger.debug("Cancelling trainer %s failed; retrying", job_id, exc_info=True)
+            continue
+        if job is None or job.get("state") in _STOPPED_STATES:
+            return True
+    logger.warning("Could not confirm trainer %s was cancelled; %s", job_id, _stop_manually(job_id))
     return False
 
 

@@ -276,9 +276,9 @@ class Config:
     """Frozen reference recovery file; defaults to reference_checkpoint.json under log_path."""
     save_final_checkpoint: bool = True
     cleanup_on_exit: bool = True
-    """Delete the trainer this run created once the run finishes. A run that
-    stops on an error keeps a new trainer so it can resume with
-    ``trainer.job_id``."""
+    """Cancel the trainer this run created once the run finishes: it stops
+    billing and its job record stays. A run that stops on an error keeps a new
+    trainer running so it can resume with ``trainer.job_id``."""
 
     release_reference_after_cache: bool = True
     """Release SDK-owned separate references after reference logprobs are cached.

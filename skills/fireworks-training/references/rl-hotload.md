@@ -216,6 +216,8 @@ After retention, both `list_checkpoints` and `promote_checkpoint` return `NOT_FO
 
 **Practical implication:** you can safely delete a trainer as soon as a run finishes. You have a month to promote checkpoints via the API.
 
+Cookbook recipes do not delete the trainer they created when a run finishes: they cancel it, so it stops billing and its job record stays listed in `JOB_STATE_CANCELLED`. Delete it yourself when you no longer need the record.
+
 ## Promoting a checkpoint
 
 Pass the exact `name` from the checkpoint list while the trainer is alive or within retention.

@@ -293,14 +293,20 @@ A LoRA rerun on the kept trainer then starts at step 0 with a fresh adapter. A
 full-parameter trainer that is still running holds the weights the failed run
 trained, so delete it and start a new run without `trainer.job_id`.
 
-A run that finishes deletes the trainer it created. A run that keeps its trainer
-records it in `kept_trainer.json` under `log_path`, so the rerun with the same
-`log_path` and that `trainer.job_id` deletes the trainer when it finishes, and
-keeps it again if it stops early. A run that reattaches to any other trainer
-never deletes it. A kept trainer bills per GPU-hour until its inactivity timeout
-stops it (60 minutes by default), and a run that reattaches restarts it. To give
-up on a kept trainer, delete it with `TrainerJobManager.delete(<job_id>)`, or
-have the user run `firectl rlor-trainer-job delete <job_id>`.
+A run that finishes cancels the trainer it created; it does not delete it. The
+trainer stops billing and its job record stays, in `JOB_STATE_CANCELLED`: the
+API has no call that marks a trainer completed. Recipes without the keep-on-error
+behavior above (RL, distillation, embedding and the example tools) cancel the
+trainer they created when their service closes, whether or not the run finished.
+A separate reference trainer is still the SDK's, which deletes it. A run that
+keeps its trainer records it in `kept_trainer.json` under `log_path`, so the
+rerun with the same `log_path` and that `trainer.job_id` cancels the trainer
+when it finishes, and keeps it again if it stops early. A run that reattaches to
+any other trainer never cancels or deletes it. A kept trainer bills per GPU-hour
+until its inactivity timeout stops it (60 minutes by default), and a run that
+reattaches restarts it. To give up on a kept trainer, delete it with
+`TrainerJobManager.delete(<job_id>)`, or have the user run
+`firectl rlor-trainer-job delete <job_id>`.
 
 To initialize a new recipe run from another DCP checkpoint:
 

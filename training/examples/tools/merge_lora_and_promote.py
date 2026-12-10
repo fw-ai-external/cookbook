@@ -162,7 +162,7 @@ def parse_args() -> MergeConfig:
     parser.add_argument(
         "--keep-trainer",
         action="store_true",
-        help="Do not delete the temporary trainer job on success (default: delete).",
+        help="Leave the temporary trainer job running on exit (default: cancel it).",
     )
     parser.add_argument("--trainer-timeout-s", type=float, default=3600)
     parser.add_argument("--op-timeout-s", type=float, default=3000)
