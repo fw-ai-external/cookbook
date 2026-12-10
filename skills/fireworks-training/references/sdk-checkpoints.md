@@ -46,6 +46,10 @@ cannot load it. On serverless both look like `<account>/run-<id>/<name>`. The
 - Sampling/hotload: use the identity returned by
   `save_weights_for_sampler()` with the sampler deployment.
 
+When the SDK creates a sampling session from a checkpoint, its default HTTP
+read timeout is 150 seconds so the server can wait for the checkpoint or
+return a not-found error.
+
 The trainer API rejects an existing non-DCP directory before distributed
 checkpoint loading, so a sampler/DCP type mismatch is returned as a
 request-level user error rather than a trainer-wide failure.
