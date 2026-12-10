@@ -71,14 +71,14 @@ def build_datums(batch: PolicyBatch, config: DAPOConfig) -> List[sdk.Datum]:
 
 
 def metrics(batch: PolicyBatch, result: Any, config: DAPOConfig) -> Dict[str, float]:
-    """``dapo_ratio_mean``, ``dapo_clip_frac`` and ``dapo_kl`` for one trainer call."""
+    """Token-ratio mean, lower/upper/total clip fractions, and ``dapo_kl`` for one trainer call."""
     low, high = 1.0 - config.eps_clip, 1.0 + config.eps_clip_high
     return policy_ratio_metrics(
         batch,
         result,
         loss_name="dapo",
         prefix=PREFIX,
-        outside_trust_region=lambda ratio, *_: (ratio < low) | (ratio > high),
+        clip_bounds=(low, high),
     )
 
 
@@ -96,9 +96,12 @@ def make_loss_fn(batch: PolicyBatch, config: DAPOConfig):
         else:
             per_token_loss = clipped_surrogate
         active = ctx.resp_mask > 0.5
+        active_ratio = ratio.detach()[active]
         return per_token_loss * ctx.resp_mask, {
             "clip_frac": (clipped_ratio[active] != ratio[active]).float().mean().item(),
-            "ratio_mean": ratio.detach()[active].mean().item(),
+            "clip_low_frac": (active_ratio < 1.0 - config.eps_clip).float().mean().item(),
+            "clip_high_frac": (active_ratio > 1.0 + config.eps_clip_high).float().mean().item(),
+            "ratio_mean": active_ratio.mean().item(),
         }
 
     def loss_fn(data: List[sdk.Datum], logprobs_list: List[torch.Tensor]) -> Tuple[torch.Tensor, Dict[str, float]]:
