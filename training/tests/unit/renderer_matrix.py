@@ -143,12 +143,14 @@ class RendererCase:
 #
 # ``GEMMA4_MODEL_PATH`` still overrides with a local checkpoint dir (offline
 # dev boxes; the dedicated ``test_gemma4_renderer.py`` uses the same env).
+_ERGO_TOKENIZER = "Amazon-FMR/Ergo"
+_ERGO_REVISION = "6c3135eb42c8ef2ae46eb693e1a503f57432ff26"
 _GEMMA4_TOKENIZER = os.environ.get("GEMMA4_MODEL_PATH", "google/gemma-4-31B-it")
 _KIMI_K3_TOKENIZER = "moonshotai/Kimi-K3"
 _KIMI_K3_TOKENIZER_REVISION = "301be1b88c89c0d3a763da6301352cb8fe399e90"
 _KIMI_K31_TOKENIZER = "moonshotai/Kimi-K3.1-Pro"
 _KIMI_K31_TOKENIZER_REVISION = "d9e99b0792a5e93b78ea9bea62a68167e36ddd9e"
-_KIMI_K31_UNSUPPORTED_SCENARIOS = frozenset({"developer_first", "developer_midconversation"})
+_KIMI_K31_UNSUPPORTED_SCENARIOS = frozenset({"developer_first", "developer_midconversation", "developer_with_tools"})
 # A name without digits, so the PR secret scan reads it as an identifier.
 _GLM_FLASH_REVISION = "690b705278a3a58e538fcb37c2ca8b5f9511213c"
 _MUSE_GLIMMER_TOKENIZER = "meta-models/Muse-Glimmer-30B"
@@ -160,6 +162,7 @@ _QWEN38_UNSUPPORTED_SCENARIOS = frozenset(
         "consecutive_system",
         "developer_first",
         "developer_midconversation",
+        "developer_with_tools",
         "mid_conversation_system",
     }
 )
@@ -194,6 +197,23 @@ RENDERER_MATRIX: list[RendererCase] = [
         observation_equals_generation=True,
         local_fixture_env="BEAM_TOKENIZER_PATH",
     ),
+    *(
+        RendererCase(
+            renderer=name,
+            tokenizer_model=_ERGO_TOKENIZER,
+            tokenizer_revision=_ERGO_REVISION,
+            tokenizer_trust_remote_code=False,
+            hf_kwargs={"enable_thinking": thinking},
+            supports_thinking=thinking,
+            supports_tools=True,
+            has_extension_property=True,
+            supervised_hf_parity=True,
+            observation_equals_generation=True,
+            local_fixture_env="ERGO_TOKENIZER_PATH",
+            allow_supervised_trailing_whitespace=False,
+        )
+        for name, thinking in (("ergo", True), ("ergo_disable_thinking", False))
+    ),
     # Zero effort still preserves reasoning supplied in conversation history.
     RendererCase(
         renderer="inkling2",
@@ -206,7 +226,7 @@ RENDERER_MATRIX: list[RendererCase] = [
         has_extension_property=True,
         supervised_hf_parity=True,
         observation_equals_generation=True,
-        unsupported_scenarios=frozenset({"developer_first", "developer_midconversation"}),
+        unsupported_scenarios=frozenset({"developer_first", "developer_midconversation", "developer_with_tools"}),
         local_fixture_env="INKLING2_TOKENIZER_PATH",
         allow_supervised_trailing_whitespace=False,
     ),
@@ -221,7 +241,7 @@ RENDERER_MATRIX: list[RendererCase] = [
         has_extension_property=True,
         supervised_hf_parity=True,
         observation_equals_generation=True,
-        unsupported_scenarios=frozenset({"developer_first", "developer_midconversation"}),
+        unsupported_scenarios=frozenset({"developer_first", "developer_midconversation", "developer_with_tools"}),
         local_fixture_env="INKLING2_TOKENIZER_PATH",
         allow_supervised_trailing_whitespace=False,
     ),
@@ -706,6 +726,8 @@ REQUIRED_RENDERERS: frozenset[str] = frozenset(
     {
         "nemotron35_vl",
         "nemotron35_vl_disable_thinking",
+        "ergo",
+        "ergo_disable_thinking",
         "inkling2",
         "inkling2_disable_thinking",
         "glm5_interleaved",

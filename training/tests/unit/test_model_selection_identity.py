@@ -13,6 +13,7 @@ from training.utils.tokenizers import needs_mistral_regex_fix
 @pytest.mark.parametrize(
     ("model", "renderer"),
     [
+        ("Amazon-FMR/Ergo", "ergo"),
         ("moonshotai/Kimi-K3", "kimi_k3"),
         ("moonshotai/Kimi-K3.1-Pro", "kimi_k31"),
         ("deepseek-ai/DeepSeek-V4.1-Flash", "deepseek_v41"),

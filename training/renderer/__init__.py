@@ -24,6 +24,7 @@ from training.renderer import inkling2 as _inkling2  # noqa: F401 (registers Ink
 from training.renderer import beam as _beam  # noqa: F401 (registers "beam")
 from training.renderer import deepseek_v4 as _deepseek_v4  # noqa: F401  (registers "deepseek_v4")
 from training.renderer import deepseek_v41 as _deepseek_v41  # noqa: F401  (registers "deepseek_v41")
+from training.renderer import ergo as _ergo  # noqa: F401 (registers Ergo)
 from training.renderer import gemma4 as _gemma4  # noqa: F401  (registers "gemma4")
 from training.renderer import glm5 as _glm5  # noqa: F401  (registers "glm5")
 from training.renderer import glm53_flash_effort as _glm53_flash_effort  # noqa: F401  (registers "glm53_flash_low" etc.)

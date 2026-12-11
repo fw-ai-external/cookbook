@@ -46,6 +46,7 @@ _LEGACY_FAMILY_DEFAULTS = {
 # Literal identifiers only. Each group is a reviewed renderer contract, not a
 # namespace/prefix rule. Similar-looking forks, paths and unknown variants fail.
 _EXACT_GROUPS = {
+    "ergo": "amazon-fmr/ergo accounts/fireworks/models/ergo",
     "inkling2": "thinkingmachines/inkling-2-small accounts/fireworks/models/inkling-2-small",
     "beam": """
         reflection/beam-1.0-501b-a23b reflection/beam-1.0-501b-a23b-nvfp4
@@ -145,6 +146,7 @@ def local_declared_renderer(model: str) -> str | None:
     if not isinstance(model_type, str):
         return None
     return {
+        "ergo": "ergo",
         "kimi_k3": "kimi_k3",
         "kimi_k31": "kimi_k31",
         "deepseek_v41": "deepseek_v41",

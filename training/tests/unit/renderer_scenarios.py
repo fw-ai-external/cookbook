@@ -98,6 +98,8 @@ Tool (tool calls and tool results):
   generation prompt is exercised (generation-shaped tool byte-parity).
 * ``empty_args_tool_call`` — a tool call with an empty ``{}`` argument object.
 * ``nested_json_tool_result`` — a tool result whose content is nested JSON.
+* ``developer_with_tools`` — a leading ``developer`` turn paired with tool declarations.
+* ``empty_system_with_tools`` — an explicit empty ``system`` turn paired with tool declarations.
 
 Thinking + tool combinations (reasoning and tool calls in one turn):
 
@@ -964,6 +966,26 @@ TOOL_SCENARIOS: list[Scenario] = [
             _assistant("It's 18°C, sunny and breezy in San Francisco."),
         ],
         ends_with_assistant=True,
+        requires_tools=True,
+        tools=TOOLS,
+    ),
+    Scenario(
+        id="developer_with_tools",
+        messages=[
+            _developer("Use tools when needed and be concise."),
+            _user("What's the weather in San Francisco?"),
+        ],
+        ends_with_assistant=False,
+        requires_tools=True,
+        tools=TOOLS,
+    ),
+    Scenario(
+        id="empty_system_with_tools",
+        messages=[
+            _system(""),
+            _user("What's the weather in San Francisco?"),
+        ],
+        ends_with_assistant=False,
         requires_tools=True,
         tools=TOOLS,
     ),

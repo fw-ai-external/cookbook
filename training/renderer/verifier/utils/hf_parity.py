@@ -176,9 +176,12 @@ def _hf_messages_with_normalized_tool_args(messages: list[dict], *, require_mapp
     return out
 
 
+_ERGO_RENDERERS = frozenset({"ergo", "ergo_disable_thinking"})
+
+
 def _hf_messages_with_reasoning_parts(messages: list[dict], *, renderer_name: str) -> list[dict]:
     """Map normalized thinking parts to a tokenizer's native HF input shape."""
-    supports_reasoning_parts = renderer_name in {
+    supports_reasoning_parts = _ERGO_RENDERERS | {
         "beam",
         "inkling2",
         "inkling2_disable_thinking",
@@ -191,7 +194,7 @@ def _hf_messages_with_reasoning_parts(messages: list[dict], *, renderer_name: st
         "kimi_k31_high",
         "kimi_k31_max",
     }
-    if not supports_reasoning_parts:
+    if renderer_name not in supports_reasoning_parts:
         return messages
     out: list[dict] = []
     for message in messages:
@@ -209,7 +212,7 @@ def _hf_messages_with_reasoning_parts(messages: list[dict], *, renderer_name: st
             normalized["reasoning_content"] = reasoning
         if renderer_name == "beam":
             normalized["content"] = "".join(part["text"] for part in content if part.get("type") == "text")
-        if renderer_name.startswith(("kimi_k3", "inkling2")):
+        if renderer_name.startswith(("kimi_k3", "inkling2")) or renderer_name in _ERGO_RENDERERS:
             # These templates consume reasoning from the top-level field,
             # not from structured thinking content parts.
             normalized["content"] = [
@@ -256,7 +259,8 @@ def compare_renderer_to_hf(
     hf_messages = _hf_messages_with_normalized_tool_args(
         messages,
         require_mapping=renderer_name
-        in {
+        in _ERGO_RENDERERS
+        | {
             "inkling2",
             "inkling2_disable_thinking",
             "gemma4",

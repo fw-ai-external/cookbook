@@ -38,6 +38,8 @@ _BASELINE_CUSTOM_RENDERERS = (
     "deepseek_v4",
     "deepseek_v4_disable_thinking",
     "deepseek_v41",
+    "ergo",
+    "ergo_disable_thinking",
     "gemma4",
     "gemma4_thinking",
     # Additive original GLM-5 profile; legacy glm5 still means GLM-5.1.
