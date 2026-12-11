@@ -1,8 +1,8 @@
 """Built-in REINFORCE with optional score centering, TIS/MIS weighting and sampler KL.
 
-Score centering replaces the sampler importance ratio, so the trainer defines it
-only for ``loss_fn="reinforce"``. GRPO with score centering keeps the recipe's
-group advantages and selects this objective instead of the PPO surrogate.
+Score centering uses the built-in ``loss_fn="reinforce"`` and defaults to no
+importance weighting. The recipe keeps its group advantages when it selects
+this objective.
 """
 
 import argparse
@@ -40,7 +40,7 @@ class TopSamplingSC:
 
 @dataclass(frozen=True)
 class ExtraSamplingSC:
-    """Center over independent draws with replacement; the recommended count is 16."""
+    """Center over independent draws with replacement."""
 
     num_samples: int = 16
 
@@ -200,7 +200,7 @@ def add_cli_args(parser: argparse.ArgumentParser) -> None:
         choices=("none", "top_sampling", "extra_sampling"),
         action="append",
         default=None,
-        help="SC mode; extra_sampling is recommended",
+        help="Use extra_sampling for the score-centering baseline",
     )
     parser.add_argument(
         "--sc-num-samples",
@@ -214,7 +214,12 @@ def add_cli_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Probability head size; requires explicit top_sampling",
     )
-    parser.add_argument("--weighting", choices=("none", "tis", "mis"), default="none")
+    parser.add_argument(
+        "--weighting",
+        choices=("none", "tis", "mis"),
+        default="none",
+        help="Importance weighting for REINFORCE (default: none)",
+    )
     parser.add_argument("--weight-low", type=float, default=None)
     parser.add_argument("--weight-high", type=float, default=None)
     parser.add_argument(

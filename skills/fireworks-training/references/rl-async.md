@@ -48,14 +48,11 @@ Users provide:
 - optional `advantage_fn`, `dynamic_filter_fn` and `evaluation_fn` callbacks.
 
 The recipe owns trainer/deployment/sampler lifecycle, rollout fan-out and
-admission, group assembly, advantages, training groups, the server-side GRPO
+admission, group assembly, advantages, training groups, the server-side loss
 forward/backward, the optimizer, sampler hotload, version publication,
-metrics, checkpointing, and cleanup. It has no loss, anchor or KL options; to
-change the objective, fork `train_group` as described in
-[`rl-custom-loss.md`](rl-custom-loss.md).
-
-For complete replay masks with a bounded SC head, see
-[score-centering paths](rl-custom-loss.md#score-centering-paths).
+metrics, checkpointing, and cleanup. It defaults to GRPO. For built-in
+REINFORCE, configure `Config.reinforce` using the
+[score-centering baseline](rl-custom-loss.md#trainer-side-score-centering).
 
 Keep custom environment logic in the rollout function. Do not put scheduler or
 trainer lifecycle state in the rollout.
@@ -506,13 +503,13 @@ table.
 
 ## Loss path
 
-`train_group` trains the trainer's built-in GRPO loss, clipped against the
+`train_group` defaults to the trainer's built-in GRPO loss, clipped against the
 rollout logprobs, with no reference model or KL. Advantages are not
 reweighted, and raw inference logprobs feed drift metrics only. Late-arriving
 off-policy tokens are therefore clipped against the policy version that
-sampled them. To use another objective, reference KL, a recomputed trainer
-anchor, TIS or sampling-support replay, fork `train_group`; see
-[`rl-custom-loss.md`](rl-custom-loss.md).
+sampled them. For objectives outside GRPO and built-in REINFORCE, or for
+reference KL or a recomputed trainer anchor, fork `train_group` as described
+in [`rl-custom-loss.md`](rl-custom-loss.md).
 
 ## Examples and related references
 
