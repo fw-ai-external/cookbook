@@ -1,13 +1,14 @@
 # RL: customize the objective
 
-The RL recipes are reference loops with one fixed objective and no loss,
-anchor, KL, TIS or sampling-support options. To change the objective, fork the
-loop and edit its train step using the loss sketches below.
+The RL recipes default to GRPO. For built-in REINFORCE, use the
+[`Config.reinforce` settings below](#trainer-side-score-centering). For a
+different objective, fork the loop and edit its train step using the loss
+sketches below.
 
 ## What the reference loops train
 
-`rl_loop`, `async_rl_loop` and `async_rl_loop_serverless` train server-side
-GRPO: the trainer's `"ppo"` loss clipped to `[1 - eps_clip, 1 + eps_clip_high]`
+`rl_loop`, `async_rl_loop` and `async_rl_loop_serverless` default to server-side
+GRPO, the trainer's `"ppo"` loss clipped to `[1 - eps_clip, 1 + eps_clip_high]`
 against the rollout logprobs, with no reference model, KL or importance-sampling
 correction. MoE models get completion-only router replay. This sequential
 whole-window sketch shows the loss math:
@@ -96,6 +97,23 @@ The trainer reports how many tokens TIS clipped or MIS masked; steps log them as
 
 ## Trainer-side score centering
 
+For a score-centered run, start with extra-sampling (Monte Carlo) SC and
+`weighting="none"`. Leave client-side importance weighting off as well and
+pass raw advantages. SC with importance weighting remains an opt-in experiment.
+Its relative performance is still being evaluated.
+
+Use this value for `Config.reinforce` in either `rl_loop` or `async_rl_loop`.
+
+```python
+from training.utils.rl.algorithm.server_reinforce import ExtraSamplingSC, ReinforceConfig
+
+reinforce = ReinforceConfig(score_centering=ExtraSamplingSC(num_samples=16), weighting="none")
+```
+
+Examples that expose the REINFORCE CLI accept
+`--loss-fn reinforce --score-centering-estimator extra_sampling --weighting none`.
+The default weight setting is `none` and the default extra draw count is 16.
+
 Use the built-in `reinforce` loss with one sampled target per position, raw advantages,
 sampling logprobs and a response mask. Bind the sampler to the same training client.
 The sampler writes replay artifacts to the trainer's shared store and returns
@@ -113,10 +131,9 @@ score-centering estimator. Complete-support replay also requires
 vocabulary. When replay renormalizes over the captured support, skip
 full-vocabulary inference drift comparisons. Capture one estimator per batch.
 
-In either `rl_loop` or `async_rl_loop`, set `Config.reinforce` to a
-`server_reinforce.ReinforceConfig` with `ExtraSamplingSC(num_samples=16)` or
-`TopSamplingSC(head_size=128)`. Both recipes preflight the selected trainer capability before rollout. Existing callers using a probability head must
-explicitly select `top_sampling` on compatible SDK and trainer versions.
+Both recipes preflight the selected trainer capability before rollout. Select
+`TopSamplingSC(head_size=128)` explicitly for a probability-head experiment on
+compatible SDK and trainer versions.
 A positive `sampler_kl_coeff` requires score centering and applies to response
 tokens independently of TIS/MIS weighting.
 
@@ -147,21 +164,17 @@ admission adds them.
   sampling support for target-logprob normalization.
 
 ```python
-from training.utils.rl.sampling_support import attach_sampling_mask_references, attach_top_sampling_references
+from training.utils.rl.sampling_support import attach_sample_extra_references
 
-datums = attach_sampling_mask_references(datums, batch.sampling_mask_references)
-datums = attach_top_sampling_references(datums, batch.top_sampling_references)
+datums = attach_sample_extra_references(datums, batch.sample_extra_references)
 result = policy.forward_backward(datums, "reinforce", loss_fn_config={
-    "score_centering": True, "score_centering_estimator": "top_sampling",
-    "weighting": "tis", "weight_high": 2.0,
-    "target_logprob_support": "sampling_support",
+    "score_centering": True, "score_centering_estimator": "extra_sampling",
+    "weighting": "none",
 })
 policy.optim_step(adam, grad_accumulation_normalization="num_loss_tokens")
 ```
 
-For extra sampling, attach `batch.sample_extra_references` with
-`attach_sample_extra_references` and select `score_centering_estimator="extra_sampling"`.
-Choose stochastic decoding for this estimator. Ordinary `top_k` and `top_p`
+Choose stochastic decoding for extra sampling. Ordinary `top_k` and `top_p`
 control generation. Replay capture additionally requests the relevant artifact.
 
 ## Recompute the anchor
@@ -196,9 +209,10 @@ datums, tis = apply_tis(datums, batch, cap=2.0)   # level="sequence": one weight
 result.metrics.update(tis)                         # tis_weight_mean, tis_clip_frac
 ```
 
-With the rollout logprobs as the anchor every weight is 1. For REINFORCE + SC,
-use built-in `weighting="tis"` instead: it weights each candidate inside the
-SC correction as well as the sampled token. Keep advantages raw.
+With the rollout logprobs as the anchor every weight is 1. Keep advantages raw
+for score centering. For an explicit REINFORCE + SC experiment with TIS, use the
+trainer's `weighting="tis"` option so it can weight the extra draws and the
+sampled token.
 
 ## Add reference KL
 

@@ -214,11 +214,12 @@ def test_recommended_extra_sampling_captures_only_sixteen_draws():
     assert objective.ExtraSamplingSC(8).num_samples == 8
 
 
-def test_unspecified_cli_estimator_uses_extra_sampling_when_sc_is_requested():
+def test_unspecified_cli_estimator_uses_unweighted_extra_sampling_when_sc_is_requested() -> None:
     parser = argparse.ArgumentParser()
     objective.add_cli_args(parser)
     config = objective.from_cli_args(parser.parse_args(["--loss-fn", "reinforce", "--sc-num-samples", "16"]))
     assert isinstance(config.score_centering, objective.ExtraSamplingSC)
+    assert objective.loss_fn_config(config)["weighting"] == "none"
     with pytest.raises(ValueError, match="requires top_sampling"):
         objective.from_cli_args(parser.parse_args(["--loss-fn", "reinforce", "--sc-top-sampling-size", "128"]))
 
