@@ -50,7 +50,7 @@ class OptimizerBatch:
     _all_versions: list[int] = field(default_factory=list, repr=False)
     _completed_rewards: list[float] = field(default_factory=list, repr=False)
     _exposed: bool = False
-    _sealed: bool = False
+    sealed_at: float | None = field(default=None, init=False)
     _partial: bool = False
     _consumer_started: bool = False
     _consumed: bool = False
@@ -70,7 +70,7 @@ class OptimizerBatch:
 
     @property
     def sealed(self) -> bool:
-        return self._sealed
+        return self.sealed_at is not None
 
     @property
     def prompt_groups(self) -> tuple[PromptGroup, ...]:
@@ -158,7 +158,7 @@ class OptimizerBatch:
         ready_at: float | None = None,
         ready_utc: float | None = None,
     ) -> None:
-        if self._sealed:
+        if self.sealed:
             raise RuntimeError(f"batch {self.batch_id} is already sealed")
         self._accepted_sequences.append(sequence)
         self._all_groups.append(group)
@@ -181,14 +181,14 @@ class OptimizerBatch:
         self._completed_rewards.extend(rewards)
 
     def _seal(self) -> None:
-        if self._sealed:
+        if self.sealed:
             raise RuntimeError(f"batch {self.batch_id} sealed twice")
-        self._sealed = True
+        self.sealed_at = time.monotonic()
         self._partial = self.realized_groups < self.target_groups
         self._queue.put_nowait(_BATCH_FINISHED)
 
     def _fail(self, error: BaseException) -> None:
-        if not self._sealed:
+        if not self.sealed:
             self._queue.put_nowait(_BatchFailed(error))
 
 
