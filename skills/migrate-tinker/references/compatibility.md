@@ -1,7 +1,7 @@
 # Tinker compatibility and adaptation
 
 Use the installed SDK and the
-[SDK compatibility guide](https://github.com/fw-ai-external/python-sdk/blob/main/src/fireworks/training/sdk/TINKER_COMPATIBILITY.md)
+[SDK compatibility guide](https://github.com/fw-ai-external/python-sdk/blob/main/training/sdk/TINKER_COMPATIBILITY.md)
 as the source of truth. The detailed differences below were checked with
 Fireworks SDK **1.2.30**, Tinker **0.23.0** (the earlier compatibility baseline), and
 Tinker **0.35.0**. Recheck signatures and backend capabilities on other versions.

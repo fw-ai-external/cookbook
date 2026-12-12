@@ -255,6 +255,6 @@ Agent-assisted debugging: first search the Fireworks training cookbook skill for
 
 - [Dedicated Training](https://docs.fireworks.ai/fine-tuning/training-api/dedicated.md) — user-facing lifecycle
 - [`sdk-checkpoints.md`](sdk-checkpoints.md) — checkpoint and resume behavior
-- Low-level `WeightSyncer` lifecycle: `fireworks.training.sdk.weight_syncer.WeightSyncer` (installed under `src/fireworks/training/sdk/weight_syncer.py`). Recipes use SDK-managed service hotload directly.
+- Low-level `WeightSyncer` lifecycle: `fireworks.training.sdk.weight_syncer.WeightSyncer` (source in `training/sdk/weight_syncer.py`). Recipes use SDK-managed service hotload directly.
 - `save_weights_for_sampler_ext`, `save_state`, `list_checkpoints`: `fireworks.training.sdk.client.FiretitanTrainingClient`.
 - Trainer + deployment managers this flow depends on: `fireworks.training.sdk.trainer.TrainerJobManager` and `fireworks.training.sdk.deployment.DeploymentManager`.
