@@ -1213,3 +1213,26 @@ def test_checkpoint_snapshot_includes_commits_behind_an_in_flight_row() -> None:
             assert [item.index for item in CursorDataLoader(list(range(4)), resume_state=checkpoint)] == [0, 3]
 
     _run(scenario())
+
+
+def test_metric_capture_is_scoped_across_concurrent_trainer_workers(monkeypatch):
+    from training.utils.logging import capture_metrics, log_metrics
+
+    monkeypatch.delenv("COOKBOOK_METRICS_FILE", raising=False)
+
+    async def arm(name):
+        async with _coordinator([]) as coordinator:
+            with capture_metrics() as records:
+                log_metrics({"arm": name, "phase": "start"}, step=1)
+                await coordinator.run_blocking("train_group", log_metrics, {"arm": name, "phase": "worker"}, step=1)
+            await coordinator.run_blocking("train_group", log_metrics, {"phase": "after"}, step=1)
+        return [event.record for event in records]
+
+    async def scenario():
+        return await asyncio.gather(arm("a"), arm("b"))
+
+    for name, records in zip(("a", "b"), _run(scenario()), strict=True):
+        assert records == [
+            {"arm": name, "phase": "start", "step": 1},
+            {"arm": name, "phase": "worker", "step": 1},
+        ]

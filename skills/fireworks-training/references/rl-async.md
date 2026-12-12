@@ -497,6 +497,13 @@ counters use the independent `producer/event` axis. Producer records are
 emitted while training is in progress, so refill and admission behavior is not
 reconstructed from one snapshot at publication.
 
+If your loop writes a separate experiment ledger, use
+`with capture_metrics() as events:` from `training.utils.logging` around a
+step. Await the trainer work inside the scope. Each event contains the same
+normalized `record` sent to JSONL and a `non_finite` map for stop checks.
+The Async RL coordinator forwards the capture to its trainer thread.
+Keep repeated step numbers in emission order.
+
 Read [`async-rl-metrics.md`](async-rl-metrics.md) for the metric glossary,
 invariants, W&B/JSONL reading procedure, refill proof, and tuning decision
 table.

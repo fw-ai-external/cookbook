@@ -118,3 +118,52 @@ def test_run_evaluation_reports_wall_time_and_failure() -> None:
     assert (metrics["eval/reward"], metrics["eval/failed"]) == (2.0, 0.0)
     assert metrics["eval/wall_time"] >= 0.0
     assert failed["eval/failed"] == 1.0 and "eval/reward" not in failed
+
+
+def test_heldout_calls_plain_rollouts_and_only_forwards_declared_context():
+    async def plain(row):
+        return _run(row["reward"])
+
+    seen = []
+
+    async def contextual(row, *, cursor_index, epoch, reward_only=False):
+        seen.append((cursor_index, epoch, reward_only))
+        return await plain(row)
+
+    rows = [{"reward": 0.25}, {"reward": 0.5}]
+    for rollout in (plain, contextual):
+        runs = asyncio.run(rollout_heldout_rows(rollout, rows, samples_per_row=1, step=7))
+        assert [group[0].segments[0].reward for group in runs] == [0.25, 0.5]
+    assert seen == [(0, 7, False), (1, 7, False)]
+    asyncio.run(rollout_heldout_rows(contextual, rows[:1], samples_per_row=1, step=0, reward_only=True))
+    assert seen[-1] == (0, 0, True)
+
+
+def test_heldout_strict_scoring_propagates_misconfigured_trials() -> None:
+    async def invalid(row):
+        raise ValueError("invalid prepared task")
+
+    with pytest.raises(ValueError, match="invalid prepared task"):
+        asyncio.run(rollout_heldout_rows(invalid, [{}], samples_per_row=1, raise_on_error=True))
+
+def test_heldout_strict_scoring_retains_valid_runs_after_a_discard() -> None:
+    from training.utils.rl.async_rl.errors import DiscardTrajectoryError
+
+    async def rollout(row, sample_index):
+        if sample_index == 0:
+            raise DiscardTrajectoryError("missing verifier score")
+        return _run(row["reward"])
+
+    runs = asyncio.run(rollout_heldout_rows(rollout, [{"reward": 0.5}], samples_per_row=2, raise_on_error=True))
+    assert runs[0][0] is None
+    assert runs[0][1].segments[0].reward == 0.5
+
+def test_heldout_strict_scoring_raises_infrastructure_discards() -> None:
+    from training.utils.rl.async_rl.errors import InfrastructureTrajectoryDiscardError
+
+    async def rollout(row):
+        raise InfrastructureTrajectoryDiscardError("Docker exhausted address pools", "harbor_docker_network_pool_exhausted")
+
+    with pytest.raises(InfrastructureTrajectoryDiscardError, match="Docker exhausted"):
+        asyncio.run(rollout_heldout_rows(rollout, [{}], samples_per_row=1, raise_on_error=True))
+    assert asyncio.run(rollout_heldout_rows(rollout, [{}], samples_per_row=1)) == [[None]]

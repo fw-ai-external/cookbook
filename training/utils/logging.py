@@ -13,9 +13,10 @@ import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from numbers import Integral, Real
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from training.utils import fileio
 from training.utils.config import WandBConfig
@@ -306,6 +307,51 @@ def _normalize_metrics(
     return record
 
 
+@dataclass(frozen=True)
+class CapturedMetric:
+    """One canonical record and numeric signals lost during JSON normalization."""
+
+    record: dict[str, Any]
+    non_finite: dict[str, float]
+
+
+_T = TypeVar("_T")
+_capture: contextvars.ContextVar[list[CapturedMetric] | None] = contextvars.ContextVar(
+    "cookbook_metric_capture", default=None
+)
+
+
+@contextmanager
+def capture_metrics() -> Iterator[list[CapturedMetric]]:
+    """Collect log_metrics calls in emission order without changing other sinks.
+
+    Read the records after the emitting tasks have joined. The innermost scope
+    receives each record, including records emitted before an exception.
+    """
+    records: list[CapturedMetric] = []
+    token = _capture.set(records)
+    try:
+        yield records
+    finally:
+        _capture.reset(token)
+
+
+def bind_metric_capture(function: Callable[[], _T]) -> Callable[[], _T]:
+    """Carry only the active metric collector to a trainer worker."""
+    records = _capture.get()
+    if records is None:
+        return function
+
+    def run() -> _T:
+        token = _capture.set(records)
+        try:
+            return function()
+        finally:
+            _capture.reset(token)
+
+    return run
+
+
 def log_metrics(
     metrics: dict[str, Any],
     *,
@@ -343,6 +389,14 @@ def log_metrics(
         record = _normalize_metrics(metrics, step)
         if path:
             fileio.append_jsonl(path, record)
+        records = _capture.get()
+        if records is not None:
+            non_finite = {
+                str(key): float(value)
+                for key, value in metrics.items()
+                if isinstance(value, Real) and record.get(str(key)) is None
+            }
+            records.append(CapturedMetric(record, non_finite))
         _log_mlflow(record)
 
         # The exact JSONL record is the W&B payload. Its transport axis is

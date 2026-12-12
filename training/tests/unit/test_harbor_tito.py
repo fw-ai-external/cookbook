@@ -1417,12 +1417,12 @@ def test_harness_evaluation_uses_verifier_reward_without_trainable_artifact(
     runner = module.make_rollout_fn(
         setup, harbor=_harbor(tmp_path, rollout_retries=0), **settings
     )
-    result = asyncio.run(runner({"task_name": "example"}, evaluation=True))
+    result = asyncio.run(runner({"task_name": "example"}, evaluation=True, reward_only=True))
 
     assert result is not None
     assert result.segments[0].reward == reward
     assert result.segments[0].loss_mask == []
-    assert result.metadata["evaluation_reward_only"] is True
+    assert result.metadata["reward_only"] is True
     assert result.metadata["tito_metrics"]["tito/trial/trial_wall_seconds_count"] == 1
     assert result.metadata["tito_metrics"]["tito/trial/trial_wall_seconds_sum"] == 2.5
     assert result.metadata["task_name"] == "example"
@@ -1471,7 +1471,7 @@ def test_reward_only_evaluation_does_not_invent_a_missing_score(
     runner = module.make_rollout_fn(
         _setup(tmp_path), harbor=_harbor(tmp_path, rollout_retries=0), **settings
     )
-    assert asyncio.run(runner({"task_name": "example"}, evaluation=True)) is None
+    assert asyncio.run(runner({"task_name": "example"}, evaluation=True, reward_only=True)) is None
 
 
 class _EnvironmentType(str, Enum):
@@ -2893,3 +2893,38 @@ def test_prepare_offline_verifier_cache_off_on_and_idempotent(
     ]
 
 
+
+
+@pytest.mark.parametrize("reward_only", [False, True])
+def test_fixed_eval_uses_the_same_rollout_with_optional_reward_only(reward_only):
+    from training.examples.harbor_rl.tito.evaluate import make_fixed_evaluation
+    from training.utils.rl.heldout import evaluation_rollout_fn
+
+    calls = []
+
+    async def rollout(row, *, evaluation=False, reward_only=False):
+        calls.append((row["task_name"], evaluation, reward_only))
+        return None
+
+    options = {"reward_only": True} if reward_only else {}
+    evaluate = make_fixed_evaluation([{"task_name": "a"}], completions_per_prompt=1, **options)
+    metrics = asyncio.run(evaluate(2, evaluation_rollout_fn(rollout)))
+    assert calls == [("a", True, reward_only)]
+    assert metrics["eval/no_trajectory"] == 1
+
+
+def test_harbor_defaults_to_certified_qwen_tokenizer_revision():
+    from training.examples.harbor_rl.tito import resolve_tokenizer_revision
+
+    assert resolve_tokenizer_revision("Qwen/Qwen3.8-27B") == "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
+    assert resolve_tokenizer_revision("Qwen/Qwen3.8-27B", "override") == "override"
+    assert resolve_tokenizer_revision("another-model") is None
+
+
+def test_harbor_harness_registry_covers_rollout_modules() -> None:
+    from training.examples.harbor_rl import harnesses
+
+    harness_dir = Path(harnesses.__file__).parent
+    assert set(harnesses.HARNESSES) == {
+        path.parent.name for path in harness_dir.glob("*/rollout.py")
+    }

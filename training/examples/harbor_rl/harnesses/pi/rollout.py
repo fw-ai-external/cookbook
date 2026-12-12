@@ -10,7 +10,6 @@ from training.examples.harbor_rl.tito.rollout import (
     HarborHarness,
     HarborRollout,
     HarborSettings,
-    materialize_harbor_evaluation,
     materialize_harbor_trajectory,
 )
 from training.examples.harbor_rl.tito.trial import HarborTrialOutcome
@@ -133,7 +132,6 @@ def make_rollout_fn(
                 "pi_version": PINNED_PI_VERSION,
             },
             materialize=_materialize_pi_trajectory,
-            materialize_evaluation=materialize_harbor_evaluation,
         ),
         harbor,
     )

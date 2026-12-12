@@ -225,7 +225,7 @@ def materialize_harbor_trajectory(
     return rollout
 
 
-def materialize_harbor_evaluation(outcome: HarborTrialOutcome) -> RolloutRun | None:
+def materialize_harbor_reward(outcome: HarborTrialOutcome) -> RolloutRun | None:
     """Preserve the selected verifier score without requiring training data."""
     if outcome.reward is None:
         return None
@@ -236,7 +236,7 @@ def materialize_harbor_evaluation(outcome: HarborTrialOutcome) -> RolloutRun | N
             )
         ],
         run_id=outcome.trial_name,
-        metadata={"evaluation_reward_only": True, "tito_metrics": {}},
+        metadata={"reward_only": True, "tito_metrics": {}},
     )
     _attach_trial_phase_metrics(rollout, outcome.phase_timings)
     return rollout
@@ -263,10 +263,6 @@ class HarborHarness:
     It runs in the artifact process while the trial directory still exists, so
     it may also read harness-owned event logs from ``outcome.trial_path``.
     """
-    materialize_evaluation: Callable[[HarborTrialOutcome], RolloutRun | None] | None = (
-        None
-    )
-    """Optional reward-only evaluation path that needs no trainable artifact."""
 
 
 @dataclass(frozen=True)
@@ -351,6 +347,15 @@ class HarborRollout:
         self._sidecar_bundle = build_sidecar_bundle(
             setup, settings.tito.bundle_root, renderer_name=settings.tito.renderer_name
         )
+        logger.info(
+            "Harbor harness=%s environment=%s TITO renderer=%s prompt_mode=%s tokenizer=%s bundle_sha256=%s",
+            harness.name,
+            settings.environment,
+            settings.tito.renderer_name,
+            settings.tito.prompt_mode,
+            getattr(setup, "tokenizer_id", None),
+            self._sidecar_bundle.digest,
+        )
         self._active_rollouts = ActiveRolloutTasks()
         self._artifact_processor = ArtifactProcessPool()
 
@@ -362,6 +367,7 @@ class HarborRollout:
         sample_index: int = 0,
         epoch: int = 0,
         evaluation: bool = False,
+        reward_only: bool = False,
         **_: Any,
     ) -> RolloutRun | None:
         async with self._active_rollouts.track():
@@ -394,6 +400,7 @@ class HarborRollout:
                     group_id=group_id,
                     sample_index=sample_index,
                     evaluation=evaluation,
+                    reward_only=reward_only,
                     prompt_hash=prompt_hash,
                     e2b_template=pin,
                 ),
@@ -432,6 +439,7 @@ class HarborRollout:
         group_id: str,
         sample_index: int,
         evaluation: bool,
+        reward_only: bool,
         prompt_hash: str,
         e2b_template: E2BTemplateRecord | None = None,
     ) -> RolloutRun | None:
@@ -458,9 +466,8 @@ class HarborRollout:
                 },
             )
         )
-        reward_only = evaluation and harness.materialize_evaluation is not None
         materializer = (
-            harness.materialize_evaluation
+            materialize_harbor_reward
             if reward_only
             else partial(
                 harness.materialize,
@@ -566,7 +573,7 @@ __all__ = [
     "HarborHarness",
     "HarborRollout",
     "HarborSettings",
-    "materialize_harbor_evaluation",
+    "materialize_harbor_reward",
     "materialize_harbor_trajectory",
     "resolve_trials_dir",
     "run_with_fresh_trajectory_retries",
