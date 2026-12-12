@@ -11,7 +11,7 @@ from training.tests.generate_kimi_sdk_encoders import generate_sdk_encoder_text
 
 TRAINING_ROOT = Path(__file__).resolve().parents[2]
 PUBLIC_REPOS = TRAINING_ROOT.parents[1]
-SDK_PATH = PUBLIC_REPOS / "python-sdk/src/fireworks/training/sdk"
+SDK_PATH = PUBLIC_REPOS / "python-sdk/training/sdk"
 
 
 def test_sdk_encoders_are_deterministic_lint_adaptations() -> None:

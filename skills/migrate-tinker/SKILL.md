@@ -23,7 +23,7 @@ Once per session, first run the check in [skill updates](../fireworks-training/r
 
 Record the source Tinker/cookbook versions, target Fireworks SDK version, and
 entrypoint. Inspect the installed target signatures and the SDK's
-[compatibility guide](https://github.com/fw-ai-external/python-sdk/blob/main/src/fireworks/training/sdk/TINKER_COMPATIBILITY.md).
+[compatibility guide](https://github.com/fw-ai-external/python-sdk/blob/main/training/sdk/TINKER_COMPATIBILITY.md).
 Use [compatibility and adaptation](references/compatibility.md) for the concrete
 type, API, publication, and checkpoint differences. Its versioned observations
 are a starting point; recheck them when targeting a different SDK release.

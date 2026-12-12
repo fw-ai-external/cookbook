@@ -33,7 +33,7 @@ def main() -> int:
         ("kimi_k3", "cookbook/training/renderer/_vendored/kimi_k3"),
         ("kimi_k31", "cookbook/training/renderer/tito/_vendored/kimi_k31"),
     ):
-        destination = public_repos / "python-sdk/src/fireworks/training/sdk/_vendored" / profile
+        destination = public_repos / "python-sdk/training/sdk/_vendored" / profile
         destination.mkdir(parents=True, exist_ok=True)
         for filename in ("__init__.py", "encoding_k3.py", "LICENSE", "PROVENANCE.md"):
             data = (public_repos / source_relative / filename).read_bytes()

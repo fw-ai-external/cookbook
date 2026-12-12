@@ -33,7 +33,7 @@ adapter is provided; construct native SDK inputs.
 
 For recipe-specific gaps, checkpoint naming, backward logprobs and the distinct
 dedicated/serverless publication flows, consult the SDK's
-[Tinker Cookbook compatibility guide](https://github.com/fw-ai-external/python-sdk/blob/main/src/fireworks/training/sdk/TINKER_COMPATIBILITY.md).
+[Tinker Cookbook compatibility guide](https://github.com/fw-ai-external/python-sdk/blob/main/training/sdk/TINKER_COMPATIBILITY.md).
 An extra metrics forward is an explicit recipe choice with GPU cost; the SDK
 does not silently add one to emulate missing backward logprobs.
 
