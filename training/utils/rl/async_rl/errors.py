@@ -69,6 +69,10 @@ class DiscardTrajectoryError(RuntimeError):
         )
 
 
+class InfrastructureTrajectoryDiscardError(DiscardTrajectoryError):
+    """A trial that training may drop but strict evaluation cannot score."""
+
+
 _TITO_DISCARD_CODES = frozenset(
     {
         "tito_sdk_parse_error",
@@ -559,6 +563,7 @@ __all__ = [
     "ErrorClassification",
     "ErrorDisposition",
     "DiscardTrajectoryError",
+    "InfrastructureTrajectoryDiscardError",
     "RecoverableCircuitBreaker",
     "RecoverableRolloutError",
     "RolloutErrorClassifier",

@@ -371,3 +371,20 @@ def test_metrics_reporter_failure_does_not_raise(monkeypatch):
         log_metrics({"train/loss": 0.1}, step=1)
     finally:
         logging_utils.clear_metrics_reporter()
+
+
+def test_metric_capture_preserves_the_ledger_and_nonfinite_signals(monkeypatch, tmp_path):
+    path = tmp_path / "events.jsonl"
+    monkeypatch.setenv("COOKBOOK_METRICS_FILE", str(path))
+    with logging_utils.capture_metrics() as outer:
+        log_metrics({"loss": float("inf")}, step=3)
+        with logging_utils.capture_metrics() as inner:
+            log_metrics({"loss": 1.0}, step=3)
+        log_metrics({"loss": None}, step=3)
+
+    assert outer[0].non_finite == {"loss": float("inf")}
+    assert outer[0].record == outer[1].record == {"step": 3, "loss": None}
+    assert outer[1].non_finite == {}
+    assert [json.loads(line) for line in path.read_text().splitlines()] == [
+        outer[0].record, inner[0].record, outer[1].record
+    ]

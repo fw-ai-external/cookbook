@@ -99,6 +99,7 @@ ROLLOUT_CONTEXT_KWARGS = frozenset(
         "sample_index",
         "end_of_epoch",
         "evaluation",
+        "reward_only",
     }
 )
 """Context a recipe offers each ``rollout_fn`` call; it receives the names it accepts."""

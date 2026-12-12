@@ -20,29 +20,18 @@ async def evaluate_rows(
     metric_prefix: str,
     step: int,
     max_concurrency: int | None = None,
+    reward_only: bool = False,
 ) -> dict[str, float | int]:
-    """Run fixed rows without assembling a train batch or mutating weights.
-
-    Each call passes ``epoch=step`` and ``cursor_index=row_index`` so every
-    evaluation gets its own Harbor rollout group and trial identity. A failed
-    rollout counts as ``no_trajectory``.
-    """
-
-    async def rollout_at_step(row: dict[str, Any], *, row_index: int, **context: Any):
-        return await rollout_fn(
-            row, row_index=row_index, cursor_index=row_index, epoch=step, **context
-        )
-
-    results = [
-        run
-        for runs in await rollout_heldout_rows(
-            rollout_at_step,
-            rows,
-            samples_per_row=completions_per_prompt,
-            max_concurrency=max_concurrency,
-        )
-        for run in runs
-    ]
+    """Compute aggregate metrics from the same grouped trajectories as per-task scoring."""
+    groups = await rollout_heldout_rows(
+        rollout_fn,
+        rows,
+        samples_per_row=completions_per_prompt,
+        step=step,
+        max_concurrency=max_concurrency,
+        reward_only=reward_only,
+    )
+    results = [run for group in groups for run in group]
     runs = [run for run in results if run is not None]
     rewards = [float(run.segments[0].reward) for run in runs]
     trainable_tokens = [count_trainable_tokens(run) for run in runs]
@@ -105,6 +94,7 @@ def make_fixed_evaluation(
     completions_per_prompt: int,
     metric_prefix: str = "eval",
     max_concurrency: int | None = None,
+    reward_only: bool = False,
 ) -> RolloutEvaluationFn:
     """Build the recipes' ``evaluation_fn(step, rollout_fn)`` over fixed rows."""
     if not rows:
@@ -119,6 +109,7 @@ def make_fixed_evaluation(
             metric_prefix=metric_prefix,
             step=step,
             max_concurrency=max_concurrency,
+            reward_only=reward_only,
         )
 
     return evaluate

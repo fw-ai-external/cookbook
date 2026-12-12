@@ -24,6 +24,7 @@ from typing import Any
 from fireworks.training.sdk.deployment import DeploymentSampler
 
 from training.examples.harbor_rl.records import write_json
+from training.examples.harbor_rl.tito import resolve_tokenizer_revision
 from training.examples.harbor_rl.tito.evaluate import evaluate_rows
 from training.examples.harbor_rl.tito.rollout import (
     DEFAULT_MAX_CONCURRENT_TRIALS,
@@ -166,7 +167,7 @@ def deploy_config(args: argparse.Namespace, **overrides: Any) -> DeployConfig:
         deployment_id=args.deployment_id,
         deployment_shape=getattr(args, "deployment_shape", None),
         tokenizer_model=args.tokenizer_model,
-        tokenizer_revision=args.tokenizer_revision,
+        tokenizer_revision=resolve_tokenizer_revision(args.tokenizer_model, args.tokenizer_revision),
         replica_count=args.replica_count,
         sample_timeout=args.sample_timeout,
         **overrides,
@@ -239,7 +240,9 @@ def deployment_rollout_setup(
     api_key = os.environ["FIREWORKS_API_KEY"]
     base_url = os.environ.get("FIREWORKS_BASE_URL", "https://api.fireworks.ai")
     headers = read_api_extra_headers_env()
-    tokenizer = load_tokenizer(tokenizer_model, tokenizer_revision, base_model=base_model)
+    tokenizer = load_tokenizer(
+        tokenizer_model, resolve_tokenizer_revision(tokenizer_model, tokenizer_revision), base_model=base_model
+    )
     sample_kwargs = default_sample_kwargs(
         max_tokens=max_completion_tokens,
         temperature=temperature,
