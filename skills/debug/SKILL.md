@@ -35,6 +35,8 @@ an explicit handoff to `configure` and a new approved plan.
 `training/...` paths are in the fw-ai-external/cookbook repo; resolve them with
 `../fireworks-training/references/cookbook-code.md`.
 
+Once per session, first run the check in [skill updates](../fireworks-training/references/skill-updates.md).
+
 ## Entry routing
 
 | Signal | Route |

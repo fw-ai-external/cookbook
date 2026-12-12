@@ -27,6 +27,7 @@ from training.examples.harbor_rl.tasks.dabstep.manifest import (
     DABstepManifest,
     make_adaptive_rollout_factory,
 )
+from training.examples.harbor_rl.tito import resolve_tokenizer_revision
 from training.examples.harbor_rl.tito.evaluate import make_fixed_evaluation
 from training.examples.harbor_rl.tito.trial import load_harbor_rows
 from training.recipes.experiment.async_rl_loop_serverless import (
@@ -104,7 +105,7 @@ def build_config(args: argparse.Namespace, *, run_dir: Path, run_name: str) -> C
     return Config(
         base_model=args.base_model,
         tokenizer_model=args.tokenizer_model,
-        tokenizer_revision=args.tokenizer_revision,
+        tokenizer_revision=resolve_tokenizer_revision(args.tokenizer_model, args.tokenizer_revision),
         completions_per_prompt=COMPLETIONS_PER_PROMPT,
         prompt_groups_per_step=PROMPT_GROUPS_PER_STEP,
         max_completion_tokens=MAX_COMPLETION_TOKENS,

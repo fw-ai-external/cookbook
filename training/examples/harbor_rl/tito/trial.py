@@ -61,6 +61,7 @@ from training.utils.errors import UserConfigError
 from training.utils.rl import trial_events
 from training.utils.rl.async_rl.errors import (
     DiscardTrajectoryError,
+    InfrastructureTrajectoryDiscardError,
     RecoverableRolloutError,
     trajectory_discard_error,
 )
@@ -1309,14 +1310,14 @@ def _finish_harbor_trial(
                 retry_error.trace_paths = exc.trace_paths
                 raise retry_error from exc
             if docker_network_pool_exhausted:
-                raise DiscardTrajectoryError(
+                raise InfrastructureTrajectoryDiscardError(
                     "Docker exhausted its address pools while creating the isolated Harbor network",
                     "harbor_docker_network_pool_exhausted",
                     retained[0] if retained else None,
                     diagnostics={"final_error_kind": exception_type},
                 ) from exc
             if exception_type is not None:
-                raise DiscardTrajectoryError(
+                raise InfrastructureTrajectoryDiscardError(
                     "Harbor did not collect a valid TITO artifact after an agent failure",
                     "harbor_artifact_unavailable",
                     retained[0] if retained else None,

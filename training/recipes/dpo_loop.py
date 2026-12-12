@@ -107,7 +107,7 @@ from training.utils.metrics import OPTIMIZER_DIAGNOSTIC_KEYS, optimizer_metrics
 from training.utils.resource_autosizing import select_render_worker_count
 from training.utils.rl.reference import SamplerReference
 from training.utils.progress import ProgressFn, safe_progress, session_and_run
-from training.utils.serverless import setup_serverless_training, validate_training_tier
+from training.utils.serverless import run_summary, setup_serverless_training, validate_training_tier
 from training.utils.streaming import (
     RenderDrop,
     dataset_error_for_rendered_row,
@@ -1013,6 +1013,7 @@ def main(
     warning if it raises, and never stops training.
     """
     cfg = config
+    run_started_at = time.monotonic()
     notify = safe_progress(progress_fn)
     _validate_dpo_beta(cfg.beta)
     if cfg.grad_norm_metrics not in {"off", "basic", "detailed"}:
@@ -1275,14 +1276,17 @@ def main(
 
         # -- Final checkpoint --------------------------------------------------
 
-        if cfg.save_final_checkpoint and (
-            step > step_offset or (cfg.serverless and cfg.output_model_id and resume_info)
-        ):
+        trained_new_steps = step > step_offset
+        # A run can stop after its last periodic checkpoint lands on the final
+        # step, or after the final checkpoint but before promotion. Its resume
+        # has no steps left, but must still export and promote the loaded weights.
+        needs_model_finalization = resume_info is not None and bool(cfg.output_model_id)
+        if cfg.save_final_checkpoint and (trained_new_steps or needs_model_finalization):
             cp_name = f"step-{step}"
             notify("checkpoint_saving", step=step)
             ref = ckpt.save(
                 cp_name,
-                resumable=True,
+                resumable=trained_new_steps,
                 promotable=final_checkpoint_promotable,
                 data_consumed=cursor.value,
             )
@@ -1290,13 +1294,22 @@ def main(
 
             if getattr(cfg, "output_model_id", None):
                 notify("promoting", model=cfg.output_model_id)
-                if cfg.serverless:
-                    ckpt.promote_latest(cfg.output_model_id, cfg.base_model, checkpoint_name=cp_name)
-                else:
-                    ckpt.promote_latest(cfg.output_model_id, cfg.base_model)
+                # Name the checkpoint just saved: after a zero-step resume from an
+                # older checkpoint, a newer export may still be on the trainer.
+                ckpt.promote_latest(cfg.output_model_id, cfg.base_model, checkpoint_name=cp_name)
                 notify("promoted", model=cfg.output_model_id)
 
-        logger.info("Training complete: %d optimizer steps (%d new)", step, step - step_offset)
+        logger.info(
+            "Training complete: %d optimizer steps (%d new); %s",
+            step,
+            step - step_offset,
+            run_summary(
+                started_at=run_started_at,
+                service=service,
+                training_tier=cfg.training_tier,
+                serverless=cfg.serverless,
+            ),
+        )
         wandb_finish()
         return {"steps": step, "policy_job_id": policy_job_id, "reference_job_id": reference_job_id}
 

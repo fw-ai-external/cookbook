@@ -32,7 +32,11 @@ The path returned by `save_weights_for_sampler()` is an HF/PEFT sampler
 snapshot, not a resumable training checkpoint. It may contain files such as
 `adapter_config.json` and `adapter_model.safetensors`, but it has no DCP trainer
 state or optimizer state. Do not pass that path to `load_state()` or
-`create_training_client_from_state()`.
+`create_training_client_from_state()`. The reverse fails too: a `save_state()`
+DCP path is not a sampler snapshot, so `create_sampling_client(model_path=...)`
+cannot load it. On serverless both look like `<account>/run-<id>/<name>`. The
+`ref` of a `checkpoint_saved` progress event and a recipe's
+`final_training_checkpoint` are DCP paths.
 
 - Exact continuation: call `save_state()` after a successful `optim_step()` and
   resume from the returned DCP path. This restores weights and optimizer state.
@@ -41,6 +45,10 @@ state or optimizer state. Do not pass that path to `load_state()` or
   recipe step, and data cursor start fresh.
 - Sampling/hotload: use the identity returned by
   `save_weights_for_sampler()` with the sampler deployment.
+
+When the SDK creates a sampling session from a checkpoint, its default HTTP
+read timeout is 150 seconds so the server can wait for the checkpoint or
+return a not-found error.
 
 The trainer API rejects an existing non-DCP directory before distributed
 checkpoint loading, so a sampler/DCP type mismatch is returned as a
@@ -389,9 +397,14 @@ weights with a fresh optimizer, use `warm_start_from_adapter` on supported
 The Muse Glimmer starter (`training/examples/sft/muse_glimmer_starter.py`) runs
 a serverless LoRA loop with `launch --surface serverless`. It saves a
 resumable checkpoint every 20 optimizer steps (`--dcp-save-interval`; `0` turns
-saving off) and prints each `<account>/run-<id>/starter-step-<N>` reference. A
-run that fails or is interrupted prints the `launch` command that continues
-it: the run's flags plus `--init-from-checkpoint <reference>`. After any other
+saving off) and prints each `<account>/run-<id>/starter-step-<N>` reference.
+Those are DCP references: use them with `--init-from-checkpoint` or
+`load_state*`, never with `create_sampling_client`. To sample the adapters,
+also after the run ends, use the `starter-base` and `starter-tuned` sampler
+checkpoints: the final summary prints the tuned path, and `summary.json` lists
+both under `sampler_checkpoints`. A run that fails or is interrupted prints the
+`launch` command that continues it: the run's flags plus
+`--init-from-checkpoint <reference>`. After any other
 stop, build that command from the newest printed reference. The resumed run
 restores the adapter and optimizer state, saves it again in its own session,
 and skips the steps already done. A session can expire while its saved DCP

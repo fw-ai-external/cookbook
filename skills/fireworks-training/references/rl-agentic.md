@@ -376,11 +376,22 @@ describes itself once as a `HarborHarness` (agent import path, pinned version,
 call classifier, materializer); the harness-neutral
 `harbor_rl/tito/rollout.py` `HarborRollout` owns its typed `HarborSettings`
 (sidecar settings in `TITOSidecarSettings`), fresh-trajectory
-retries, trial admission, and artifact-process materialization:
+retries, trial admission, and artifact processing.
 
-Pi and mimoagent return the verifier score for `evaluation=True` without requiring
-trainable TITO segments, preserving official zeros after an agent/parser failure.
-Training rollouts still require validated artifacts; an absent verifier score stays ungraded.
+Select the harness with `get_rollout_builder(name)` and install the matching
+task dependencies with `get_task_preparer(name)` from
+`training.examples.harbor_rl.harnesses`. Pass the renderer name and prompt
+mode explicitly in `TITOSidecarSettings`. Check the startup log for the
+selected harness, renderer, tokenizer, prompt mode, and bundle digest.
+For Qwen3.8-27B, the Harbor examples default to the certified tokenizer
+revision `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`. An explicit revision takes precedence and
+still needs to match the renderer's tokenizer contract.
+
+Every harness runs the same trial for training and evaluation. By default both
+return a validated TITO trajectory. Fixed held-out evaluation can opt into
+`reward_only=True` to keep official verifier scores even when a trajectory
+cannot be used for training. Reward-only evaluation omits trainable-token metrics.
+An absent verifier score stays ungraded.
 
 - Harbor owns local Docker task execution and verifier reward;
 - OpenCode, Pi, Mini-SWE-Agent, or mimoagent supplies the multi-turn agent and tool behavior;

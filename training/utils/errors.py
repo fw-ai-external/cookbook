@@ -28,5 +28,9 @@ NO_VALID_PREFERENCE_PAIRS_MESSAGE = (
 )
 
 
+class SdkVersionError(UserConfigError):
+    """Raised when the installed Training SDK (``fireworks-ai``) is older than the cookbook needs."""
+
+
 class WandbConfigError(UserConfigError):
     """Raised when Weights & Biases auth/config is invalid (bad key, entity, or project)."""

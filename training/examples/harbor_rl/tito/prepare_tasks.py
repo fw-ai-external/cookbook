@@ -185,6 +185,75 @@ def _disable_prebuilt_image(task_config: Path) -> None:
     task_config.write_text(rewritten, encoding="utf-8")
 
 
+OFFLINE_VERIFIER_CACHE_MARKER = 'LABEL ai.fireworks.tito.offline-verifier-cache="v1"'
+_OFFLINE_VERIFIER_END_MARKER = 'LABEL ai.fireworks.tito.offline-verifier-cache-end="v1"'
+_COMPATIBLE_OFFLINE_VERIFIER_MARKERS: tuple[str, ...] = (
+    OFFLINE_VERIFIER_CACHE_MARKER,
+    'LABEL ai.fireworks.autoresearch.swebench-verifier-cache="v1"',
+)
+_PINNED_UV_VERSION = "0.12.17"
+_OFFLINE_VERIFIER_PRECOMPILE_BODY = f"""
+{OFFLINE_VERIFIER_CACHE_MARKER}
+USER root
+RUN set -eu; \\
+    export PATH="/root/.local/bin:/opt/fireworks-uv/bin-only:$PATH"; \\
+    if ! command -v uv >/dev/null 2>&1; then \\
+      python3 -m venv /opt/fireworks-uv/venv; \\
+      /opt/fireworks-uv/venv/bin/pip install --no-cache-dir uv=={_PINNED_UV_VERSION}; \\
+      mkdir -p /opt/fireworks-uv/bin-only; \\
+      ln -sf /opt/fireworks-uv/venv/bin/uv /opt/fireworks-uv/bin-only/uv; \\
+      chmod -R a+rX /opt/fireworks-uv; \\
+    fi; \\
+    printf '%s\\n' \\
+      '# /// script' \\
+      '# requires-python = ">=3.11"' \\
+      '# dependencies = ["swebench==4.0.3", "datasets==2.16.1", "fastcore<1.11"]' \\
+      '# ///' \\
+      'import swebench.harness.grading' \\
+      >/tmp/_warm_swebench_verifier.py; \\
+    uv run /tmp/_warm_swebench_verifier.py; \\
+    rm -f /tmp/_warm_swebench_verifier.py
+ENV PATH="/opt/fireworks-uv/bin-only:${{PATH}}" UV_OFFLINE=1 PIP_NO_BUILD_ISOLATION=0 PIP_NO_INDEX=1
+{_OFFLINE_VERIFIER_END_MARKER}
+"""
+
+
+def _strip_offline_verifier_cache_layer(dockerfile_text: str) -> tuple[str, bool]:
+    """Remove an existing offline-verifier block so harness installation precedes offline ENV vars."""
+    for start_marker in _COMPATIBLE_OFFLINE_VERIFIER_MARKERS:
+        start_idx = dockerfile_text.find(start_marker)
+        if start_idx < 0:
+            continue
+        prefix = dockerfile_text[:start_idx]
+        rest = dockerfile_text[start_idx:]
+        end_idx = rest.find(_OFFLINE_VERIFIER_END_MARKER)
+        if end_idx >= 0:
+            after = rest[end_idx + len(_OFFLINE_VERIFIER_END_MARKER) :].lstrip("\r\n")
+        else:
+            lines = rest.splitlines(keepends=True)
+            cut = 0
+            for i, line in enumerate(lines):
+                if "UV_OFFLINE=1" in line:
+                    cut = i + 1
+                    break
+            after = "".join(lines[cut:]) if cut > 0 else ""
+        combined = prefix.rstrip() + ("\n" + after if after else "\n")
+        return combined, True
+    return dockerfile_text, False
+
+
+def append_offline_verifier_cache_layer(dockerfile_path: Path) -> None:
+    """Idempotently prewarm SWE-bench ``uv`` verifier dependencies and enforce offline pip/uv env vars."""
+    existing = dockerfile_path.read_text(encoding="utf-8")
+    if any(marker in existing for marker in _COMPATIBLE_OFFLINE_VERIFIER_MARKERS):
+        return
+    restore_user = _final_stage_user(existing)
+    layer = _OFFLINE_VERIFIER_PRECOMPILE_BODY
+    if restore_user is not None:
+        layer += f"USER {restore_user}\n"
+    dockerfile_path.write_text(existing.rstrip() + "\n" + layer, encoding="utf-8")
+
+
 def prepare_with_installer(
     source: Path,
     destination: Path,
@@ -194,6 +263,7 @@ def prepare_with_installer(
     suffix_builder: Callable[[str | None], str],
     base_image: str | None = None,
     task_names: Iterable[str] | None = None,
+    offline_verifier_cache: bool = False,
 ) -> list[Path]:
     """Copy task contexts and append one pinned agent installation layer."""
     source = source.resolve()
@@ -255,9 +325,10 @@ def prepare_with_installer(
         )
         if existing_marker is not None:
             raise ValueError(f"task {task.name!r} already contains {existing_marker!r}")
-        original = (
+        original_raw = (
             f"FROM {base_image}\n" if base_image is not None else source_dockerfile
         )
+        original, had_verifier_layer = _strip_offline_verifier_cache_layer(original_raw)
         restore_user = (
             base_restore_user
             if base_image is not None
@@ -267,12 +338,16 @@ def prepare_with_installer(
             original.rstrip() + "\n" + suffix_builder(restore_user),
             encoding="utf-8",
         )
+        if offline_verifier_cache or had_verifier_layer:
+            append_offline_verifier_cache_layer(dockerfile)
         _disable_prebuilt_image(task_output_path(target, "task.toml"))
         prepared.append(target)
     return prepared
 
 
 __all__ = [
+    "OFFLINE_VERIFIER_CACHE_MARKER",
+    "append_offline_verifier_cache_layer",
     "build_node_22_harness_suffix",
     "build_python_harness_suffix",
     "prepare_with_installer",

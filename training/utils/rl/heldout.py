@@ -21,6 +21,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
+from training.utils.rl.async_rl.errors import DiscardTrajectoryError, InfrastructureTrajectoryDiscardError
 from training.utils.rl.rollout.setup import RolloutFn, call_rollout_fn, rollout_context_names
 from training.utils.rl.rollout.types import RolloutRun
 from training.utils.timer import wall_timer
@@ -89,13 +90,20 @@ async def rollout_heldout_rows(
     *,
     samples_per_row: int,
     max_concurrency: int | None = None,
+    step: int | None = None,
+    reward_only: bool = False,
+    raise_on_error: bool = False,
 ) -> HeldoutRuns:
     """Run every row ``samples_per_row`` times and group the results by row.
 
     ``rollout_fn`` is the recipe-provided evaluation rollout, which accepts the
     loop's context keywords (``row_index``, ``sample_index``, ...). A rollout
     that raises is logged and reported as ``None`` so one failed trajectory
-    does not void the whole evaluation.
+    does not void the whole evaluation. When supplied, step identifies the
+    sampling epoch and each held-out row receives its own cursor. Only an
+    explicit reward_only request allows skipping trajectory construction.
+    Strict evaluation propagates infrastructure failures and other exceptions
+    after all trials finish. Trajectory-local discards produce an empty attempt.
     """
     if samples_per_row < 1:
         raise ValueError("samples_per_row must be >= 1")
@@ -103,17 +111,18 @@ async def rollout_heldout_rows(
         raise ValueError("max_concurrency must be >= 1")
     semaphore = asyncio.Semaphore(max_concurrency) if max_concurrency else None
 
+    names = rollout_context_names(rollout_fn)
+
     async def run_one(row_index: int, row: Mapping[str, Any], sample_index: int):
-        call = rollout_fn(
-            dict(row),
-            row_index=row_index,
-            sample_index=sample_index,
-            rollout_idx=sample_index,
-        )
+        context = dict(row_index=row_index, sample_index=sample_index, rollout_idx=sample_index)
+        if step is not None:
+            context.update(cursor_index=row_index, epoch=step)
+        if reward_only:
+            context["reward_only"] = True
         if semaphore is None:
-            return await call
+            return await call_rollout_fn(rollout_fn, dict(row), context, names)
         async with semaphore:
-            return await call
+            return await call_rollout_fn(rollout_fn, dict(row), context, names)
 
     results = await asyncio.gather(
         *(
@@ -125,8 +134,11 @@ async def rollout_heldout_rows(
     )
     runs: list[RolloutRun | None] = []
     for result in results:
+        if isinstance(result, DiscardTrajectoryError) and not isinstance(result, InfrastructureTrajectoryDiscardError):
+            runs.append(None)
+            continue
         if isinstance(result, BaseException):
-            if not isinstance(result, Exception):
+            if raise_on_error or not isinstance(result, Exception):
                 raise result
             logger.warning(
                 "held-out rollout failed: %s: %s", type(result).__name__, result
@@ -154,10 +166,10 @@ def make_heldout_evaluation(
     fixed_rows = tuple(dict(row) for row in rows)
 
     async def evaluate(step: int, rollout_fn: Callable[..., Awaitable[Any]]):
-        del step
         runs = await rollout_heldout_rows(
             rollout_fn,
             fixed_rows,
+            step=step,
             samples_per_row=samples_per_row,
             max_concurrency=max_concurrency,
         )

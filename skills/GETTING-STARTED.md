@@ -134,8 +134,8 @@ still works.
 
 ## Update
 
-Installed skills don't update on their own. Update before a session when the
-docs mention a newer skill behavior.
+Installed skills don't update on their own. Once per session, the skills check
+whether newer ones are published and offer to update. To update yourself:
 
 Claude Code:
 

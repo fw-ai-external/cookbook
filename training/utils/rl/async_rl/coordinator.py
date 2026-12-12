@@ -12,6 +12,7 @@ from typing import Any, TypeVar
 
 from training.utils.rl.rollout.setup import DynamicFilterFn
 from training.utils.data import compute_advantages
+from training.utils.logging import bind_metric_capture
 from training.utils.phase_tracing import bind_phase_trace_context, phase_span
 from training.utils.rl.async_rl.batch import OptimizerBatch
 from training.utils.rl.async_rl.errors import (
@@ -156,7 +157,7 @@ class AsyncRLCoordinator:
                 attributes=attributes,
             ):
                 call = functools.partial(function, *args, **kwargs)
-                worker_future = executor.submit(bind_phase_trace_context(call))
+                worker_future = executor.submit(bind_metric_capture(bind_phase_trace_context(call)))
                 result = await self._await_joined(worker_future)
             if optimizer_batch is not None and operation == "optimizer":
                 optimizer_batch._train_finished_at = time.monotonic()

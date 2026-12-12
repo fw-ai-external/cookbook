@@ -21,6 +21,12 @@ work, so they can be slower. Deployments are priced separately. The SDK default 
 `paid`, and the account still needs a payment method on file. Say this in one
 or two lines; do not list every limit unless the user asks.
 
+The cookbook has no tokenizer default for Inkling 2 Small yet, so every
+cookbook run on `accounts/fireworks/models/inkling-2-small` needs
+`--tokenizer-model thinkingmachines/Inkling-2-Small`. Without it the SFT and
+DPO scripts stop before creating a session, and the DeepMath RL script falls
+back to its Kimi K3 tokenizer.
+
 Before calling a starter free:
 
 1. Confirm the plan's model is one of the two above and the plan sets

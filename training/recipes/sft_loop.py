@@ -94,7 +94,7 @@ from training.utils.losses import make_batch_weighted_sft_loss_fn, perplexity_fr
 from training.utils.metrics import optimizer_metrics
 from training.utils.resource_autosizing import select_render_worker_count
 from training.utils.progress import ProgressFn, safe_progress, session_and_run
-from training.utils.serverless import setup_serverless_training, validate_training_tier
+from training.utils.serverless import run_summary, setup_serverless_training, validate_training_tier
 from training.utils.sft_runtime import SFTRuntime
 from training.utils.sft_generation_eval import (
     prepare_generation_eval,
@@ -1050,6 +1050,7 @@ def main(
     warning if it raises, and never stops training.
     """
     cfg = config
+    run_started_at = time.monotonic()
     notify = safe_progress(progress_fn)
     if runtime is not None:
         if not cfg.serverless or cfg.close_session_on_exit:
@@ -1709,7 +1710,16 @@ def main(
                 logger.exception("Generation evaluation failed; the trained model is still available")
 
         check_active()
-        logger.info("Training complete: %d optimizer steps", step)
+        logger.info(
+            "Training complete: %d optimizer steps; %s",
+            step,
+            run_summary(
+                started_at=run_started_at,
+                service=service,
+                training_tier=cfg.training_tier,
+                serverless=cfg.serverless,
+            ),
+        )
         wandb_finish()
         return {
             "steps": step,

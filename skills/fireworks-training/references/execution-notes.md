@@ -71,6 +71,8 @@ report it.
     plus `grad_norm`. Report these numbers.
   - `checkpoint_saved` (`ref`), `evaluation_finished` (`metrics`), `promoting`
     and `promoted` (`model`). Tell the user before promotion finishes, not after.
+    A `checkpoint_saved` `ref` resumes training only; never offer it for
+    `create_sampling_client`.
   - `error` (`kind`, fixed `message`, `detail` with the HTTP status or error
     type) and `stopped` (`reason`, and a `message` with the resume command).
     The full error is in the console traceback.
@@ -102,6 +104,21 @@ report it.
   script killed without cleanup keeps the slot until its session expires, up to
   about 15 minutes.
 
+## Free-tier runs
+
+- Free runs (`training_tier="free"`) have lower rate limits and are slower than
+  paid runs, and they can wait behind paid work. Say this once in the plan,
+  without numbers.
+- The SDK logs one warning when it creates a free run, names the free tier when
+  a free run pauses for capacity, and logs `Free tier rate limit hit; retrying.`
+  the first time the free rate limit is hit. These are expected; the run keeps
+  going.
+- After a free run, report its wall time: `duration_s` from `run_finished`, or
+  the `wall time` in the recipe's `Training complete` log line, which also
+  names the tier. If the run paused for capacity or ran well past its estimate,
+  add one line that a paid run would be faster. Never rerun as paid without the
+  user's approval.
+
 ## Reporting what still costs money
 
 Name only documented facts. The serverless docs say checkpoint storage is
@@ -127,4 +144,6 @@ false): those ran out of `max_tokens` and measure the budget, not the model. Kee
 report a paired comparison (for example an exact McNemar test) and intervals,
 not only two means. The starter's serverless path writes
 `predictions_base.jsonl`, `predictions_tuned.jsonl`, and a `paired` block in
-`summary.json`.
+`summary.json`. Its `sampler_checkpoints` block has the base and tuned sampler
+paths. Give the user those for sampling after the run, not a `starter-step-N`
+reference.

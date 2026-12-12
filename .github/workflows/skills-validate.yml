@@ -38,5 +38,6 @@ jobs:
         run: |
           python skills/validate_skills.py
           python skills/test_entry_points.py
+          python skills/test_check_skills_current.py
           python skills/test_research_configure_handoff.py
           python -m unittest skills.configure.tests.test_cost_estimation_contract -v

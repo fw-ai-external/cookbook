@@ -354,6 +354,8 @@ def test_checkpoint_step_accepts_only_the_reference_a_run_prints():
     for bad in (
         "starter-step-20",
         f"{RUN_REF}/step-20",
+        # A sampler checkpoint has no optimizer state, so it cannot resume a run.
+        f"{RUN_REF}/starter-tuned",
         f"{RUN_REF}/starter-step-20x",
         "acme/run-1/starter-step-20",
         "acme/foo/starter-step-20",
@@ -373,6 +375,8 @@ def test_the_resume_command_reproduces_every_setting():
     progress.step = 3
     message = starter._stopped_message(args, progress)
     assert message.startswith("The run stopped after step 3. To continue from its step-2 checkpoint")
+    # Users sample whatever reference they are given, so the message says this one cannot be.
+    assert "it resumes training only and cannot be sampled" in message.splitlines()[0]
     argv = shlex.split(message.splitlines()[-1])
     assert argv[:4] == ["python", "-m", "examples.sft.muse_glimmer_starter", "launch"]
     resumed = starter.parse_args(argv[3:])
@@ -513,6 +517,13 @@ def test_a_stopped_run_prints_a_command_that_resumes_it(
     ]
     summary = json.loads((tmp_path / "summary.json").read_text())
     assert (summary["steps"], summary["resumed_from"]) == (5, f"{NEXT_RUN_REF}/starter-step-2")
+    # The sampleable paths are this attempt's sampler checkpoints, not a resume checkpoint.
+    sampler_checkpoints = summary["sampler_checkpoints"]
+    assert (sampler_checkpoints["base"], sampler_checkpoints["tuned"]) == (
+        f"{third_run}/starter-base",
+        f"{third_run}/starter-tuned",
+    )
+    assert f'create_sampling_client(model_path="{third_run}/starter-tuned")' in stderr
     assert "this attempt only" in summary["cost"]["evaluation_sampling"]["note"]
 
     with pytest.raises(SystemExit, match="past this run's 5 steps"):
@@ -570,6 +581,23 @@ def test_a_launch_reports_progress_to_the_terminal_the_event_log_and_the_page(
     assert "✓ Connected. Training session: session-1" in err
     assert "✓ Step 1/5 done in 0s · loss 0.5" in err
     assert err.index("Promoting the tuned adapter") < err.index("✓ Promoted: accounts/acme/models/muse-starter-sl-r1")
+    # Each step checkpoint is labeled resume-only, and the summary ends by naming the
+    # sampler checkpoint to sample instead.
+    saved = f"✓ Saved a resumable checkpoint at step 2: {RUN_REF}/starter-step-2 (resume only; cannot be sampled)"
+    assert saved in err
+    lines = err.splitlines()
+    sample = lines.index("  Sample the tuned adapter (works after the run ends, kept about 30 days):")
+    assert lines[sample + 1] == f'    create_sampling_client(model_path="{RUN_REF}/starter-tuned")'
+    assert lines[sample + 2].startswith(f"  Base adapter for comparison: {RUN_REF}/starter-base. The starter-step-N")
+    assert lines[sample + 2].endswith("create_sampling_client cannot load them.")
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["sampler_checkpoints"] == {
+        "base": f"{RUN_REF}/starter-base",
+        "tuned": f"{RUN_REF}/starter-tuned",
+        "note": starter.SAMPLER_CHECKPOINTS_NOTE,
+    }
+    assert "create_sampling_client" in starter.SAMPLER_CHECKPOINTS_NOTE
+    assert "starter-step-N checkpoints only resume training" in starter.SAMPLER_CHECKPOINTS_NOTE
 
 
 def test_a_known_start_failure_prints_one_plain_line_before_the_traceback(

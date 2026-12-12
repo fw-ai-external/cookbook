@@ -17,11 +17,13 @@ The Fireworks SDK owns its classes, transport, futures, and errors. Familiar
 method names are not a promise of drop-in compatibility with Tinker. Do not
 replace `tinker` globally or send a current Tinker client to a Fireworks URL.
 
+Once per session, first run the check in [skill updates](../fireworks-training/references/skill-updates.md).
+
 ## Establish the migration boundary
 
 Record the source Tinker/cookbook versions, target Fireworks SDK version, and
 entrypoint. Inspect the installed target signatures and the SDK's
-[compatibility guide](https://github.com/fw-ai-external/python-sdk/blob/main/src/fireworks/training/sdk/TINKER_COMPATIBILITY.md).
+[compatibility guide](https://github.com/fw-ai-external/python-sdk/blob/main/training/sdk/TINKER_COMPATIBILITY.md).
 Use [compatibility and adaptation](references/compatibility.md) for the concrete
 type, API, publication, and checkpoint differences. Its versioned observations
 are a starting point; recheck them when targeting a different SDK release.
