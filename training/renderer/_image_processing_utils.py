@@ -8,7 +8,7 @@ Avoid importing AutoImageProcessor and BaseImageProcessor until runtime, because
 from __future__ import annotations
 
 import os
-from functools import cache
+from functools import cache, cached_property
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from training.tokenizer_identity import is_code_free_model_name, requires_code_free_tokenizer_loading
@@ -24,6 +24,23 @@ else:
     ImageProcessor: TypeAlias = Any
 
 
+class _Gemma4CheckpointProcessor:
+    """Read vision assets on the first image, including after worker reconstruction."""
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+
+    @cached_property
+    def processor(self) -> ImageProcessor:
+        # lazy: text-only datasets can use a tokenizer-only checkpoint.
+        from transformers.models.gemma4.image_processing_pil_gemma4 import Gemma4ImageProcessorPil
+
+        return Gemma4ImageProcessorPil.from_pretrained(self.model_name)
+
+    def preprocess(self, images: list[Image.Image], *, return_tensors: str | None) -> Any:
+        return self.processor.preprocess(images, return_tensors=return_tensors)
+
+
 @cache
 def get_image_processor(
     model_name: str,
@@ -32,6 +49,9 @@ def get_image_processor(
     base_model: str | None = None,
 ) -> ImageProcessor:
     model_name = model_name.split(":")[0]
+
+    if renderer_name in {"gemma4", "gemma4_thinking"}:
+        return _Gemma4CheckpointProcessor(model_name)
 
     if renderer_name in {"inkling2", "inkling2_disable_thinking"}:
         # lazy: avoid the renderer registry import cycle.

@@ -107,11 +107,12 @@ import json
 import re
 import threading
 from collections.abc import Callable, Mapping
+from functools import cached_property
 from typing import Any
 
 from fireworks.training import sdk
 
-from training.renderer import register_renderer
+from training.renderer import RendererError, register_renderer
 from training.renderer.base import (
     Message,
     RenderContext,
@@ -121,6 +122,7 @@ from training.renderer.base import (
     TextPart,
     ThinkingPart,
     ToolSpec,
+    image_to_chunk,
 )
 from training.renderer.message_weights import untrained_synthesized_context
 from training.renderer.tokenizer import Tokenizer
@@ -140,6 +142,10 @@ _TOOL_RESPONSE_CLOSE = "<tool_response|>"
 _THINK_TOKEN = "<|think|>"
 _STRING_DELIM = '<|"|>'
 _MODEL_ROLE = "model"
+_IMAGE_START_TOKEN = "<|image>"
+_IMAGE_TOKEN = "<|image|>"
+_IMAGE_END_TOKEN = "<image|>"
+_TOOL_RESPONSE_MEDIA_KEY = "_gemma4_tool_response_media"
 
 # Private message key carrying the ``<|think|>\n`` system marker. It is a flag
 # rather than injected content so the marker's trailing newline is not eaten by
@@ -542,51 +548,32 @@ def _format_reasoning_channel(reasoning: str) -> str:
     return f"{_CHANNEL_OPEN}{_THINKING_CHANNEL_PREFIX}{reasoning}\n{_CHANNEL_CLOSE}"
 
 
-def _render_assistant_content(message: Message) -> str:
-    """Render assistant/model visible content via ``strip_thinking``."""
-    content = message.get("content")
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return _strip_thinking(content)
-    parts: list[str] = []
-    if isinstance(content, list):
-        for part in content:
-            if isinstance(part, Mapping) and part.get("type") == "text":
-                text = part.get("text")
-                if isinstance(text, str):
-                    parts.append(_strip_thinking(text))
-    return "".join(parts)
-
-
-def _render_text_content(message: Message) -> str:
-    """Render non-assistant message text with per-role trimming."""
-    content = message.get("content")
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content.strip()
-    parts: list[str] = []
-    for part in content:
-        if part["type"] == "text":
-            parts.append(part["text"].strip())
-    return "".join(parts)
-
-
-def _tool_response_payload(tool_message: Message) -> Any:
+def _tool_response_payload(
+    tool_message: Message,
+) -> tuple[Any, list[Mapping[str, Any]]]:
     """Extract the response payload from an OpenAI ``role:tool`` message.
 
     The template passes string content straight to ``format_tool_response_block``
     (rendered as ``value:<escaped>``) and concatenates the ``text`` parts of a
-    content-parts array. We mirror that; non-text parts are not supported on the
-    text-only path.
+    content-parts array before emitting media markers after the response
+    envelope. Return those non-text parts separately so ``render_message`` can
+    materialize images as ``ImageChunk`` objects in the same position.
     """
     content = tool_message.get("content")
     if isinstance(content, str):
-        return content
+        return content, []
     if isinstance(content, list):
-        return "".join(part.get("text", "") for part in content if part.get("type") == "text")
-    return content
+        text = "".join(
+            part.get("text", "") for part in content if part.get("type") == "text"
+        )
+        media = [
+            part
+            for part in content
+            if part.get("type")
+            in ("image", "image_url", "audio", "input_audio", "video")
+        ]
+        return text, media
+    return content, []
 
 
 def _resolve_tool_name(tool_calls: list, tool_message: Message) -> str:
@@ -636,10 +623,12 @@ def _fold_tool_messages(messages: list[Message]) -> list[Message]:
             j = i + 1
             while j < n and messages[j].get("role") == "tool":
                 follow = messages[j]
+                payload, media = _tool_response_payload(follow)
                 responses.append(
                     {
                         "name": _resolve_tool_name(msg["tool_calls"], follow),
-                        "response": _tool_response_payload(follow),
+                        "response": payload,
+                        _TOOL_RESPONSE_MEDIA_KEY: media,
                     }
                 )
                 j += 1
@@ -652,14 +641,44 @@ def _fold_tool_messages(messages: list[Message]) -> list[Message]:
     return result
 
 
+class _Gemma4ImageProcessorAdapter:
+    """Adapt Gemma's exact media-token counter to ``image_to_chunk``."""
+
+    def __init__(self, image_processor: Any):
+        self.image_processor = image_processor
+
+    def get_resize_config(self, media: Mapping[str, Any]) -> dict[str, int]:
+        calculator = getattr(self.image_processor, "media_tokens_calculator", None)
+        if callable(calculator):
+            return {"num_tokens": int(calculator(dict(media)))}
+
+        # The FireTitan processor exposes ``media_tokens_calculator`` while
+        # Hugging Face's official Gemma4ImageProcessor returns the same exact
+        # dynamic count in its preprocessing output. Accept both so managed
+        # training and a stock HF checkpoint share one renderer contract.
+        preprocess = getattr(self.image_processor, "preprocess", None)
+        if callable(preprocess):
+            batch = preprocess([media["image"]], return_tensors=None)
+            counts = batch.get("num_soft_tokens_per_image")
+            if counts is not None and len(counts) == 1:
+                return {"num_tokens": int(counts[0])}
+
+        raise RendererError(
+            "Gemma 4 image processor must define media_tokens_calculator(media) "
+            "or return num_soft_tokens_per_image from preprocess(images)"
+        )
+
+
 class Gemma4Renderer(Renderer):
     """Renderer matching the official Gemma 4 chat template byte-for-byte
-    for the text-only path including tools and thinking.
+    for text, images, tools, and thinking.
 
     Args:
         tokenizer: a Gemma 4 tokenizer (must recognize the special tokens
             ``<|turn>``/``<turn|>``, ``<|tool>``/``<tool|>``,
             ``<|tool_call>``/``<tool_call|>``, etc.).
+        image_processor: processor used to compute the exact dynamic number of
+            soft tokens represented by each SDK ``ImageChunk``.
         enable_thinking: when True, the system block is forced and prefixed
             with the ``<|think|>`` marker that gates thinking-mode generation.
             Mirrors the template's ``enable_thinking`` argument.
@@ -668,8 +687,15 @@ class Gemma4Renderer(Renderer):
     share across threads. The underlying tokenizer must also be thread-safe.
     """
 
-    def __init__(self, tokenizer: Tokenizer, *, enable_thinking: bool = False):
+    def __init__(
+        self,
+        tokenizer: Tokenizer,
+        *,
+        image_processor: Any | None = None,
+        enable_thinking: bool = False,
+    ):
         super().__init__(tokenizer)
+        self.image_processor = image_processor
         self.enable_thinking = enable_thinking
         self._bos_token_id = self._encode_single_special(_BOS_TOKEN)
         self._turn_close_id = self._encode_single_special(_TURN_CLOSE)
@@ -684,6 +710,16 @@ class Gemma4Renderer(Renderer):
         # Validated for fail-fast even though the IDs aren't read elsewhere:
         # an unexpected multi-token encoding signals the wrong tokenizer.
         self._encode_single_special(_TURN_OPEN)
+
+    @cached_property
+    def image_placeholder_token_id(self) -> int:
+        return self._encode_single_special(_IMAGE_TOKEN)
+
+    @cached_property
+    def sampler_image_placeholder_affixes(self) -> tuple[tuple[int], tuple[int]]:
+        # Training budgets the two hard boundaries. Token-in serving inserts
+        # those itself, so its projection removes exactly this pair per image.
+        return ((self._encode_single_special(_IMAGE_START_TOKEN),), (self._encode_single_special(_IMAGE_END_TOKEN),))
 
     def _encode_single_special(self, token_str: str) -> int:
         token_ids = self.tokenizer.encode(token_str, add_special_tokens=False)
@@ -819,7 +855,16 @@ class Gemma4Renderer(Renderer):
         def _build():
             return Renderer.build_supervised_example(self, processed, train_on_what=train_on_what)
 
-        return self._with_render_messages(processed, _build)
+        model_input, weights = self._with_render_messages(processed, _build)
+        # Images folded into a trainable assistant tool turn are observations.
+        # Exclude both hard boundaries and the visual slots before SFT computes
+        # per-example mean weights. The returned tensor belongs to this render.
+        offset = 0
+        for chunk in model_input.chunks:
+            if isinstance(chunk, sdk.types.ImageChunk):
+                weights[offset - 1 : offset + chunk.length + 1] = 0
+            offset += chunk.length
+        return model_input, weights
 
     def _continue_same_model_turn(self, message: Message, ctx: RenderContext) -> bool:
         """Suppress ``<|turn>model\\n`` when the previous (non-tool) message was
@@ -855,40 +900,125 @@ class Gemma4Renderer(Renderer):
     # render_message: tool_calls + tool_responses + content
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _append_piece(
+        pieces: list[str | sdk.types.ImageChunk],
+        piece: str | sdk.types.ImageChunk,
+    ) -> None:
+        if not piece:
+            return
+        if isinstance(piece, str) and pieces and isinstance(pieces[-1], str):
+            pieces[-1] += piece
+        else:
+            pieces.append(piece)
+
+    def _image_chunk(self, part: Mapping[str, Any]) -> sdk.types.ImageChunk:
+        if self.image_processor is None:
+            raise RendererError(
+                "Gemma 4 image content requires an image processor; build the renderer with image loading enabled."
+            )
+        payload = part.get("image")
+        if payload is None:
+            image_url = part.get("image_url")
+            payload = (
+                image_url.get("url") if isinstance(image_url, Mapping) else image_url
+            )
+        if payload is None:
+            raise RendererError("Gemma 4 image content is missing its image payload")
+        return image_to_chunk(
+            payload,
+            _Gemma4ImageProcessorAdapter(self.image_processor),
+        )
+
+    def _content_pieces(
+        self,
+        message: Message,
+        *,
+        assistant: bool,
+    ) -> list[str | sdk.types.ImageChunk]:
+        content = message.get("content")
+        if content is None:
+            return []
+        if isinstance(content, str):
+            text = _strip_thinking(content) if assistant else content.strip()
+            return [text] if text else []
+
+        pieces: list[str | sdk.types.ImageChunk] = []
+        for part in content:
+            if not isinstance(part, Mapping):
+                continue
+            part_type = part.get("type")
+            if part_type == "text":
+                raw = part.get("text")
+                if isinstance(raw, str):
+                    text = _strip_thinking(raw) if assistant else raw.strip()
+                    self._append_piece(pieces, text)
+            elif part_type in ("image", "image_url"):
+                self._append_piece(pieces, self._image_chunk(part))
+            elif part_type in ("audio", "input_audio", "video"):
+                raise RendererError(f"Gemma 4 training does not support {part_type} content")
+        return pieces
+
+    def _encode_pieces(
+        self,
+        pieces: list[str | sdk.types.ImageChunk],
+    ) -> list[sdk.ModelInputChunk]:
+        chunks: list[sdk.ModelInputChunk] = []
+        for piece in pieces:
+            if isinstance(piece, str):
+                chunks.append(
+                    sdk.types.EncodedTextChunk(tokens=self.tokenizer.encode(piece, add_special_tokens=False))
+                )
+            else:
+                prefix, suffix = self.sampler_image_placeholder_affixes
+                chunks.append(sdk.types.EncodedTextChunk(tokens=list(prefix)))
+                chunks.append(piece)
+                chunks.append(sdk.types.EncodedTextChunk(tokens=list(suffix)))
+        return chunks
+
     def render_message(self, message: Message, ctx: RenderContext) -> RenderedMessage:
         role = self._gemma_role_for(message)
         suppress_header = self._continue_same_model_turn(message, ctx)
         header_str = "" if suppress_header else f"{_TURN_OPEN}{role}\n"
 
-        body_parts: list[str] = []
+        body_parts: list[str | sdk.types.ImageChunk] = []
 
         # `<|think|>\n` marker at the very top of the first system turn. Emitted
         # separately from the trimmed body so its newline survives (see
         # ``_preprocess_messages``).
         if message.get(_THINK_PREFIX_KEY):
-            body_parts.append(f"{_THINK_TOKEN}\n")
+            self._append_piece(body_parts, f"{_THINK_TOKEN}\n")
 
         if message["role"] == "assistant":
             reasoning = _get_reasoning_text(message)
             if reasoning and _should_emit_reasoning_channel(message, ctx):
-                body_parts.append(_format_reasoning_channel(reasoning))
+                self._append_piece(body_parts, _format_reasoning_channel(reasoning))
 
         tool_calls = message.get("tool_calls")
         if tool_calls:
             for tc in tool_calls:
-                body_parts.append(_format_tool_call(tc))
+                self._append_piece(body_parts, _format_tool_call(tc))
 
         tool_responses = message.get("tool_responses")
         if tool_responses:
             for tr in tool_responses:
-                body_parts.append(_format_tool_response(tr))
+                self._append_piece(body_parts, _format_tool_response(tr))
+                for part in tr.get(_TOOL_RESPONSE_MEDIA_KEY, ()):
+                    if part["type"] not in ("image", "image_url"):
+                        raise RendererError(f"Gemma 4 training does not support {part['type']} content")
+                    self._append_piece(body_parts, self._image_chunk(part))
 
-        if message["role"] == "assistant":
-            text = _render_assistant_content(message)
+        content = message.get("content")
+        if ctx.idx == 0 and role == "system" and isinstance(content, list):
+            # The template's leading system block appends a space per text
+            # part and has no media branch.
+            if any(part.get("type") in ("image", "image_url", "audio", "input_audio", "video") for part in content):
+                raise RendererError("The Gemma 4 chat template only accepts text in the initial system message")
+            content_pieces = [str(part.get("text", "")).strip() + " " for part in content]
         else:
-            text = _render_text_content(message)
-        if text:
-            body_parts.append(text)
+            content_pieces = self._content_pieces(message, assistant=message["role"] == "assistant")
+        for piece in content_pieces:
+            self._append_piece(body_parts, piece)
 
         # Trailing terminator, mirroring the template's three-way branch:
         #   * a message ending in a tool_call with no response emits a bare
@@ -898,7 +1028,7 @@ class Gemma4Renderer(Renderer):
         #     the next assistant message continues it;
         #   * everything else closes with `<turn|>\n`.
         has_tool_responses = bool(tool_responses)
-        has_content = bool(text)
+        has_content = bool(content_pieces)
         next_non_tool_role = self._next_non_tool_role(ctx)
         continues_into_next = (
             message["role"] == "assistant"
@@ -906,20 +1036,19 @@ class Gemma4Renderer(Renderer):
             and (not tool_calls or has_tool_responses)
         )
         if tool_calls and not has_tool_responses:
-            body_parts.append(_TOOL_RESPONSE_OPEN)
+            self._append_piece(body_parts, _TOOL_RESPONSE_OPEN)
         elif continues_into_next:
             pass
         elif not (has_tool_responses and not has_content and next_non_tool_role is None):
-            body_parts.append(f"{_TURN_CLOSE}\n")
-        body_str = "".join(body_parts)
+            self._append_piece(body_parts, f"{_TURN_CLOSE}\n")
 
         header_tokens = self.tokenizer.encode(header_str, add_special_tokens=False) if header_str else []
-        header = sdk.types.EncodedTextChunk(tokens=header_tokens) if header_tokens else None
-        output: list[sdk.ModelInputChunk] = [
-            sdk.types.EncodedTextChunk(
-                tokens=self.tokenizer.encode(body_str, add_special_tokens=False),
-            ),
-        ]
+        header = (
+            sdk.types.EncodedTextChunk(tokens=header_tokens)
+            if header_tokens
+            else None
+        )
+        output = self._encode_pieces(body_parts)
         return RenderedMessage(header=header, output=output)
 
     def _get_generation_suffix(self, role: Role, ctx: RenderContext) -> list[int]:
@@ -1013,15 +1142,17 @@ class Gemma4Renderer(Renderer):
 
 
 def _gemma4_factory(tokenizer: Tokenizer, image_processor=None) -> Gemma4Renderer:
-    # ``image_processor`` is part of the register_renderer factory contract
-    # but Gemma 4 text-only does not use it.
-    del image_processor
-    return Gemma4Renderer(tokenizer)
+    return Gemma4Renderer(tokenizer, image_processor=image_processor)
 
 
-def _gemma4_thinking_factory(tokenizer: Tokenizer, image_processor=None) -> Gemma4Renderer:
-    del image_processor
-    return Gemma4Renderer(tokenizer, enable_thinking=True)
+def _gemma4_thinking_factory(
+    tokenizer: Tokenizer, image_processor=None
+) -> Gemma4Renderer:
+    return Gemma4Renderer(
+        tokenizer,
+        image_processor=image_processor,
+        enable_thinking=True,
+    )
 
 
 register_renderer("gemma4", _gemma4_factory)

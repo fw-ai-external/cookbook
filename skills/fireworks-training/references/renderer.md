@@ -181,6 +181,14 @@ its numeric ID. DeepSeek V4.1 uses `<｜deepseek_image｜>` for each image chunk
 Serving expands that marker into the full image span, including its boundaries,
 so its renderer does not add `sampler_image_placeholder_affixes`.
 
+Gemma 4 and its thinking variant accept images in user messages and in
+tool results following an assistant tool call. In training, each image occupies
+a begin token, an image chunk sized by the checkpoint processor, and an end
+token. These positions count toward the context limit and receive zero loss.
+Token-in sampling sends the image bytes with a single `<|image|>` marker.
+The Gemma serving tokenizer inserts the boundaries when it expands the image.
+Text-only rows can use a tokenizer-only checkpoint.
+
 ## 4. Implementation flow
 
 1. **Skim a similar existing renderer** to scaffold. Pick the closest
