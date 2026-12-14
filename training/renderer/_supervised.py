@@ -164,6 +164,21 @@ def datum_from_model_input_weights(
                 model_input_chunks.pop()
                 total_length -= last.length
 
+    # A right shift at an image's closing boundary would send its opening
+    # boundary alone. A fully masked terminal observation has no later target.
+    if len(model_input_chunks) >= 3:
+        prefix, image, suffix = model_input_chunks[-3:]
+        if (
+            isinstance(image, (sdk.types.ImageChunk, sdk.types.ImageAssetPointerChunk))
+            and isinstance(prefix, sdk.types.EncodedTextChunk)
+            and prefix.length == 1
+            and isinstance(suffix, sdk.types.EncodedTextChunk)
+            and suffix.length == 1
+        ):
+            end = sum(chunk.length for chunk in model_input_chunks)
+            if not weights[end - image.length - 2 : end].any():
+                model_input_chunks.pop()
+
     # Remove trailing images (no text to predict after them)
     while model_input_chunks and isinstance(
         model_input_chunks[-1], (sdk.types.ImageChunk, sdk.types.ImageAssetPointerChunk)

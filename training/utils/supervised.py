@@ -469,6 +469,9 @@ def _get_image_processor_with_remote_code_default(
     if plugin_loader := renderer_image_processor_loader(renderer_name):
         return plugin_loader(tokenizer_model)
 
+    if renderer_name in {"gemma4", "gemma4_thinking"}:
+        return get_image_processor(tokenizer_model, renderer_name=renderer_name, base_model=base_model)
+
     if renderer_name in {"inkling2", "inkling2_disable_thinking"}:
         return _inkling2_renderer.Inkling2ImageTokenCounter.from_pretrained(tokenizer_model)
 
@@ -531,6 +534,7 @@ def renderer_supports_images(renderer_name: str) -> bool:
             "kimi_k27",
             "kimi_k3",
             "kimi_k31",
+            "gemma4",
             "muse_glimmer",
             "inkling2",
             "glm53_flash",
@@ -550,6 +554,8 @@ def renderer_supports_tool_images(renderer_name: str) -> bool:
     if plugin_capability is not None:
         return plugin_capability
     return renderer_name in {
+        "gemma4",
+        "gemma4_thinking",
         "inkling2",
         "inkling2_disable_thinking",
         "glm53_flash",

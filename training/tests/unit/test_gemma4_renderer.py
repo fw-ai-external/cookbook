@@ -30,9 +30,11 @@ import os
 from typing import Any
 
 import pytest
+from fireworks.training import sdk
 import training.renderer  # noqa: F401 — installs Gemma4SplitRenderer override
 import transformers
-from training.renderer import get_renderer
+from training.recipes import sft_loop
+from training.renderer import RendererError, get_renderer
 from training.renderer._gemma4_split import Gemma4SplitRenderer
 from training.renderer.base import TrainOnWhat
 from training.renderer.gemma4 import (
@@ -43,13 +45,87 @@ from training.renderer.gemma4 import (
     _get_reasoning_text,
     _split_thinking_and_text,
 )
+from training.utils.rl.rollout.renderer import build_multimodal_completions_prompt_token_ids
 from training.utils.supervised import (
+    build_renderer_from_resolved_name,
+    renderer_supports_tool_images,
     normalize_messages,
     render_messages_to_datum,
     render_messages_to_datums,
+    renderer_supports_images,
 )
 
 _MODEL_PATH_ENV = "GEMMA4_MODEL_PATH"
+
+_ONE_PIXEL_PNG = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
+
+class _VisionUnitTokenizer:
+    """Small reversible tokenizer for CI-safe multimodal chunk tests."""
+
+    name_or_path = "google/gemma-4-unit-test"
+    image_token_id = 258880
+    _special = {
+        "<bos>": 2,
+        "<|turn>": 300105,
+        "<turn|>": 300106,
+        "<|channel>": 300107,
+        "<channel|>": 300108,
+        "<|tool>": 300109,
+        "<tool|>": 300110,
+        "<|tool_call>": 300111,
+        "<tool_call|>": 300112,
+        "<|tool_response>": 300113,
+        "<tool_response|>": 300114,
+        "<|think|>": 300115,
+        "<|image>": 255999,
+        "<|image|>": image_token_id,
+        "<image|>": 258882,
+        "<|audio|>": 258881,
+        "<|video|>": 258884,
+        '<|"|>': 258883,
+    }
+    _reverse = {value: key for key, value in _special.items()}
+
+    def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+        del add_special_tokens
+        result: list[int] = []
+        while text:
+            match = next(
+                (token for token in self._special if text.startswith(token)),
+                None,
+            )
+            if match is not None:
+                result.append(self._special[match])
+                text = text[len(match) :]
+            else:
+                result.append(ord(text[0]))
+                text = text[1:]
+        return result
+
+    def decode(self, tokens, **_kwargs) -> str:
+        return "".join(
+            self._reverse.get(int(token), chr(int(token))) for token in tokens
+        )
+
+
+class _VisionUnitProcessor:
+    def media_tokens_calculator(self, media) -> int:
+        assert media["type"] == "image"
+        assert media["image"].size == (1, 1)
+        return 4
+
+
+class _OfficialVisionUnitProcessor:
+    """Shape of Transformers' stock Gemma4ImageProcessor contract."""
+
+    def preprocess(self, images, return_tensors=None):
+        assert return_tensors is None
+        assert len(images) == 1 and images[0].size == (1, 1)
+        return {"num_soft_tokens_per_image": [4]}
 
 
 @pytest.mark.parametrize(
@@ -152,6 +228,256 @@ def _assert_match(tokenizer, hf, ours):
             f"--- HF text ---\n{tokenizer.decode(hf)}\n"
             f"--- Our text ---\n{tokenizer.decode(ours)}"
         )
+
+
+# ── Vision ModelInput contract ───────────────────────────────────────────────
+
+
+def test_vision_user_content_materializes_authoritative_image_chunk():
+    tokenizer = _VisionUnitTokenizer()
+    renderer = Gemma4Renderer(
+        tokenizer,
+        image_processor=_VisionUnitProcessor(),
+    )
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": " inspect "},
+                {"type": "image", "image": _ONE_PIXEL_PNG},
+                {"type": "text", "text": " move "},
+            ],
+        }
+    ]
+
+    model_input = renderer.build_generation_prompt(messages)
+    image_chunks = [chunk for chunk in model_input.chunks if isinstance(chunk, sdk.types.ImageChunk)]
+
+    assert len(image_chunks) == 1
+    assert image_chunks[0].expected_tokens == 4
+    assert renderer.sampler_image_placeholder_affixes == ((255999,), (258882,))
+    projected, _ = build_multimodal_completions_prompt_token_ids(messages, model_input, tokenizer, renderer=renderer)
+    expected = tokenizer.encode(
+        "<bos><|turn>user\ninspect<|image|>move<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+        add_special_tokens=False,
+    )
+    assert projected == expected
+
+
+def test_vision_content_fails_closed_without_image_processor():
+    renderer = Gemma4Renderer(_VisionUnitTokenizer())
+    with pytest.raises(RendererError, match="requires an image processor"):
+        renderer.build_generation_prompt(
+            [
+                {
+                    "role": "user",
+                    "content": [{"type": "image", "image": _ONE_PIXEL_PNG}],
+                }
+            ]
+        )
+
+
+def test_vision_accepts_official_hf_processor_count_contract():
+    renderer = Gemma4Renderer(
+        _VisionUnitTokenizer(),
+        image_processor=_OfficialVisionUnitProcessor(),
+    )
+    model_input = renderer.build_generation_prompt(
+        [
+            {
+                "role": "user",
+                "content": [{"type": "image", "image": _ONE_PIXEL_PNG}],
+            }
+        ]
+    )
+    image_chunk = next(chunk for chunk in model_input.chunks if isinstance(chunk, sdk.types.ImageChunk))
+    assert image_chunk.expected_tokens == 4
+
+
+def test_tool_result_media_keeps_official_response_then_image_order():
+    tokenizer = _VisionUnitTokenizer()
+    renderer = Gemma4Renderer(
+        tokenizer,
+        image_processor=_VisionUnitProcessor(),
+    )
+    messages = [
+        {"role": "user", "content": "look"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "observe", "arguments": {}},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": [
+                {"type": "image", "image": _ONE_PIXEL_PNG},
+                {"type": "text", "text": "state"},
+            ],
+        },
+    ]
+
+    model_input = renderer.build_generation_prompt(messages)
+    projected, _ = build_multimodal_completions_prompt_token_ids(messages, model_input, tokenizer, renderer=renderer)
+    rendered = tokenizer.decode(projected)
+    assert rendered.index("response:observe{value:") < rendered.index("<|image|>")
+    assert rendered.endswith("<|image|>")
+
+    # The tool result ends the template on the image. SFT still supervises
+    # the preceding call, but right-shifting must never leave BOI alone.
+    for row, limit in ((messages, None), (messages + [{"role": "assistant", "content": "ok"}], model_input.length)):
+        terminal = render_messages_to_datum(
+            row, renderer=renderer, max_seq_len=limit, train_on_what=TrainOnWhat.LAST_ASSISTANT_TURN
+        )
+        assert all(c.type == "encoded_text" for c in terminal.datum.model_input.chunks)
+        assert any(terminal.token_weights)
+        assert 255999 not in terminal.datum.model_input.to_ints()
+
+
+def test_registered_gemma_renderers_forward_image_processor():
+    tokenizer = _VisionUnitTokenizer()
+    processor = _VisionUnitProcessor()
+
+    standard = get_renderer("gemma4", tokenizer, image_processor=processor)
+    thinking = get_renderer("gemma4_thinking", tokenizer, image_processor=processor)
+
+    assert standard.image_processor is processor
+    assert thinking.image_processor is processor
+    assert renderer_supports_images("gemma4")
+    assert renderer_supports_images("gemma4_thinking")
+
+
+@pytest.mark.parametrize("name", ["gemma4", "gemma4_thinking"])
+def test_text_only_checkpoint_loads_vision_assets_only_on_first_image(tmp_path, monkeypatch, name):
+    # A tokenizer-only directory is sufficient until the dataset contains an image.
+    from transformers.models.gemma4.image_processing_pil_gemma4 import Gemma4ImageProcessorPil
+
+    loads = []
+    monkeypatch.setenv("HF_TRUST_REMOTE_CODE", "1")
+
+    def load_processor(model_name):
+        loads.append(model_name)
+        return _OfficialVisionUnitProcessor()
+
+    monkeypatch.setattr(Gemma4ImageProcessorPil, "from_pretrained", staticmethod(load_processor))
+    renderer = build_renderer_from_resolved_name(_VisionUnitTokenizer(), str(tmp_path), name)
+    renderer.build_generation_prompt([{"role": "user", "content": "text only"}])
+    assert loads == []
+    messages = [{"role": "user", "content": [{"type": "image", "image": _ONE_PIXEL_PNG}] * 2}]
+    prompt = renderer.build_generation_prompt(messages)
+    assert loads == [str(tmp_path)]
+    assert [c.expected_tokens for c in prompt.chunks if c.type == "image"] == [4, 4]
+    assert renderer_supports_tool_images(name)
+
+
+def test_multi_image_tool_observation_fits_exact_sft_budget_and_has_zero_loss(monkeypatch):
+    tokenizer = _VisionUnitTokenizer()
+    renderer = get_renderer("gemma4", tokenizer, image_processor=_VisionUnitProcessor())
+    messages = [
+        {"role": "user", "content": "look"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "a", "type": "function", "function": {"name": "observe", "arguments": {}}}],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "a",
+            "content": [
+                {"type": "image_url", "image_url": {"url": _ONE_PIXEL_PNG}},
+                {"type": "image_url", "image_url": {"url": _ONE_PIXEL_PNG}},
+            ],
+        },
+        {"role": "assistant", "content": "done"},
+    ]
+    norm = normalize_messages(messages)
+    full, raw_weights = renderer.build_supervised_example(norm, train_on_what=TrainOnWhat.LAST_ASSISTANT_TURN)
+    ids, images = build_multimodal_completions_prompt_token_ids(norm, full, tokenizer, renderer=renderer)
+    assert ids.count(tokenizer.image_token_id) == len(images) == 2
+    # Each single sampler marker stands for four visual tokens and two hard boundaries.
+    assert full.length == len(ids) + 2 * (4 + 2 - 1)
+    state = {"renderer": renderer, "train_on_what": TrainOnWhat.LAST_ASSISTANT_TURN, "max_seq_len": full.length}
+    monkeypatch.setattr(sft_loop, "_worker_state", state)
+    datum = sft_loop._render_one_worker({"messages": messages})
+    assert isinstance(datum, sdk.Datum)
+    assert datum.model_input.length == full.length - 1
+    shifted_weights = datum.loss_fn_inputs["weights"].data
+    assert sum(shifted_weights) == pytest.approx(1.0)
+    cursor = 0
+    image_ends = []
+    for i, chunk in enumerate(full.chunks):
+        if isinstance(chunk, sdk.types.ImageChunk):
+            assert full.chunks[i - 1].tokens[-1] == 255999 and full.chunks[i + 1].tokens[0] == 258882
+            image_ends.append(cursor + chunk.length + 1)
+            assert raw_weights[cursor - 1 : cursor + chunk.length + 1].tolist() == [0] * 6
+            assert shifted_weights[cursor - 2 : cursor + chunk.length] == [0] * 6
+        cursor += chunk.length
+    # Clipping after the second adjacent image removes only the masked tail.
+    clipped = render_messages_to_datum(
+        messages,
+        renderer=renderer,
+        max_seq_len=image_ends[-1],
+        train_on_what=TrainOnWhat.LAST_ASSISTANT_TURN,
+    )
+    kept = list(clipped.datum.model_input.chunks)
+    (image_index,) = [i for i, c in enumerate(kept) if c.type == "image"]
+    assert kept[image_index - 1].tokens == [255999]
+    assert kept[image_index + 1].tokens == [258882]
+
+    state["max_seq_len"] -= 1
+    assert sft_loop._render_one_worker({"messages": messages}).reason == "too_long"
+
+
+@pytest.mark.parametrize("kind", ["audio", "input_audio", "video"])
+def test_unsupported_media_is_rejected(kind):
+    renderer = Gemma4Renderer(_VisionUnitTokenizer())
+    with pytest.raises(RendererError, match="does not support"):
+        renderer.build_generation_prompt([{"role": "user", "content": [{"type": kind}]}])
+
+
+@pytest.mark.parametrize("role", ["system", "developer"])
+def test_leading_system_parts_match_checkpoint_in_image_conversation(tokenizer, role):
+    renderer = get_renderer("gemma4", tokenizer, image_processor=_VisionUnitProcessor())
+    messages = [
+        {"role": role, "content": [{"type": "text", "text": " a "}, {"type": "text", "text": " b "}]},
+        {"role": "user", "content": [{"type": "image", "image": _ONE_PIXEL_PNG}]},
+    ]
+    tokens, _ = build_multimodal_completions_prompt_token_ids(
+        messages, renderer.build_generation_prompt(messages), tokenizer, renderer=renderer
+    )
+    _assert_match(tokenizer, _hf_tokens(tokenizer, messages), tokens)
+    messages[0]["content"] = messages[1]["content"]
+    with pytest.raises(RendererError, match="only accepts text"):
+        renderer.build_generation_prompt(messages)
+
+
+def test_vision_token_projection_matches_official_hf_template(tokenizer):
+    renderer = Gemma4Renderer(
+        tokenizer,
+        image_processor=_VisionUnitProcessor(),
+    )
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": " inspect "},
+                {"type": "image", "image": _ONE_PIXEL_PNG},
+                {"type": "text", "text": " move "},
+            ],
+        }
+    ]
+
+    model_input = renderer.build_generation_prompt(messages)
+    ours, _ = build_multimodal_completions_prompt_token_ids(messages, model_input, tokenizer, renderer=renderer)
+    hf = _hf_tokens(tokenizer, messages)
+
+    _assert_match(tokenizer, hf, ours)
 
 
 # ── Developer-role first-message folding ────────────────────────────────────

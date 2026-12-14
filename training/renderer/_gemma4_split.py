@@ -28,16 +28,22 @@ class Gemma4SplitRenderer(DisaggregateMultiTurnMixin, Gemma4Renderer):
 
 class Gemma4ThinkingSplitRenderer(DisaggregateMultiTurnMixin, Gemma4Renderer):
     def __init__(self, tokenizer, image_processor=None):
-        del image_processor
-        super().__init__(tokenizer, enable_thinking=True)
+        super().__init__(
+            tokenizer,
+            image_processor=image_processor,
+            enable_thinking=True,
+        )
 
     @property
     def has_extension_property(self) -> bool:
         return False
 
 
-register_renderer("gemma4", lambda tok, ip=None: Gemma4SplitRenderer(tok))
+register_renderer(
+    "gemma4",
+    lambda tok, ip=None: Gemma4SplitRenderer(tok, image_processor=ip),
+)
 register_renderer(
     "gemma4_thinking",
-    lambda tok, ip=None: Gemma4ThinkingSplitRenderer(tok),
+    lambda tok, ip=None: Gemma4ThinkingSplitRenderer(tok, image_processor=ip),
 )
