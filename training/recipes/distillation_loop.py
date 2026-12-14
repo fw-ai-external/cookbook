@@ -36,11 +36,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fireworks.training import sdk
-from fireworks.training.sdk.deployment import AdaptiveConcurrencyController
 from training.utils import (
     CLEANUP_DEPLOYMENT_ON_CLOSE_SCALE_TO_ZERO,
     DEFAULT_ADAM,
-    ConcurrencyConfig,
     DeployConfig,
     ReconnectableClient,
     TrainerConfig,
@@ -132,9 +130,6 @@ class Config:
     """Prompts sampled and trained on per optimizer step."""
     grad_clip_norm: float = 0.0
     """Max gradient norm for clipping. 0 disables clipping."""
-    concurrency: ConcurrencyConfig = field(default_factory=ConcurrencyConfig)
-    """Adaptive request concurrency for student sampling."""
-
     trainer: TrainerConfig = field(default_factory=TrainerConfig)
     deployment: DeployConfig = field(default_factory=DeployConfig)
     step_timeout: int = 0
@@ -242,17 +237,7 @@ def main(
         )
         publish_weights = make_weight_sync(policy, service, cfg.deployment)
 
-        concurrency = AdaptiveConcurrencyController(
-            initial_window=(cfg.concurrency.initial_window or 8 * (cfg.deployment.replica_count or 1)),
-            min_window=cfg.concurrency.min_window,
-            max_window=cfg.concurrency.max_window,
-            prefill_queue_target=cfg.concurrency.prefill_queue_target,
-            adjustment_interval=cfg.concurrency.rollout_adjustment_interval,
-        )
-        student_sampler = service.create_deployment_sampler(
-            tokenizer=tokenizer,
-            concurrency_controller=concurrency,
-        )
+        student_sampler = service.create_deployment_sampler(tokenizer=tokenizer)
         stack.callback(student_sampler.close)
         teacher_sampler = create_teacher_sampler(
             service,
@@ -395,7 +380,6 @@ def main(
                 metrics.update({f"train/{k}": v for k, v in opd_metrics.items()})
                 metrics.update(sampler_metrics(student_sampler.drain_metrics()))
                 metrics.update(weight_sync_metrics(sync_result))
-                metrics.update({f"concurrency/{k}": v for k, v in concurrency.step_completed().items()})
                 metrics["train/step"] = step
                 logger.info(
                     "Step %d | sampled reverse KL: %.4f | OPD advantage: %.4f | tokens=%d",

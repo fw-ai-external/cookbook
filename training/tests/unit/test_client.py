@@ -199,7 +199,6 @@ def test_save_weights_and_get_sampler_uses_snapshot_identity():
         "step-1",
         checkpoint_type="base",
         tokenizer="tok",
-        concurrency_controller="cc",
     )
 
     assert result == "sampler"
@@ -208,7 +207,6 @@ def test_save_weights_and_get_sampler_uses_snapshot_identity():
         {
             "model_path": "snapshot-identity",
             "tokenizer": "tok",
-            "concurrency_controller": "cc",
         }
     ]
 

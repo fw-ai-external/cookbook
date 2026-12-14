@@ -359,7 +359,6 @@ class ReconnectableClient:
         *,
         checkpoint_type: str | None = None,
         tokenizer: object | None = None,
-        concurrency_controller: object | None = None,
         timeout: int = DCP_TIMEOUT_S,
     ) -> Any:
         """Save sampler weights, hot-load them, and return the refreshed sampler.
@@ -378,7 +377,6 @@ class ReconnectableClient:
         return self._service.create_deployment_sampler(
             model_path=saved.path,
             tokenizer=tokenizer,
-            concurrency_controller=concurrency_controller,
         )
 
     def resolve_checkpoint_path(self, name: str, source_job_id: str | None = None) -> str:

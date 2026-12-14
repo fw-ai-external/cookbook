@@ -56,32 +56,6 @@ def _reject_removed_accelerator_kwargs(cls):
     return cls
 
 
-@dataclass
-class ConcurrencyConfig:
-    """Adaptive concurrency for inference sampling.
-
-    ``AdaptiveConcurrencyController`` adjusts the concurrency window from the
-    server-side ``prefill_queue_duration``.
-    """
-
-    initial_window: int | None = None
-    """Starting concurrency window for adaptive mode.
-    Defaults to ``8 * replica_count`` when ``None``."""
-
-    min_window: int = 1
-    """Minimum concurrency window for adaptive mode."""
-
-    max_window: int = 256
-    """Maximum concurrency window for adaptive mode."""
-
-    prefill_queue_target: float = 0.5
-    """Target prefill queue duration (seconds) for the AIMD controller."""
-
-    rollout_adjustment_interval: int = 32
-    """Adjust adaptive concurrency every N completed requests within an RL step.
-    Remaining requests adjust at the step boundary; ``0`` adjusts only there."""
-
-
 @_reject_removed_accelerator_kwargs
 @dataclass
 class TrainerConfig:
@@ -203,8 +177,9 @@ class DeployConfig:
     tokenizer_revision: str | None = None
     """Optional HuggingFace revision for client-side tokenization."""
     sample_timeout: int = 600
-    """HTTP read timeout in seconds for sampling completions (default 10 min).
-    Increase for R3 + long completions where responses can be very large."""
+    """HTTP timeout in seconds per sampling attempt. Reads time out between
+    chunks. Increase for slow individual requests, or reduce rollout
+    concurrency if timeouts only occur during bursts."""
     disable_speculative_decoding: bool = False
     """When true, disable the base model's default draft/EAGLE speculation."""
     wait_for_trainer_before_deployment: bool = False

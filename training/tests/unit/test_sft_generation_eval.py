@@ -1,8 +1,6 @@
-import asyncio
 import base64
 import json
 import logging
-import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -227,88 +225,9 @@ def test_paired_answers_persist_with_shared_prompts_and_partial_failures(tmp_pat
     assert params.stop == [99]
     assert service.create_sampling_client.call_args_list[0].kwargs["base_model"] == cfg.base_model
     assert service.create_sampling_client.call_args_list[1].kwargs["model_path"] == "account/run/eval-step-2"
-    controllers = [call.kwargs["concurrency_controller"] for call in service.create_sampling_client.call_args_list]
-    assert len(controllers) == 2
-    assert controllers[0] is not controllers[1]
-    assert all(controller.window_size == 4 for controller in controllers)
+    assert service.create_sampling_client.call_count == 2
     baseline.close.assert_called_once()
     trained.close.assert_called_once()
-
-
-def test_each_sampler_controller_waits_on_its_own_loop():
-    """Each sampler loop waits on its own semaphore. One shared semaphore cannot."""
-
-    async def wait_on_full_window(controller, waiting):
-        await controller.acquire()
-        waiter = asyncio.create_task(controller.acquire())
-        await asyncio.sleep(0)
-        assert not waiter.done()
-        waiting.set()
-        controller.release()
-        await asyncio.wait_for(waiter, timeout=5)
-        controller.release()
-
-    errors = []
-
-    def run(controller, waiting):
-        try:
-            asyncio.run(wait_on_full_window(controller, waiting))
-        except Exception as exc:
-            errors.append(exc)
-
-    waiting = [threading.Event(), threading.Event()]
-    threads = [
-        threading.Thread(target=run, args=(sdk.FixedConcurrencyController(1), event)) for event in waiting
-    ]
-    for thread in threads:
-        thread.start()
-    assert all(event.wait(timeout=5) for event in waiting)
-    for thread in threads:
-        thread.join(timeout=5)
-    assert errors == []
-    assert not any(thread.is_alive() for thread in threads)
-
-
-def test_shared_fixed_controller_rejects_the_other_sampler_loop():
-    shared = sdk.FixedConcurrencyController(1)
-    bound = threading.Event()
-    release_holder = threading.Event()
-    holder_errors = []
-
-    async def bind_on_holder_loop():
-        await shared.acquire()
-        waiter = asyncio.create_task(shared.acquire())
-        await asyncio.sleep(0)
-        assert not waiter.done()
-        bound.set()
-        # Stay bound until the other loop has attempted acquire. A fixed sleep
-        # can release first and let that acquire succeed without a loop check.
-        await asyncio.to_thread(release_holder.wait)
-        shared.release()
-        await waiter
-        shared.release()
-
-    def hold():
-        try:
-            asyncio.run(bind_on_holder_loop())
-        except Exception as exc:
-            holder_errors.append(exc)
-
-    holder = threading.Thread(target=hold)
-    holder.start()
-    try:
-        assert bound.wait(timeout=5)
-
-        async def wait_on_other_loop():
-            await shared.acquire()
-
-        with pytest.raises(RuntimeError, match="different event loop"):
-            asyncio.run(wait_on_other_loop())
-    finally:
-        release_holder.set()
-    holder.join(timeout=5)
-    assert holder_errors == []
-    assert not holder.is_alive()
 
 
 def test_generation_eval_submits_all_samples_before_waiting(tmp_path):

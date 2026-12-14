@@ -35,7 +35,6 @@ _warnings.filterwarnings(
 del _warnings
 
 __all__ = [
-    "AdaptiveConcurrencyController",
     "CLEANUP_DEPLOYMENT_ON_CLOSE_SCALE_TO_ZERO",
     "GradAccNormalization",
     "AppendOnlyPickleLog",
@@ -46,7 +45,6 @@ __all__ = [
     "DeployConfig",
     "EvalFn",
     "WeightSyncConfig",
-    "ConcurrencyConfig",
     "TrainerConfig",
     "GcsJsonlRenderDataset",
     "JsonlRenderDataset",
@@ -124,12 +122,10 @@ __all__ = [
 ]
 
 from fireworks.training.sdk import CLEANUP_DEPLOYMENT_ON_CLOSE_SCALE_TO_ZERO
-from fireworks.training.sdk.deployment import AdaptiveConcurrencyController
 
 from training.utils.client import GradAccNormalization, ReconnectableClient
 from training.utils.config import (
     DEFAULT_ADAM,
-    ConcurrencyConfig,
     DeployConfig,
     EvalFn,
     RewardFn,

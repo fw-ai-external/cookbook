@@ -31,7 +31,7 @@ class _StopAfterCoordinatorSetup(RuntimeError):
     pass
 
 
-def test_backend_mode_preserves_legacy_positional_config() -> None:
+def test_positional_config() -> None:
     expected = async_rl_loop.Config(
         log_path="/tmp/legacy", min_group_size=2, cleanup_on_exit=False
     )
@@ -41,8 +41,6 @@ def test_backend_mode_preserves_legacy_positional_config() -> None:
         if config_field.init and not config_field.kw_only
     ]
     assert async_rl_loop.Config(*legacy_args) == expected
-    opted_in = async_rl_loop.Config(*legacy_args, backend_managed_concurrency=True)
-    assert opted_in.backend_managed_concurrency
 
 
 def test_evaluation_rollout_context_is_explicit_and_compatible() -> None:
@@ -293,11 +291,9 @@ def test_main_requests_trainer_cleanup_for_empty_job_id(
 
 
 @pytest.mark.parametrize("advantage_mode", ["rollout_setup", "default", "mean_only"])
-@pytest.mark.parametrize("backend_managed", [False, True])
 def test_main_injects_sampler_and_advantages_and_closes_before_service(
     monkeypatch: pytest.MonkeyPatch,
     advantage_mode: str,
-    backend_managed: bool,
 ) -> None:
     events: list[str] = []
     expected_tokenizer = object()
@@ -321,11 +317,8 @@ def test_main_injects_sampler_and_advantages_and_closes_before_service(
         def create_training_client(self, *_args, **_kwargs):
             return object()
 
-        def create_deployment_sampler(self, *, tokenizer, training_client, **kwargs):
+        def create_deployment_sampler(self, *, tokenizer, training_client):
             assert tokenizer is expected_tokenizer
-            assert kwargs == (
-                {"backend_managed_concurrency": True} if backend_managed else {}
-            )
             return sampler
 
         def hotload_sampler_snapshot(self, path: str) -> None:
@@ -411,7 +404,6 @@ def test_main_injects_sampler_and_advantages_and_closes_before_service(
 
     cfg = async_rl_loop.Config(
         log_path="/tmp/async_rl_test_logs",
-        backend_managed_concurrency=backend_managed,
         random_rollout_buffer=True,
         seed=17,
         sampling_steps_ahead=1,

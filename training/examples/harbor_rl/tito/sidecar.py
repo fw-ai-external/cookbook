@@ -67,7 +67,6 @@ _SDK_RUNTIME_FILES = (
     "__init__.py",
     "_rest_client.py",
     "_sse.py",
-    "concurrency.py",
     "errors.py",
     "sampling.py",
     "routing.py",
@@ -142,7 +141,6 @@ class TITOSidecarLaunchSpec:
     debug_min_free_bytes: int | None
     debug_redact_text: bool
     r3_store_id: str | None = None
-    backend_managed_concurrency: bool = False
 
 
 def _source_roots() -> tuple[Path, Path]:
@@ -199,13 +197,12 @@ def _copy_source_tree(source: Path, destination: Path) -> None:
 
 
 def _sdk_runtime_files(sdk_source: Path) -> tuple[str, ...]:
-    # Older supported SDK releases predate compact routing references.
-    routing_files = ("routing.py",) if (sdk_source / "routing.py").is_file() else ()
-    # _rest_client.py imports _api_key_file.py in SDKs that have it.
-    key_file = (
-        ("_api_key_file.py",) if (sdk_source / "_api_key_file.py").is_file() else ()
+    # Package the dependencies of the installed SDK. The pinned 1.2.44
+    # sampler still imports concurrency.py, while newer SDKs omit it.
+    optional = ("routing.py", "_api_key_file.py", "concurrency.py")
+    return _SDK_RUNTIME_FILES + tuple(
+        name for name in optional if (sdk_source / name).is_file()
     )
-    return _SDK_RUNTIME_FILES + routing_files + key_file
 
 
 def _copy_sdk_runtime(
@@ -436,7 +433,6 @@ def build_launch_spec(
     return TITOSidecarLaunchSpec(
         schema_version=3,
         r3_store_id=getattr(setup.sampler, "r3_store_id", None),
-        backend_managed_concurrency=getattr(setup.sampler, "concurrency_controller", False) is None,
         bundle_digest=bundle.digest,
         inference_base_url=setup.inference_base_url,
         api_key=setup.api_key,
@@ -613,7 +609,6 @@ async def serve(
         model=str(spec["model"]),
         api_key=str(spec["api_key"]),
         tokenizer=tokenizer,
-        **({"backend_managed_concurrency": True} if spec.get("backend_managed_concurrency", False) else {}),
     )
     if store_id := spec.get("r3_store_id"):
         sampler.negotiate_routing_matrix_format("parquet_v1", store_id)
