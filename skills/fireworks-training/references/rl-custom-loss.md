@@ -120,11 +120,10 @@ The sampler writes replay artifacts to the trainer's shared store and returns
 compact references. Use temperature 1. Extra-sampling SC and `sampler_kl_coeff`
 accept image datums: build `sample_extra_references` over the wire targets, where
 each image reserves its `expected_tokens` positions as gaps like the prompt
-(`attach_sample_extra_references` does this for multimodal rollouts), and the
-trainer moves the rows to expanded coordinates, including synthesized
-begin/end-of-image tokens. Deployments behind the trainer coordinator still
-require text datums for score centering, and sampling replay
-(`target_logprob_support="sampling_support"`) stays text-only.
+(the multimodal rollout builder pads those prompt and image gaps before
+`attach_sample_extra_references` attaches them), and the trainer moves the rows
+to expanded coordinates, including synthesized begin/end-of-image tokens.
+Sampling replay (`target_logprob_support="sampling_support"`) stays text-only.
 The trainer must advertise built-in REINFORCE and support for the chosen
 score-centering estimator. Complete-support replay also requires
 `supports_target_logprob_support`. Trainer recomputed anchors score the full
@@ -153,10 +152,10 @@ each requires a positive `sampler_kl_coeff`:
   (`ExtraSamplingSC`).
 
 The recipes' capability preflight does not establish support for these two
-options: a trainer that predates them refuses the unknown keys when the first step is
-submitted. Only the Python trainer path admits them for now. A trainer-coordinator
-deployment refuses them (`reinforce v1 does not support sampler_kl_estimator`) until its
-admission adds them.
+options: a trainer image that predates them refuses the unknown keys when the
+first step is submitted. `sampler_kl_mc_draws` works with both text and image
+datums (`k1`); `sampler_kl_estimator="k3"` requires `sampling_support` replay
+and stays text-only.
 
 - `top_sampling_kwargs(k)` records a bounded probability head for `top_sampling`.
 - `extra_sampling_kwargs(k)` records stochastic draws for `extra_sampling`.
