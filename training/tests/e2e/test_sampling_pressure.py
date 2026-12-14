@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
-"""Pressure test: adaptive and fixed concurrency.
-
-Two runs on the same deployment:
-  1. AdaptiveConcurrencyController (primary path)
-  2. FixedConcurrencyController(16)
-
-Each run: 8 steps × 32 prompts × 8 completions = 2048 requests, 128 max tokens.
+"""Exercise repeated bursts on a dedicated deployment.
 
 Usage:
     FIREWORKS_API_KEY=... FIREWORKS_ACCOUNT_ID=... FIREWORKS_E2E_DEPLOYMENT_ID=... \
-    python training/tests/e2e/test_pressure_adaptive.py
+    python training/tests/e2e/test_sampling_pressure.py
 """
 
 from __future__ import annotations
@@ -21,11 +15,7 @@ import time
 
 import transformers
 
-from fireworks.training.sdk.deployment import (
-    AdaptiveConcurrencyController,
-    FixedConcurrencyController,
-    DeploymentSampler,
-)
+from fireworks.training.sdk.deployment import DeploymentSampler
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -77,8 +67,8 @@ SAMPLE_PROMPTS = [
 ]
 
 
-async def run_pressure(sampler: DeploymentSampler, label: str, ctrl: AdaptiveConcurrencyController | None = None):
-    """Run NUM_STEPS batches and return (total_completions, total_errors)."""
+async def run_pressure(sampler: DeploymentSampler, label: str):
+    """Run NUM_STEPS batches and return (total_completions, total_errors, expected)."""
     total_completions = 0
     total_errors = 0
     total_start = time.time()
@@ -110,16 +100,9 @@ async def run_pressure(sampler: DeploymentSampler, label: str, ctrl: AdaptiveCon
         total_errors += step_errors
         step_elapsed = time.time() - step_start
 
-        cc_info = ""
-        if ctrl is not None:
-            summary = ctrl.step_completed()
-            cc_info = " | " + " ".join(
-                f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in summary.items()
-            )
-
         logger.info(
-            "[%s] Step %d/%d: %d completions, %d errors, %.1fs%s",
-            label, step + 1, NUM_STEPS, step_completions, step_errors, step_elapsed, cc_info,
+            "[%s] Step %d/%d: %d completions, %d errors, %.1fs",
+            label, step + 1, NUM_STEPS, step_completions, step_errors, step_elapsed,
         )
 
     total_elapsed = time.time() - total_start
@@ -127,9 +110,6 @@ async def run_pressure(sampler: DeploymentSampler, label: str, ctrl: AdaptiveCon
 
     logger.info("=" * 60)
     logger.info("[%s] COMPLETE: %d/%d (errors: %d) in %.1fs", label, total_completions, expected, total_errors, total_elapsed)
-    if ctrl is not None:
-        logger.info("[%s] Final window: %d, ema_pq: %s", label, ctrl.window_size,
-                     f"{ctrl.ema_prefill_queue:.4f}" if ctrl.ema_prefill_queue is not None else "N/A")
     logger.info("=" * 60)
 
     return total_completions, total_errors, expected
@@ -139,33 +119,15 @@ async def main():
     inference_model = f"accounts/{ACCOUNT_ID}/deployments/{DEPLOYMENT_ID}"
     tokenizer = transformers.AutoTokenizer.from_pretrained(TOKENIZER_MODEL, trust_remote_code=True)
 
-    # -- Test 1: Adaptive concurrency controller (primary path) ----------------
-    logger.info(">>> TEST 1: AdaptiveConcurrencyController")
-    ctrl = AdaptiveConcurrencyController(
-        initial_window=16, min_window=1, max_window=64,
-        prefill_queue_target=0.5, ema_alpha=0.3,
-    )
     sampler = DeploymentSampler(
         inference_url=BASE_URL, model=inference_model,
         api_key=API_KEY, tokenizer=tokenizer,
-        concurrency_controller=ctrl,
     )
-    ok1, err1, expected1 = await run_pressure(sampler, "adaptive", ctrl)
-    sampler.close()
-
-    # -- Test 2: FixedConcurrencyController ------------------------------------
-    logger.info(">>> TEST 2: FixedConcurrencyController")
-    sampler2 = DeploymentSampler(
-        inference_url=BASE_URL, model=inference_model,
-        api_key=API_KEY, tokenizer=tokenizer,
-        concurrency_controller=FixedConcurrencyController(16),
-    )
-    ok2, err2, expected2 = await run_pressure(sampler2, "fixed")
-    sampler2.close()
-
-    # -- Assertions ------------------------------------------------------------
-    assert ok1 == expected1, f"[adaptive] Expected {expected1}, got {ok1} (errors: {err1})"
-    assert ok2 == expected2, f"[fixed] Expected {expected2}, got {ok2} (errors: {err2})"
+    try:
+        completed, errors, expected = await run_pressure(sampler, "sampling")
+        assert completed == expected, f"Expected {expected}, got {completed} (errors: {errors})"
+    finally:
+        sampler.close()
 
     logger.info("ALL TESTS PASSED")
 

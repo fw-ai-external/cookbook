@@ -3,34 +3,18 @@
 The synchronous and asynchronous recipes expose different concurrency
 semantics because they own different schedulers.
 
-## Recommended serving admission
+## Choosing rollout concurrency
 
-For dedicated asynchronous RL rollouts, set
-`Config.backend_managed_concurrency=True` and rely on the serving engine's
-admission control. Each client-side controller sees only its own sampler;
-independent processes, hosts and sandbox sidecars cannot use those local windows
-to enforce a global deployment budget. Independent throttling also makes engine
-saturation harder to maintain when tool waits and trajectory lengths vary.
+Compare the same workload at a few rollout limits. Measure output tokens
+per second (TPS) by dividing the output tokens from successful calls by
+elapsed wall time, including waits and retries. Start small and raise the
+limit while TPS improves and requests meet their deadlines. If TPS levels
+off, prefer the lower limit. Repeat when prompt length, prefix sharing,
+output length or completions per prompt change.
 
-Offer enough bounded rollout work to keep serving busy, and let the backend's
-batch, KV and overload limits determine admission. Use the SDK's existing
-bounded retry policy with jittered backoff for retryable overload responses;
-avoid stacking another retry loop around each sampling call. Keep failed
-attempts and retry costs in the run accounting. Watch queue time, overload
-responses and throughput while tuning the offered workload; a longer queue
-deadline increases tolerated waiting, not serving capacity.
-
-Keep runner environment, group and policy-staleness budgets: they bound different
-resources from sampler-local inference requests. Backend limits apply to work
-reaching each serving instance; a strict deployment-wide cap across replicas
-needs shared backend admission. The option adds no such global cap and sends no
-new backend mode or concurrency value. The adaptive default remains available
-for compatibility and for callers deliberately protecting one client's budget.
-
-Keep the serving engine's default queue order. Rollout-level priority is
-deferred. Revisit it with per-request or per-turn queue traces that distinguish
-engine waiting from tool time and test throughput without preempting valid
-in-flight trajectories.
+Use `sampler.drain_metrics()` to check retries and latency. Avoid adding an
+outer retry loop. For long requests that time out even at low concurrency,
+see [sampling timeouts](rl-sampling-timeouts.md).
 
 ## Synchronous `rl_loop`
 
@@ -41,7 +25,6 @@ dynamic filter while earlier backward requests may still be pending. After all
 backwards succeed, it applies one optimizer update and hotloads before starting
 the next optimizer window.
 
-There is no separate adaptive-concurrency config on the synchronous recipe.
 Each built-in prompt-group request asks the deployment for
 `completions_per_prompt` completions in one call.
 
@@ -57,30 +40,10 @@ knobs are documented in [`rl-async.md`](rl-async.md):
 Use the async recipe for completion-triggered refill across optimizer windows
 with independently bounded rollout concurrency and policy staleness.
 
-The recipe creates one sampler and injects it into `RolloutSetup`; training and
-evaluation rollouts share its HTTP pool and selected admission mode.
-Rollout factories must reuse `setup.sampler` when present rather than creating a
-second sampler or controller. With the recommended option, no sampler-local
-controller is created, including inside Harbor/TITO sidecars. The recipe's
-rollout-call admission cap above remains independent.
-
-### Compatibility adaptive controller
-
-On a dedicated deployment, the controller uses prefill queue duration as its
-congestion signal. Serverless inference does not expose that metric, so the
-controller logs a one-time fallback warning and uses response status instead:
-HTTP 429, HTTP 503, and transport failures multiplicatively decrease the
-window, while an interval of successful responses additively increases it.
-Other HTTP failures do not cause the window to grow. Congestion reduces the
-window immediately; a short cooldown avoids repeated reductions from one burst.
-
-Dedicated controllers use fresh attempt-admission timestamps to ignore pre-cut
-feedback after reducing their request window. They adjust after at most one
-current window of fresh queue observations; status-only responses and missing
-metrics do not count. They clear an old congested average when fresh
-feedback becomes healthy. This recovery runs inside a rollout; it does not
-require an optimizer boundary. Transport-driven cuts also discard buffered
-pre-cut feedback, including cuts clamped at the minimum window. Explicit `adjustment_interval=0` stays step-only.
+The recipe injects one sampler into `RolloutSetup`. Training and evaluation
+rollouts share its HTTP pool. Reuse `setup.sampler` when present. Harbor/TITO
+sidecars have their own transports. Limit concurrent trials according to the
+available sandbox resources.
 
 ## Deployment sizing
 

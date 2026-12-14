@@ -21,7 +21,6 @@ from training.utils.supervised import (
 
 logger = logging.getLogger(__name__)
 GENERATION_EVAL_MAX_TOKENS = 1024
-GENERATION_EVAL_MAX_CONCURRENCY_PER_SAMPLER = 4
 
 
 def _sampling_prompt(prompt, record, renderer, tokenizer) -> tuple[Any, list[str] | None]:
@@ -196,13 +195,11 @@ def run_generation_eval(
             baseline = service.create_sampling_client(
                 base_model=cfg.base_model,
                 tokenizer=tokenizer,
-                concurrency_controller=sdk.FixedConcurrencyController(GENERATION_EVAL_MAX_CONCURRENCY_PER_SAMPLER),
             )
             stack.callback(baseline.close)
             trained = service.create_sampling_client(
                 model_path=sampler_path,
                 tokenizer=tokenizer,
-                concurrency_controller=sdk.FixedConcurrencyController(GENERATION_EVAL_MAX_CONCURRENCY_PER_SAMPLER),
             )
             stack.callback(trained.close)
             pending_samples = []

@@ -836,29 +836,6 @@ def test_chat_outcome_records_and_clears_context_overflow(monkeypatch, tmp_path)
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("backend_managed", [False, True])
-def test_launch_spec_preserves_backend_managed_concurrency(
-    tmp_path, backend_managed
-) -> None:
-    setup = _setup(tmp_path)
-    setup.sampler = SimpleNamespace(
-        concurrency_controller=None if backend_managed else object()
-    )
-    spec = sidecar_runtime.build_launch_spec(
-        setup,
-        _fake_bundle(tmp_path / "bundle"),
-        _tito(),
-        call_classifier="tools_present",
-        metadata={},
-    )
-    assert (
-        json.loads(sidecar_runtime.launch_spec_json(spec))[
-            "backend_managed_concurrency"
-        ]
-        is backend_managed
-    )
-
-
 def test_quiesce_harness_rejects_multiline_process_signature() -> None:
     with pytest.raises(ValueError, match="single line"):
         asyncio.run(

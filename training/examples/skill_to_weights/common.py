@@ -36,7 +36,6 @@ TRAIN_STEPS = 48
 BATCH_SIZE = 4
 SFT_LEARNING_RATE = 1e-4
 OPD_LEARNING_RATE = 1e-5
-SAMPLER_FANOUT = 8
 SAMPLING_TIMEOUT_S = 900.0
 INFERENCE_URL = "https://api.fireworks.ai/inference/v1"
 API_ROOT = "https://api.fireworks.ai"
@@ -193,15 +192,7 @@ def trained_client(service: Any) -> Any:
 
 
 def open_sampler(service: Any, model_path: str, tokenizer: Any) -> Any:
-    from fireworks.training.sdk import AdaptiveConcurrencyController
-
-    return service.create_sampling_client(
-        model_path=model_path,
-        tokenizer=tokenizer,
-        concurrency_controller=AdaptiveConcurrencyController(
-            initial_window=SAMPLER_FANOUT, max_window=SAMPLER_FANOUT
-        ),
-    )
+    return service.create_sampling_client(model_path=model_path, tokenizer=tokenizer)
 
 
 def cycle_sft_dataset(dataset: Path, steps: int, batch_size: int) -> tuple[int, Path]:

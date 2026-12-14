@@ -158,10 +158,8 @@ class Config:
     random_rollout_buffer: bool = field(default=False, kw_only=True)
     """Sample each off-policy batch uniformly from ready prompt groups using ``seed``."""
     max_concurrency_rollout_sample: int | None = None
-    """In-flight LLM-call cap (same unit as ``deployment.max_batch_size``);
-    must be ``>= completions_per_prompt`` or the gate stalls."""
-    backend_managed_concurrency: bool = field(default=False, kw_only=True)
-    """Use serving capacity control without a sampler-local concurrency controller."""
+    """Maximum active rollout calls, including time in tools and sandboxes.
+    Must be at least ``completions_per_prompt`` so a full group can start."""
     min_group_size: int = 1
     """Minimum surviving rollout runs per row to emit a PromptGroup."""
     max_incomplete_group_retries: int = 0
@@ -248,8 +246,6 @@ async def main(
     """
     cfg = config
     _validate_selector(rollout_buffer_selector, cfg.sampling_steps_ahead)
-    if type(cfg.backend_managed_concurrency) is not bool:
-        raise TypeError("backend_managed_concurrency must be a bool")
     if evaluation_interval < 1:
         raise ValueError("evaluation_interval must be >= 1")
     if cfg.reinforce is None:
@@ -456,8 +452,7 @@ async def main(
         )
         if cfg.reinforce is not None:
             sample_kwargs.update(server_reinforce.sampling_kwargs(cfg.reinforce))
-        sampler_options = {"backend_managed_concurrency": True} if cfg.backend_managed_concurrency else {}
-        sampler = await run_in_thread(service.create_deployment_sampler, tokenizer=tokenizer, training_client=training_client, **sampler_options)
+        sampler = await run_in_thread(service.create_deployment_sampler, tokenizer=tokenizer, training_client=training_client)
         stack.push_async_callback(close_in_thread, sampler.close)
         if router_replay_enabled and not getattr(sampler, "r3_store_id", None):
             raise ValueError("Router Replay requires a trainer and rollout deployment with shared replay storage")
