@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 _SERVERLESS_PATH = "/training/v1/serverless"
 
-MIN_TRAINING_SDK_VERSION = "1.2.45"
+MIN_TRAINING_SDK_VERSION = "1.2.44"
 """Keep equal to the ``fireworks-ai`` floor in pyproject.toml (a unit test checks).
 
 An editable install records its dependencies once, so pulling a newer cookbook
