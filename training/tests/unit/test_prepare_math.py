@@ -37,3 +37,35 @@ def test_writes_eval_rows_first_from_test_split(tmp_path):
     assert len(rows) == 7
     assert all(p.startswith("test-") for p in problems[:3]) and all(p.startswith("train-") for p in problems[3:])
     assert "test-easy" not in problems and "train-easy" not in problems
+
+
+
+# Shortened from real MATH level 5 reference solutions.
+ALTERNATIVE = "we find $d=\\boxed{-3}$.  Note: $\\boxed{3}$ is also accepted as an answer."
+SPLIT = "the points of intersection to be $\\boxed{(-2, 23)}$ and $\\boxed{(0, 1)}$."
+STEP = "so any $\\boxed{j-i \\equiv 0 \\pmod{6}}$ will work. ... $= \\boxed{784}$."
+SAME_TWICE = "the maximum $y$ value is $\\boxed{49}$. --OR-- ... the maximum value of $y$ is $\\boxed{49}$."
+SAME_FRACTION = "so $x=\\boxed{\\dfrac{1}{6}}$.  Alternatively, ... $\\frac{600}{3600}=\\boxed{\\frac{1}{6}}$"
+
+
+def test_boxed_answers_lists_every_box():
+    assert prepare_math.boxed_answers(SPLIT) == ["(-2, 23)", "(0, 1)"]
+    assert prepare_math.boxed_answers("\\boxed{\\frac{1}{2}} \\boxed{unclosed") == ["\\frac{1}{2}"]
+    assert prepare_math.boxed_answers("none") == []
+
+
+def test_keeps_only_solutions_whose_boxes_agree():
+    examples = [
+        {"level": "Level 5", "problem": name, "solution": solution}
+        for name, solution in [
+            ("alternative", ALTERNATIVE),
+            ("split", SPLIT),
+            ("step", STEP),
+            ("same twice", SAME_TWICE),
+            ("same fraction", SAME_FRACTION),
+            ("one", "\\boxed{7}"),
+        ]
+    ]
+    rows = prepare_math.select_rows(examples, "Level 5", 3, seed=0)
+    keys = {r["messages"][1]["content"]: r["ground_truth"] for r in rows}
+    assert keys == {"same twice": "49", "same fraction": "\\frac{1}{6}", "one": "7"}

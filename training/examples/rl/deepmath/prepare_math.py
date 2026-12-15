@@ -3,8 +3,9 @@
 
 Uses the MIT-licensed MATH dataset (``EleutherAI/hendrycks_math``): eval rows come
 from its test split and train rows from its train split, so the two never
-overlap. The ground truth is the last ``\\boxed{}`` answer in each reference
-solution; answers longer than 40 characters are skipped.
+overlap. The ground truth is the ``\\boxed{}`` answer in each reference solution;
+solutions whose boxed answers differ, or answers longer than 40 characters, are
+skipped.
 
 Output rows match the DeepMath example's format, so ``train_deepmath_serverless``
 reads them with its usual grader::
@@ -59,9 +60,35 @@ def to_row(problem: str, solution: str) -> dict | None:
     }
 
 
+def boxed_answers(solution: str) -> list[str]:
+    """Return the contents of every ``\\boxed{...}`` in ``solution``, in order, braces balanced."""
+    answers, start = [], solution.find("\\boxed{")
+    while start >= 0:
+        i = start + len("\\boxed{")
+        depth = 1
+        for j in range(i, len(solution)):
+            depth += {"{": 1, "}": -1}.get(solution[j], 0)
+            if depth == 0:
+                answers.append(solution[i:j].strip())
+                break
+        start = solution.find("\\boxed{", i)
+    return answers
+
+
+def boxes_agree(solution: str) -> bool:
+    """True when every boxed answer is the same, ignoring spaces and ``\\dfrac``.
+
+    Boxes that differ usually mean a problem with several answers (keeping the last
+    box drops the others), an alternative the authors also accept, or a boxed step.
+    """
+    return len({"".join(a.split()).replace("\\dfrac", "\\frac") for a in boxed_answers(solution)}) <= 1
+
+
 def select_rows(examples: list[dict], level: str, count: int, seed: int) -> list[dict]:
-    rows = [r for e in examples if e["level"] == level and (r := to_row(e["problem"], e["solution"]))]
-    random.Random(seed).shuffle(rows)
+    usable = [e for e in examples if e["level"] == level and to_row(e["problem"], e["solution"])]
+    random.Random(seed).shuffle(usable)
+    # Filter after the shuffle, so a seed keeps picking the same other rows.
+    rows = [to_row(e["problem"], e["solution"]) for e in usable if boxes_agree(e["solution"])]
     if len(rows) < count:
         raise ValueError(f"only {len(rows)} usable {level} rows; asked for {count}")
     return rows[:count]

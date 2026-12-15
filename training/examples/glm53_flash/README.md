@@ -199,9 +199,12 @@ If the deploy script stops before its `finally` block runs (for example, if
 The SFT starter deletes its own training session. Delete the RL run's session
 with the `training_session` name in `math_rl/result.json`:
 
-```bash
-SESSION=$(python -c "import json; print(json.load(open('math_rl/result.json'))['training_session'])")
-curl -X DELETE -H "Authorization: Bearer $FIREWORKS_API_KEY" "https://api.fireworks.ai/v1/$SESSION"
+```python
+import json, os
+from fireworks.training.sdk import FireworksClient
+
+session = json.load(open("math_rl/result.json"))["training_session"]
+FireworksClient(api_key=os.environ["FIREWORKS_API_KEY"]).delete_training_session(session)
 ```
 
 If the RL script stopped with an error, it writes no `result.json`; the session
