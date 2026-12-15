@@ -108,11 +108,21 @@ def test_free_tier_needs_the_exact_value_and_a_covered_model(monkeypatch):
     assert starter.training_tier_line("glm-5p3-flash") == "paid"
 
 
-def test_glm_resume_command_keeps_the_model():
+def test_glm_resume_command_keeps_the_model(monkeypatch):
+    monkeypatch.delenv("FIREWORKS_TRAINING_TIER", raising=False)
     args = _launch_args("--model", "glm-5p3-flash")
     progress = starter._Progress(2, f"{RUN_REF}/starter-step-2")
     resumed = starter.parse_args(shlex.split(starter._stopped_message(args, progress).splitlines()[-1])[3:])
     assert resumed.model == "glm-5p3-flash"
+
+
+def test_free_resume_command_keeps_the_free_tier(monkeypatch):
+    monkeypatch.setenv("FIREWORKS_TRAINING_TIER", "free")
+    args = _launch_args("--model", "glm-5p3-flash")
+    command = starter._stopped_message(args, starter._Progress(2, f"{RUN_REF}/starter-step-2")).splitlines()[-1]
+    argv = shlex.split(command)
+    assert argv[0] == "FIREWORKS_TRAINING_TIER=free"
+    assert starter.parse_args(argv[4:]).model == "glm-5p3-flash"
 
 
 def test_defaults_are_a_small_first_run():
@@ -366,7 +376,8 @@ def test_checkpoint_step_accepts_only_the_reference_a_run_prints():
             starter._checkpoint_step(bad)
 
 
-def test_the_resume_command_reproduces_every_setting():
+def test_the_resume_command_reproduces_every_setting(monkeypatch):
+    monkeypatch.delenv("FIREWORKS_TRAINING_TIER", raising=False)
     # Every flag differs from its default, so a flag the command drops fails the comparison.
     args = _launch_args("--learning-rate", "2e-05", "--n-train", "8", "--n-eval", "7", "--seed", "3", "--epochs", "2",
                         "--lora-rank", "16", "--max-seq-len", "4096", "--max-eval-tokens", "512",

@@ -440,7 +440,10 @@ def _resume_command(args: argparse.Namespace, checkpoint: str) -> str:
         if value is not None:
             parts += [f"--{name.replace('_', '-')}", str(value)]
     parts += [flag for flag in ("--allow-paid", "--no-promote") if getattr(args, flag[2:].replace("-", "_"))]
-    return shlex.join([*parts, "--init-from-checkpoint", checkpoint])
+    command = shlex.join([*parts, "--init-from-checkpoint", checkpoint])
+    # Keep the tier: a new shell without the variable would resume a free run as paid.
+    tier = requested_training_tier()
+    return f"FIREWORKS_TRAINING_TIER={shlex.quote(tier)} {command}" if tier else command
 
 
 def _stopped_message(args: argparse.Namespace, progress: _Progress) -> str:
