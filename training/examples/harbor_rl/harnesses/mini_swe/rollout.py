@@ -18,11 +18,21 @@ if TYPE_CHECKING:
     from training.utils.rl.rollout.setup import RolloutFn, RolloutSetup
 
 
-def make_rollout_fn(setup: RolloutSetup, *, harbor: HarborSettings) -> RolloutFn:
+def make_rollout_fn(
+    setup: RolloutSetup,
+    *,
+    harbor: HarborSettings,
+    max_turns: int | None = None,
+) -> RolloutFn:
     """Create one logical Harbor/Mini-SWE rollout per call.
 
     Bind the settings with ``functools.partial`` to get a factory.
     """
+    trial_kwargs: dict[str, object] = {}
+    if max_turns is not None:
+        if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
+            raise ValueError(f"max_turns must be a positive integer, got {max_turns!r}")
+        trial_kwargs["agent_extra_kwargs"] = {"max_turns": int(max_turns)}
     return HarborRollout(
         setup,
         HarborHarness(
@@ -32,6 +42,7 @@ def make_rollout_fn(setup: RolloutSetup, *, harbor: HarborSettings) -> RolloutFn
             agent_provider="openai",
             call_classifier="all_policy",
             metadata={"mini_swe_version": PINNED_MINI_SWE_VERSION},
+            trial_kwargs=trial_kwargs,
         ),
         harbor,
     )
