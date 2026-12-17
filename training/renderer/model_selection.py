@@ -59,7 +59,9 @@ _EXACT_GROUPS = {
     "glm53_flash": "zai-org/glm-5.3-flash-bf16",
     "deepseek_v41": """
         deepseek-ai/deepseek-v4.1-flash deepseek-ai/deepseek-v4.1-flash-1017
+        deepseek-ai/deepseek-v4.1-flash-1214
         accounts/fireworks/models/deepseek-v41-flash accounts/fireworks/models/deepseek-v4p1-flash
+        accounts/fireworks/models/deepseek-v4p1-flash-1214
     """,
     "deepseek_v4": "deepseek-ai/deepseek-v4-pro-0813",
     "qwen2_5": "qwen/qwen2.5-32b-instruct",

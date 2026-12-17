@@ -16,6 +16,7 @@ TOKENIZER_MODELS: dict[str, str] = {
     "accounts/fireworks/models/deepseek-v41-flash": "deepseek-ai/DeepSeek-V4.1-Flash",
     "accounts/fireworks/models/deepseek-v4p1-flash": "deepseek-ai/DeepSeek-V4.1-Flash",
     "accounts/fireworks/models/deepseek-v4p1-flash-1017": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "accounts/fireworks/models/deepseek-v4p1-flash-1214": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "accounts/fireworks/models/devstral-2-123b-instruct-2512": "mistralai/Devstral-2-123B-Instruct-2512",
     "accounts/fireworks/models/devstral-small-2-24b-instruct-2512": "mistralai/Devstral-Small-2-24B-Instruct-2512",
     "accounts/fireworks/models/devstral-small-2505": "mistralai/Devstral-Small-2505",

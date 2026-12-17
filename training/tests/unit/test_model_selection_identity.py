@@ -17,6 +17,7 @@ from training.utils.tokenizers import needs_mistral_regex_fix
         ("moonshotai/Kimi-K3", "kimi_k3"),
         ("moonshotai/Kimi-K3.1-Pro", "kimi_k31"),
         ("deepseek-ai/DeepSeek-V4.1-Flash", "deepseek_v41"),
+        ("deepseek-ai/DeepSeek-V4.1-Flash-1214", "deepseek_v41"),
         ("zai-org/GLM-5.3", "glm53"),
         ("zai-org/GLM-5", "glm5_release"),
         ("zai-org/GLM-5.3-BF16", "glm53"),

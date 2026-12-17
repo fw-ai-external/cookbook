@@ -90,7 +90,9 @@ def _text(model_input: sdk.ModelInput) -> str:
     "model",
     [
         "deepseek-ai/DeepSeek-V4.1-Flash",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214",
         "accounts/fireworks/models/deepseek-v41-flash",
+        "accounts/fireworks/models/deepseek-v4p1-flash-1214",
     ],
 )
 def test_v41_aliases_route_before_v4(model: str) -> None:
