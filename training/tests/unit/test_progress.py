@@ -15,7 +15,7 @@ import training.utils.progress as progress_module
 from rich.console import Console
 from training.utils import progress_demo
 from training.utils.client import ReconnectableClient
-from training.utils.progress import TerminalProgress, error_label, format_duration
+from training.utils.progress import TerminalProgress, error_advice, error_label, format_duration
 from training.utils.run_page import render_run_page
 
 
@@ -59,17 +59,17 @@ def test_without_a_terminal_prints_one_line_per_phase_and_no_counters() -> None:
     assert out.getvalue().splitlines() == [
         "[0s] Starting a serverless training session for muse-glimmer",
         "✓ Connected. Training session: accounts/a/trainingSessions/ts-123 (run run-1)",
-        "[0s] Publishing the starting weights · Evaluating base model (0/64)",
-        "[0s] Step 1/2: generating rollouts (0 done, 0/4 groups) · Evaluating base model (0/64)",
-        "[0s] Step 1/2: training · Evaluating base model (3/64)",
-        "[0s] Step 1/2: waiting for evaluation · Evaluating base model (3/64)",
-        "✓ Base model accuracy: 29.7%",
+        "[0s] Publishing the starting weights · Evaluating the original model (0/64)",
+        "[0s] Step 1/2: generating rollouts (0 done, 0/4 groups) · Evaluating the original model (0/64)",
+        "[0s] Step 1/2: training · Evaluating the original model (3/64)",
+        "[0s] Step 1/2: waiting for evaluation · Evaluating the original model (3/64)",
+        "✓ Original model accuracy: 29.7%",
         "[0s] Step 1/2: publishing new weights",
         "✓ Step 1/2 done in 0s",
-        "[0s] Step 2/2: generating rollouts (0 done) · Evaluating model after step 1 (0/64)",
-        "✗ Evaluation of model after step 1 failed; training continues",
+        "[0s] Step 2/2: generating rollouts (0 done) · Evaluating the model after step 1 (0/64)",
+        "✗ Evaluation of the model after step 1 failed; training continues",
         "[0s] Saving checkpoint (step 2)",
-        "[0s] Saving checkpoint (step 2) · Evaluating model after step 2 (0/64)",
+        "[0s] Saving checkpoint (step 2) · Evaluating the model after step 2 (0/64)",
         "✓ Model after step 2 accuracy: 35.9%",
         "✓ Done in 0s: 2 training steps, accuracy 29.7% → 35.9%",
         "  Training session: accounts/a/trainingSessions/ts-123",
@@ -96,6 +96,7 @@ def test_terminal_animates_then_keeps_only_milestones() -> None:
 def test_summary_without_evaluations() -> None:
     progress = TerminalProgress(console=Console(file=io.StringIO(), force_terminal=False))
     assert progress.summary({"steps": 3}) == "✓ Done in 0s: 3 training steps"
+    assert progress.summary({"steps": 0}) == "✗ Finished in 0s with no training steps"
 
 
 def test_format_duration() -> None:
@@ -157,7 +158,7 @@ def test_sft_steps_print_loss_and_the_summary_names_the_model(tmp_path) -> None:
     # The reference resumes training only, so the line says it cannot be sampled.
     saved = "✓ Saved a resumable checkpoint at step 1: acme/run-1/starter-step-1 (resume only; cannot be sampled)"
     assert saved in lines
-    assert "✓ Base model exact match: 25.0%" in lines
+    assert "✓ Original model exact match: 25.0%" in lines
     # Promotion is announced before it happens.
     assert lines.index("Promoting the tuned adapter to model accounts/acme/models/x so it can be deployed") < lines.index(
         "✓ Promoted: accounts/acme/models/x"
@@ -333,8 +334,13 @@ def test_a_browser_that_never_returns_does_not_hold_up_training(tmp_path, monkey
 def test_the_page_reloads_from_disk_until_the_run_is_over() -> None:
     running = render_run_page([{"event": "run_started", "t": "2026-01-01T00:00:00+00:00"}])
     assert "location.reload()" in running and "fetch(" not in running
+    # A long run keeps training_started, which the training bar needs, past 200 newer events.
+    long_run = [{"event": "run_started"}, {"event": "training_started", "step": 1, "total_steps": 90}]
+    long_run += [{"event": "phase", "name": f"Publishing step {i}"} for i in range(250)]
+    assert '"event": "training_started"' in render_run_page(long_run)
     finished = render_run_page([{"event": "run_started"}, {"event": "run_finished", "steps": 1}])
     assert '"finished": true' in finished
+    assert 'label = untrained ? "Finished without training"' in finished
 
 
 def test_the_demo_replays_a_run_and_its_failure(tmp_path) -> None:
@@ -352,7 +358,7 @@ def test_without_a_terminal_counts_print_now_and_then(monkeypatch) -> None:
     progress("evaluation_started", step=0)
     progress("evaluation_rollout_finished", step=0)
     progress("evaluation_rollout_finished", step=0)
-    assert "[0s] Evaluating base model (2/3)" in out.getvalue().splitlines()
+    assert "[0s] Evaluating the original model (2/3)" in out.getvalue().splitlines()
 
 
 def test_a_loss_evaluation_shows_no_example_count() -> None:
@@ -360,7 +366,7 @@ def test_a_loss_evaluation_shows_no_example_count() -> None:
     progress = TerminalProgress(console=Console(file=out, force_terminal=False, width=200))
     progress("run_started", method="sft", total_steps=2)
     progress("evaluation_started", step=0)
-    assert "[0s] Evaluating base model" in out.getvalue().splitlines()
+    assert "[0s] Evaluating the original model" in out.getvalue().splitlines()
 
 
 def _fake_sft(steps: int, *, fail: BaseException | None = None):
@@ -408,7 +414,7 @@ def test_held_out_loss_prints_without_an_accuracy_metric(tmp_path: Path) -> None
     with progress:
         progress("evaluation_started", step=0)
         progress("evaluation_finished", step=0, metrics={"eval/loss": 0.4321})
-    assert "Base model held-out loss: 0.4321" in out.getvalue()
+    assert "Original model held-out loss: 0.4321" in out.getvalue()
 
 
 def test_session_and_run_reads_the_run_id_through_the_client_wrapper() -> None:
@@ -503,3 +509,87 @@ def test_render_workers_do_not_repeat_hugging_face_notices(monkeypatch):
     streaming._init_render_worker_process(None, seen.append, 3)
     assert seen == [3]
     assert os.environ["HF_HUB_VERBOSITY"] == "error" and hub.level == logging.ERROR
+
+
+def _page_data(path: Path) -> dict:
+    page = path.read_text()
+    return json.loads(page.split('<script id="data" type="application/json">', 1)[1].split("</script>", 1)[0])
+
+
+def test_the_page_shows_evaluation_counts_the_event_log_leaves_out(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(progress_module, "RELOAD_S", 0.0)
+    progress = TerminalProgress(evaluation_samples=4, run_dir=tmp_path, console=_quiet_console())
+    progress("run_started", method="sft", total_steps=2, run_id="r1")
+    progress("evaluation_started", step=0, label="base")
+    progress("evaluation_rollout_finished", step=0)
+    progress("evaluation_rollout_finished", step=0)
+    live = _page_data(tmp_path / "run.html")["live"]
+    assert live["evaluation"]["name"] == "original model"
+    assert (live["evaluation"]["done"], live["evaluation"]["total"]) == (2, 4)
+    assert live["status"] == "Evaluating the original model (2/4)"
+    assert live["alive_at"] >= live["progress_at"] > 0
+    assert [row["event"] for row in _events(tmp_path / "progress.jsonl")] == ["run_started", "evaluation_started"]
+    progress.close()
+
+
+def test_the_finished_model_is_called_the_trained_model(tmp_path) -> None:
+    out = io.StringIO()
+    progress = TerminalProgress(
+        accuracy_metric="eval/exact_match",
+        accuracy_label="exact match",
+        console=Console(file=out, force_terminal=False, width=200),
+    )
+    progress("evaluation_started", step=13, label="tuned")
+    progress("evaluation_finished", step=13, label="tuned", metrics={"eval/exact_match": 0.82})
+    assert "[0s] Evaluating the trained model" in out.getvalue().splitlines()
+    assert "✓ Trained model exact match: 82.0%" in out.getvalue().splitlines()
+
+
+def test_the_page_hears_from_a_running_script_without_new_events(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(progress_module, "HEARTBEAT_S", 0.05)
+    progress = TerminalProgress(run_dir=tmp_path, console=_quiet_console())
+    progress("run_started", method="sft", total_steps=2, run_id="r1")
+    first = _page_data(tmp_path / "run.html")["live"]["alive_at"]
+    deadline = time.monotonic() + 5
+    while _page_data(tmp_path / "run.html")["live"]["alive_at"] == first and time.monotonic() < deadline:
+        time.sleep(0.02)
+    live = _page_data(tmp_path / "run.html")["live"]
+    assert live["alive_at"] > first and live["progress_at"] <= first
+    # Waiting on the pool keeps the page fresh without counting as progress.
+    progress("waiting", phase="Connecting to the training pool", waited_s=600, hint=None)
+    waited = _page_data(tmp_path / "run.html")
+    assert waited["events"][-1]["event"] == "waiting" and waited["live"]["progress_at"] <= first
+    progress.close()
+    time.sleep(0.1)
+    closed = (tmp_path / "run.html").read_text()
+    time.sleep(0.2)
+    assert (tmp_path / "run.html").read_text() == closed  # the heartbeat ends with the run
+
+
+def test_error_advice_names_a_next_step_from_the_status_and_error_class() -> None:
+    def failure(status: int) -> Exception:
+        exc = Exception("private upstream diagnostic")
+        exc.status_code = status  # type: ignore[attr-defined]
+        return exc
+
+    assert "FIREWORKS_API_KEY" in error_advice(failure(401))
+    assert "right account" in error_advice(failure(403))
+    assert "Wait a few minutes" in error_advice(failure(429))
+    assert "server error" in error_advice(failure(503))
+    capacity = failure(409)
+    capacity.body = {"detail": "private upstream diagnostic", "error_class": "capacity_exhausted"}  # type: ignore[attr-defined]
+    assert error_advice(capacity) == "Fireworks has no training capacity for this model right now. Try again in a few minutes."
+    assert error_advice(failure(409)) is None
+    assert error_advice(failure(400)) is None and error_advice(RuntimeError("x")) is None
+    assert all("private" not in (error_advice(failure(s)) or "") for s in (401, 403, 404, 429, 500))
+
+
+def test_an_unexpected_failure_records_advice_for_the_page(tmp_path) -> None:
+    class Upstream(Exception):
+        status_code = 429
+
+    progress = TerminalProgress(run_dir=tmp_path, console=_quiet_console())
+    progress_module.progress_stop(progress, Upstream("slow down"))
+    error = _events(tmp_path / "progress.jsonl")[0]
+    assert error["message"] == "The run failed (HTTP 429)." and "Wait a few minutes" in error["advice"]
+    progress.close()

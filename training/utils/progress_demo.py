@@ -26,12 +26,15 @@ _MODEL = "accounts/demo/models/demo-tuned"
 _EVAL_ROWS = 10
 
 
-def _evaluate(progress: TerminalProgress, step: int, exact_match: float, pause_s: float) -> None:
-    progress("evaluation_started", step=step)
+def _evaluate(
+    progress: TerminalProgress, step: int, label: str, exact_match: float, answer_tokens: float, pause_s: float
+) -> None:
+    progress("evaluation_started", step=step, label=label)
     for _ in range(_EVAL_ROWS):
         time.sleep(pause_s / _EVAL_ROWS)
         progress("evaluation_rollout_finished", step=step)
-    progress("evaluation_finished", step=step, metrics={"eval/exact_match": exact_match})
+    metrics = {"eval/exact_match": exact_match, "eval/examples": _EVAL_ROWS, "eval/mean_answer_tokens": answer_tokens}
+    progress("evaluation_finished", step=step, label=label, metrics=metrics)
 
 
 def run(*, run_dir: Path, steps: int, step_s: float, fail_at_step: int | None) -> int:
@@ -58,7 +61,7 @@ def run(*, run_dir: Path, steps: int, step_s: float, fail_at_step: int | None) -
             ):
                 time.sleep(step_s * 1.1)
             progress("session_started", session=_SESSION, run=None)
-            _evaluate(progress, 0, 0.2, step_s)
+            _evaluate(progress, 0, "base", 0.2, 114.0, step_s)
             progress("training_started", step=1, total_steps=steps)
             for step in range(1, steps + 1):
                 time.sleep(step_s)
@@ -72,7 +75,7 @@ def run(*, run_dir: Path, steps: int, step_s: float, fail_at_step: int | None) -
                     progress("checkpoint_saving", step=step)
                     time.sleep(step_s / 2)
                     progress("checkpoint_saved", step=step, ref=f"demo/checkpoints/step-{step}")
-            _evaluate(progress, steps, 0.7, step_s)
+            _evaluate(progress, steps, "tuned", 0.7, 9.0, step_s)
             progress("promoting", model=_MODEL)
             time.sleep(step_s)
             progress("promoted", model=_MODEL)
