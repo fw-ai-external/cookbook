@@ -392,7 +392,11 @@ async def main(
         remaining_rows = max(0, row_loader.total_items - prior_rows_consumed)
         total_steps_estimate = step_offset + math.ceil(remaining_rows / cfg.prompt_groups_per_step)
 
+        sample_fail_count = 0
+
         async def sample_group(row: dict, *, cursor_index: int) -> PromptGroup | None:
+            nonlocal sample_fail_count
+
             async def sample_one(index: int):
                 try:
                     return await call_rollout_fn(
@@ -415,6 +419,9 @@ async def main(
                     return None
 
             runs = await asyncio.gather(*(sample_one(i) for i in range(cfg.completions_per_prompt)))
+            # Count individual discards before dropping or refilling a group.
+            # A surviving group can still have lost a trajectory.
+            sample_fail_count += sum(run is None for run in runs)
             # Failed trajectories are dropped; group advantages need two survivors.
             runs = [run for run in runs if run is not None]
             if len(runs) < 2:
@@ -440,9 +447,11 @@ async def main(
         adam_kwargs["grad_clip_norm"] = cfg.grad_clip_norm
 
         async def run_training() -> int:
+            nonlocal sample_fail_count
             step = step_offset
             await evaluate(step)
             while True:
+                sample_fail_count = 0
                 step_started = time.monotonic()
                 with phase_span("rollout_batch", category="rollout", attributes={"next_step": step + 1}):
                     prompt_groups, row_indices, loop_stats = await collect_prompt_groups(
@@ -517,6 +526,11 @@ async def main(
                 metrics.update(batch_metrics)
                 metrics.update(
                     {
+                        # Multi-turn trajectories can each contribute several trainer datums.
+                        "rollout/valid_prompt_groups": len(prompt_groups),
+                        "rollout/sample_fail_count": sample_fail_count,
+                        "rollout/samples_completed": sum(len(group.rewards) for group in prompt_groups),
+                        "rollout/trained_datums": len(datums),
                         "train/forward_backward_requests": 1,
                         "train/groups_per_request_mean": len(prompt_groups),
                         "train/groups_per_request_max": len(prompt_groups),
