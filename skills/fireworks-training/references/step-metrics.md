@@ -229,6 +229,10 @@ not use the recipe's sampler report no `sampler/*` metrics.
 | `rollout/raw_reward` | Mean reward before group filtering |
 | `rollout/filtered_reward` | Mean reward of the groups trained |
 | `rollout/raw_samples`, `rollout/filtered_samples` | Logical rollouts before and after filtering |
+| `rollout/valid_prompt_groups` | Sync RL prompt groups accepted for this update |
+| `rollout/sample_fail_count` | Sync RL trajectories that returned no result or were discarded on error, including during refills. Intentional group filtering is excluded. |
+| `rollout/samples_completed` | Sync RL trajectories in the accepted groups |
+| `rollout/trained_datums` | Sync RL datums sent to forward/backward. One trajectory may contribute multiple segments. |
 | `rollout/filter_ratio` | `1 - filtered_samples / raw_samples` |
 | `rollout/completion_tokens_{mean,max}` | Completion length of trained sequences |
 | `rollout/truncated_ratio` | Trained sequences that hit the completion-token limit |

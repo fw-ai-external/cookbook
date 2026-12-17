@@ -453,7 +453,7 @@ def _run_loop(
     return module.main(
         module.Config(
             log_path="/tmp/rl-test",
-            completions_per_prompt=2,
+            completions_per_prompt=main_kwargs.pop("completions_per_prompt", 2),
             prompt_groups_per_step=main_kwargs.pop("prompt_groups_per_step", 1),
             save_final_checkpoint=False,
             reinforce=reinforce,
@@ -630,6 +630,70 @@ def test_main_logs_one_record_per_step_from_metric_helpers(monkeypatch) -> None:
     assert metrics["perf/rollout_batch_wall_time"] >= 0
     assert metrics["rollout/completion_tokens_mean"] == 3.0
     assert metrics["rollout/truncated_ratio"] == 0.5
+    for key in ("valid_prompt_groups", "sample_fail_count", "samples_completed", "trained_datums"):
+        assert type(metrics[f"rollout/{key}"]) is int
+    assert metrics["rollout/valid_prompt_groups"] == 1
+    assert metrics["rollout/sample_fail_count"] == 0
+    assert metrics["rollout/samples_completed"] == 2
+    assert metrics["rollout/trained_datums"] == 2
+
+
+def test_sync_rollout_counts_include_discarded_samples_and_reset_each_step(monkeypatch) -> None:
+    events: list[str] = []
+    logged: list[tuple[int, dict[str, Any]]] = []
+
+    async def sample(_fn, row, context, _names):
+        # Lose one trajectory on the first row. Its sole survivor cannot form a group.
+        if context["cursor_index"] == 0 and context["sample_index"] == 0:
+            return None
+        return row
+
+    monkeypatch.setattr(module, "call_rollout_fn", sample)
+    accept = iter([False, True, True])
+    _run_loop(
+        monkeypatch,
+        policy=_Policy(events),
+        events=events,
+        rows=[{} for _ in range(4)],
+        dynamic_filter_fn=lambda group: next(accept),
+        logged=logged,
+    )
+
+    steps = [m for step, m in logged if step and "train/step" in m]
+    assert [m["rollout/sample_fail_count"] for m in steps] == [1, 0]
+    assert [m["rollout/raw_samples"] for m in steps] == [4, 2]
+    assert [m["rollout/samples_completed"] for m in steps] == [2, 2]
+
+
+def test_sync_rollout_counts_separate_trajectories_from_trainer_segments(monkeypatch) -> None:
+    events: list[str] = []
+    logged: list[tuple[int, dict[str, Any]]] = []
+    # Two of three trajectories survive. One has two trainer segments.
+    async def sample(_fn, row, context, _names):
+        return None if context["sample_index"] == 2 else row
+
+    monkeypatch.setattr(module, "call_rollout_fn", sample)
+    group = _group(
+        data=[_datum() for _ in range(3)],
+        advantages=[-1.0, 1.0, 1.0],
+        inf_logprobs=[[-0.1, -0.2]] * 3,
+    )
+    _run_loop(
+        monkeypatch,
+        policy=_Policy(events),
+        events=events,
+        rows=[{}],
+        completions_per_prompt=3,
+        prompt_groups_per_step=2,
+        group_for_row=lambda _: group,
+        logged=logged,
+    )
+
+    [metrics] = [m for step, m in logged if step and "train/step" in m]
+    assert metrics["rollout/valid_prompt_groups"] == 1
+    assert metrics["rollout/sample_fail_count"] == 1
+    assert metrics["rollout/samples_completed"] == 2
+    assert metrics["rollout/trained_datums"] == 3
 
 
 def test_main_logs_server_mis_counters_as_train_metrics(monkeypatch) -> None:
