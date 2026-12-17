@@ -25,7 +25,6 @@ from training.utils.rl.rollout.types import (
     rollout_to_prompt_group,
 )
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -100,6 +99,7 @@ class GroupAssembler:
         advantage_fn: AdvantageFn = compute_advantages,
         router_replay_completion_only: bool = True,
         min_group_size: int = 1,
+        mask_truncated_segments: bool = False,
     ) -> None:
         if completions_per_prompt < 1:
             raise ValueError("completions_per_prompt must be >= 1")
@@ -109,6 +109,7 @@ class GroupAssembler:
         self._advantage_fn = advantage_fn
         self._r3_completion_only = router_replay_completion_only
         self._min_group_size = min_group_size
+        self._mask_truncated_segments = mask_truncated_segments
         self._pending: Dict[Hashable, PendingGroup] = {}
 
     def note_started(
@@ -169,8 +170,7 @@ class GroupAssembler:
         group = self._pending.get(row_id)
         if group is None:
             raise KeyError(
-                f"GroupAssembler: row {row_id!r} has no pending group "
-                "(note_started was not called).",
+                f"GroupAssembler: row {row_id!r} has no pending group " "(note_started was not called).",
             )
         return group
 
@@ -186,7 +186,10 @@ class GroupAssembler:
         if len(group.runs) < self._min_group_size:
             logger.info(
                 "GroupAssembler: dropping row %r (got %d/%d runs; min=%d)",
-                row_id, len(group.runs), group.expected_n, self._min_group_size,
+                row_id,
+                len(group.runs),
+                group.expected_n,
+                self._min_group_size,
             )
             return RowResolution(pg=None, min_submit_version=min_version)
         rollout = Rollout(runs=group.runs, row_meta=group.row_meta)
@@ -194,6 +197,7 @@ class GroupAssembler:
             rollout,
             advantage_fn=self._advantage_fn,
             router_replay_completion_only=self._r3_completion_only,
+            mask_truncated_segments=self._mask_truncated_segments,
         )
         return RowResolution(pg=pg, min_submit_version=min_version)
 
