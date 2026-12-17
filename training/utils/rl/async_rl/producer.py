@@ -151,6 +151,7 @@ class RolloutProducer:
         random_rollout_buffer: bool,
         rollout_seed: int,
         rollout_buffer_selector: RolloutBufferSelector | None = None,
+        mask_truncated_segments: bool = False,
     ) -> None:
         _validate_producer_args(
             completions_per_prompt=completions_per_prompt,
@@ -191,6 +192,7 @@ class RolloutProducer:
             advantage_fn=advantage_fn,
             router_replay_completion_only=router_replay_completion_only,
             min_group_size=min_group_size,
+            mask_truncated_segments=mask_truncated_segments,
         )
 
         self._in_flight: dict[asyncio.Task[RolloutRun | None], _Draw] = {}
@@ -283,9 +285,7 @@ class RolloutProducer:
                 tuple[RolloutBufferCandidate, ...],
                 tuple(ready.selection_metadata for ready in self._buffer),
             )
-            indices = _validate_indices(
-                self._buffer_selector(candidates, context), size=len(candidates), count=count
-            )
+            indices = _validate_indices(self._buffer_selector(candidates, context), size=len(candidates), count=count)
         selected = set(indices)
         batch = self._batch_for_next_group()
         for index in indices:
@@ -307,21 +307,16 @@ class RolloutProducer:
 
         if batch.batch_id != self._next_publish_batch_id:
             raise RuntimeError(
-                "batch publication must be ordered: "
-                f"expected {self._next_publish_batch_id}, got {batch.batch_id}"
+                "batch publication must be ordered: " f"expected {self._next_publish_batch_id}, got {batch.batch_id}"
             )
         if self._batches.get(batch.batch_id) is not batch:
             raise RuntimeError(f"batch {batch.batch_id} is not owned by this producer")
         if not batch.sealed or not batch._consumed:
-            raise RuntimeError(
-                f"batch {batch.batch_id} must be fully consumed before publication"
-            )
+            raise RuntimeError(f"batch {batch.batch_id} must be fully consumed before publication")
         for sequence in batch._accepted_sequences:
             entry = self._pending_rows.get(sequence)
             if entry is None or entry.batch_id != batch.batch_id:
-                raise RuntimeError(
-                    f"accepted row {sequence} is not assigned to batch {batch.batch_id}"
-                )
+                raise RuntimeError(f"accepted row {sequence} is not assigned to batch {batch.batch_id}")
             self._commit_row(sequence, reason="accepted")
         self._flush_cursor()
         self._published_version = batch.batch_id
@@ -342,9 +337,7 @@ class RolloutProducer:
             "in_flight_samples": len(self._in_flight),
             "admission_capacity": self._admission_capacity(),
             "staleness_capacity": max(0, self._staleness_capacity()),
-            "concurrency_capacity": (
-                None if concurrency is None else max(0, concurrency)
-            ),
+            "concurrency_capacity": (None if concurrency is None else max(0, concurrency)),
             "source_exhausted": self._source_exhausted,
             "resolved_rows": self.resolved_rows,
             "fatal": self._failure is not None,
@@ -352,9 +345,7 @@ class RolloutProducer:
             "rows_accepted": self._stats.rows_accepted,
             "rows_rejected": self._stats.rows_rejected,
             "completion_refill_attempts": (self._stats.completion_refill_attempts),
-            "completion_refill_rows_submitted": (
-                self._stats.completion_refill_rows_submitted
-            ),
+            "completion_refill_rows_submitted": (self._stats.completion_refill_rows_submitted),
             "sample_fails": self._stats.sample_fails,
             "filter_drops": self._stats.filter_drops,
             "stale_group_drops": self._stats.stale_group_drops,
@@ -478,10 +469,7 @@ class RolloutProducer:
             self._source_exhausted = True
             return False
         if not isinstance(request, RolloutRow):
-            raise TypeError(
-                "rollout row source must yield RolloutRow instances, got "
-                f"{type(request).__name__}"
-            )
+            raise TypeError("rollout row source must yield RolloutRow instances, got " f"{type(request).__name__}")
         self._prefetched = request
         return True
 
@@ -553,10 +541,7 @@ class RolloutProducer:
                     )
                     self._fail(breaker_error)
                     return
-                if (
-                    self._stats.recoverable_errors == 1
-                    or self._stats.recoverable_errors % 10 == 0
-                ):
+                if self._stats.recoverable_errors == 1 or self._stats.recoverable_errors % 10 == 0:
                     logger.warning(
                         "Async RL recoverable rollout errors: total=%d reason=%s diagnostics=%s",
                         self._stats.recoverable_errors,
@@ -573,10 +558,7 @@ class RolloutProducer:
                 self._breaker.record_success()
                 resolution = self._assembler.add_run(draw.sequence, run)
             else:
-                error = TypeError(
-                    "rollout function must return RolloutRun or None, got "
-                    f"{type(run).__name__}"
-                )
+                error = TypeError("rollout function must return RolloutRun or None, got " f"{type(run).__name__}")
                 self._fail(error)
                 return
         if resolution is not None:
@@ -619,9 +601,7 @@ class RolloutProducer:
                 selection_metadata = RolloutBufferCandidate(
                     submit_version=resolution.min_submit_version,
                     completion_lens=tuple(resolution.pg.completion_lens),
-                    training_tokens=sum(
-                        datum.model_input.length for datum in resolution.pg.data
-                    ),
+                    training_tokens=sum(datum.model_input.length for datum in resolution.pg.data),
                     ready_at=ready_at,
                 )
             self._buffer.append(
@@ -764,11 +744,7 @@ class RolloutProducer:
     def _fail(self, error: BaseException) -> None:
         if self._failure is not None or self._closing:
             return
-        affects_batch_id = (
-            self._fill_batch.batch_id
-            if self._fill_batch is not None
-            else self._next_batch_id
-        )
+        affects_batch_id = self._fill_batch.batch_id if self._fill_batch is not None else self._next_batch_id
         self._failure = _ProducerFailed(error, affects_batch_id)
         if self._fill_batch is not None and self._fill_batch._exposed:
             self._fill_batch._fail(error)
@@ -799,9 +775,7 @@ class RolloutProducer:
             + self._reserved_samples
             + len(self._buffer) * self._cpp
         )
-        return (
-            self._published_version + self._max_staleness + 1
-        ) * self._samples_per_batch - accounted
+        return (self._published_version + self._max_staleness + 1) * self._samples_per_batch - accounted
 
     def _concurrency_capacity(self) -> int | None:
         if self._max_concurrent is None:
@@ -814,9 +788,7 @@ class RolloutProducer:
         return max(0, staleness if concurrency is None else min(staleness, concurrency))
 
     def _waiting_for_publish(self) -> bool:
-        return len(self._buffer) >= self._groups_per_batch or any(
-            batch.sealed for batch in self._batches.values()
-        )
+        return len(self._buffer) >= self._groups_per_batch or any(batch.sealed for batch in self._batches.values())
 
     def _stall_message(self) -> str:
         return (

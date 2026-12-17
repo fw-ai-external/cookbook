@@ -99,10 +99,12 @@ class TestSingleTurnPacking:
         ``rollout_to_prompt_group`` now drops singleton groups (the
         default ``compute_advantages`` would produce NaN advantages
         on length-1 inputs and poison the training step)."""
-        r = Rollout(runs=_solo(
-            _sample(reward=1.0),
-            _sample(reward=0.0),
-        ))
+        r = Rollout(
+            runs=_solo(
+                _sample(reward=1.0),
+                _sample(reward=0.0),
+            )
+        )
         pg = rollout_to_prompt_group(r)
         assert pg is not None
         assert len(pg.data) == 2
@@ -114,10 +116,12 @@ class TestSingleTurnPacking:
         assert mask_td.shape == [4]
 
     def test_multi_segment_run_broadcasts_run_advantage(self):
-        rollout = Rollout(runs=[
-            _run(_sample(reward=1.0), _sample(reward=1.0)),
-            _run(_sample(reward=0.0)),
-        ])
+        rollout = Rollout(
+            runs=[
+                _run(_sample(reward=1.0), _sample(reward=1.0)),
+                _run(_sample(reward=0.0)),
+            ]
+        )
 
         pg = rollout_to_prompt_group(rollout)
 
@@ -171,15 +175,18 @@ class TestSingleTurnPacking:
         would poison the loss; drop the group."""
         r = Rollout(runs=_solo(_sample(reward=1.0), _sample(reward=2.0)))
         pg = rollout_to_prompt_group(
-            r, advantage_fn=lambda rewards: [float("nan")] * len(rewards),
+            r,
+            advantage_fn=lambda rewards: [float("nan")] * len(rewards),
         )
         assert pg is None
 
     def test_n_samples_center_advantages(self):
-        r = Rollout(runs=_solo(
-            _sample(reward=1.0),
-            _sample(reward=0.0),
-        ))
+        r = Rollout(
+            runs=_solo(
+                _sample(reward=1.0),
+                _sample(reward=0.0),
+            )
+        )
         pg = rollout_to_prompt_group(r)
         assert pg is not None
         assert pg.rewards == [1.0, 0.0]
@@ -187,10 +194,12 @@ class TestSingleTurnPacking:
 
     def test_prompt_len_derived_from_first_mask_one(self):
         """prompt_len field reflects where assistant tokens start in sample 0."""
-        r = Rollout(runs=_solo(
-            _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 0, 1, 1]),
-            _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 0, 1, 1]),
-        ))
+        r = Rollout(
+            runs=_solo(
+                _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 0, 1, 1]),
+                _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 0, 1, 1]),
+            )
+        )
         pg = rollout_to_prompt_group(r)
         assert pg is not None
         assert pg.prompt_len == 3
@@ -205,12 +214,14 @@ class TestSingleTurnPacking:
         replicating a single ``prompt_len`` would drop tokens for
         short-prefix samples and leak prompt tokens for long-prefix ones.
         """
-        r = Rollout(runs=_solo(
-            # Sample A: 2-token prefix, then 3 assistant tokens.
-            _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 1, 1, 1]),
-            # Sample B (different branch): 4-token prefix, 1 assistant token.
-            _sample(tokens=[1, 2, 9, 9, 7], loss_mask=[0, 0, 0, 0, 1]),
-        ))
+        r = Rollout(
+            runs=_solo(
+                # Sample A: 2-token prefix, then 3 assistant tokens.
+                _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 1, 1, 1]),
+                # Sample B (different branch): 4-token prefix, 1 assistant token.
+                _sample(tokens=[1, 2, 9, 9, 7], loss_mask=[0, 0, 0, 0, 1]),
+            )
+        )
         pg = rollout_to_prompt_group(r)
         assert pg is not None
         assert pg.prompt_lens == [2, 4]
@@ -225,15 +236,16 @@ class TestSingleTurnPacking:
         """
         from training.utils.rl.losses import combine_prompt_groups
 
-        r = Rollout(runs=_solo(
-            _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 1, 1, 1]),
-            _sample(tokens=[1, 2, 9, 9, 7], loss_mask=[0, 0, 0, 0, 1]),
-        ))
+        r = Rollout(
+            runs=_solo(
+                _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 1, 1, 1]),
+                _sample(tokens=[1, 2, 9, 9, 7], loss_mask=[0, 0, 0, 0, 1]),
+            )
+        )
         pg = rollout_to_prompt_group(r)
         prompt_lens = combine_prompt_groups([pg]).prompt_lens
         assert prompt_lens == [2, 4], (
-            "combine_prompt_groups must extend with per-sample prompt_lens "
-            f"when set; got {prompt_lens}"
+            "combine_prompt_groups must extend with per-sample prompt_lens " f"when set; got {prompt_lens}"
         )
 
     def test_combine_raw_inference_logprobs_preserves_missing_rows(self):
@@ -254,19 +266,23 @@ class TestSingleTurnPacking:
         assert rows[1] == []
 
     def test_completion_lens_counts_mask_ones(self):
-        r = Rollout(runs=_solo(
-            _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 1, 1, 1]),  # 3 mask ones
-            _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 1, 1, 1]),
-        ))
+        r = Rollout(
+            runs=_solo(
+                _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 1, 1, 1]),  # 3 mask ones
+                _sample(tokens=[1, 2, 3, 4, 5], loss_mask=[0, 0, 1, 1, 1]),
+            )
+        )
         pg = rollout_to_prompt_group(r)
         assert pg is not None
         assert pg.completion_lens == [3, 3]
 
     def test_truncated_from_finish_reason(self):
-        r = Rollout(runs=_solo(
-            _sample(finish_reason="length"),
-            _sample(finish_reason="stop"),
-        ))
+        r = Rollout(
+            runs=_solo(
+                _sample(finish_reason="length"),
+                _sample(finish_reason="stop"),
+            )
+        )
         pg = rollout_to_prompt_group(r)
         assert pg is not None
         assert pg.truncated == [True, False]
@@ -277,6 +293,7 @@ class TestMultiTurnPacking:
         """Tool-use shape: assistant turn, then tool result (mask 0), then
         assistant turn again.  The loss_mask must be preserved verbatim
         (shifted by one for the target-alignment)."""
+
         # tokens: [prompt, prompt, asst1, asst1, tool, tool, asst2, asst2]
         # mask:   [0,      0,      1,     1,     0,    0,    1,     1    ]
         def _interleaved_sample(reward: float):
@@ -286,11 +303,16 @@ class TestMultiTurnPacking:
                 logprobs=[0.0, 0.0, -0.1, -0.2, 0.0, 0.0, -0.3, -0.4],
                 reward=reward,
             )
+
         # Two samples since singleton groups now drop (NaN-advantage guard).
-        pg = rollout_to_prompt_group(Rollout(runs=_solo(
-            _interleaved_sample(reward=1.0),
-            _interleaved_sample(reward=0.0),
-        )))
+        pg = rollout_to_prompt_group(
+            Rollout(
+                runs=_solo(
+                    _interleaved_sample(reward=1.0),
+                    _interleaved_sample(reward=0.0),
+                )
+            )
+        )
         assert pg is not None
         mask_td = pg.data[0].loss_fn_inputs["weights"]
         # Target is tokens[1:] = 7 entries; mask is loss_mask[1:] = 7 entries.
@@ -302,6 +324,7 @@ class TestMultiTurnPacking:
 class TestInferenceLogprobs:
     def test_inf_logprobs_shifted_by_one(self):
         """inf_logprobs on PromptGroup is logprobs[1:] (target-aligned)."""
+
         def mk(reward: float):
             return _sample(
                 tokens=[1, 2, 3, 4, 5],
@@ -309,6 +332,7 @@ class TestInferenceLogprobs:
                 logprobs=[0.0, 0.0, -0.1, -0.2, -0.3],
                 reward=reward,
             )
+
         # Two samples — singleton groups now drop (NaN-advantage guard).
         pg = rollout_to_prompt_group(Rollout(runs=_solo(mk(1.0), mk(0.0))))
         assert pg is not None
@@ -319,6 +343,7 @@ class TestInferenceLogprobs:
 
     def test_raw_inf_logprobs_shifted_by_one_when_present(self):
         """raw_inf_logprobs are observability-only and target-aligned."""
+
         def mk(reward: float):
             return _sample(
                 tokens=[1, 2, 3, 4, 5],
@@ -340,6 +365,7 @@ class TestInferenceLogprobs:
             [0.0, -1.1, -1.2, -1.3],
         ]
 
+
 class TestRowMeta:
     def test_row_meta_copied_when_present(self):
         r = Rollout(
@@ -353,8 +379,157 @@ class TestRowMeta:
         assert pg.row_meta is not r.row_meta
 
     def test_row_meta_none_stays_none(self):
-        pg = rollout_to_prompt_group(
-            Rollout(runs=_solo(_sample(), _sample()))
-        )
+        pg = rollout_to_prompt_group(Rollout(runs=_solo(_sample(), _sample())))
         assert pg is not None
         assert pg.row_meta is None
+
+
+class TestMaskTruncatedSegments:
+    def test_default_flag_off_keeps_truncated_weights_for_back_compat(self):
+        r = Rollout(
+            runs=_solo(
+                _sample(reward=1.0, finish_reason="length"),
+                _sample(reward=0.0, finish_reason="stop"),
+            )
+        )
+        pg = rollout_to_prompt_group(r)
+        assert pg is not None
+        assert pg.truncated == [True, False]
+        assert list(pg.data[0].loss_fn_inputs["weights"].data) == [0, 1, 1, 1]
+        assert list(pg.data[1].loss_fn_inputs["weights"].data) == [0, 1, 1, 1]
+
+    def test_multi_turn_reward_1_with_truncated_final_segment_masks_only_truncated(self):
+        """Earlier turn edits code cleanly (stop), final turn hits max_tokens (length),
+        verifier still scores workspace reward=1.0. Runaway final segment gets zero
+        loss_mask and zero policy advantage while earlier clean segment stays trainable."""
+        from training.utils.rl.losses import build_policy_datums, combine_prompt_groups
+
+        winning_run = RolloutRun(
+            segments=[
+                _sample(
+                    tokens=[1, 2, 10, 11, 12],
+                    loss_mask=[0, 0, 1, 1, 1],
+                    logprobs=[0.0, 0.0, -0.1, -0.2, -0.3],
+                    reward=1.0,
+                    finish_reason="stop",
+                ),
+                _sample(
+                    tokens=[1, 2, 20, 21, 22, 23],
+                    loss_mask=[0, 0, 1, 1, 1, 1],
+                    logprobs=[0.0, 0.0, -0.1, -0.1, -0.1, -0.1],
+                    reward=1.0,
+                    finish_reason="length",
+                ),
+            ]
+        )
+        losing_run = RolloutRun(
+            segments=[
+                _sample(
+                    tokens=[1, 2, 30, 31, 32],
+                    loss_mask=[0, 0, 1, 1, 1],
+                    logprobs=[0.0, 0.0, -0.2, -0.2, -0.2],
+                    reward=0.0,
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+        pg = rollout_to_prompt_group(
+            Rollout(runs=[winning_run, losing_run]),
+            mask_truncated_segments=True,
+        )
+        assert pg is not None
+        # Raw rewards, completion_lens, and truncated telemetry remain exact.
+        assert pg.rewards == [1.0, 0.0]
+        assert pg.completion_lens == [3, 4, 3]
+        assert pg.truncated == [False, True, False]
+        # Clean earlier segment retains its loss mask; truncated final segment is zeroed.
+        assert list(pg.data[0].loss_fn_inputs["weights"].data) == [0, 1, 1, 1]
+        assert list(pg.data[1].loss_fn_inputs["weights"].data) == [0, 0, 0, 0, 0]
+        assert list(pg.data[2].loss_fn_inputs["weights"].data) == [0, 1, 1, 1]
+        assert pg.run_metadata[0]["trainable_tokens"] == 3
+        assert pg.run_metadata[1]["trainable_tokens"] == 3
+
+        # Through build_policy_datums, the truncated segment receives strictly zero
+        # response_mask and strictly zero per-token advantages despite positive run advantage.
+        batch = combine_prompt_groups([pg])
+        datums = build_policy_datums(batch)
+        assert any(v > 0.0 for v in datums[0].loss_fn_inputs["advantages"].data)
+        assert all(m == 0 for m in datums[1].loss_fn_inputs["response_mask"].data)
+        assert all(v == 0.0 for v in datums[1].loss_fn_inputs["advantages"].data)
+        assert any(v < 0.0 for v in datums[2].loss_fn_inputs["advantages"].data)
+
+    def test_single_segment_tito_interior_truncation_masked_via_run_metadata(self):
+        """Merged TITO trajectory where an interior turn hit finish_reason='length'
+        and a later turn ended with 'stop' (so run.metadata['token_truncated']=True)."""
+        r = Rollout(
+            runs=[
+                RolloutRun(
+                    segments=[_sample(reward=1.0, finish_reason="stop")],
+                    metadata={"token_truncated": True},
+                ),
+                RolloutRun(
+                    segments=[_sample(reward=0.0, finish_reason="stop")],
+                    metadata={"token_truncated": False},
+                ),
+            ]
+        )
+        pg = rollout_to_prompt_group(r, mask_truncated_segments=True)
+        assert pg is not None
+        assert list(pg.data[0].loss_fn_inputs["weights"].data) == [0, 0, 0, 0]
+        assert list(pg.data[1].loss_fn_inputs["weights"].data) == [0, 1, 1, 1]
+        assert pg.run_metadata[0]["trainable_tokens"] == 0
+
+    def test_group_assembler_forwards_mask_truncated_segments(self):
+        from training.utils.rl.rollout.group_assembler import GroupAssembler
+
+        assembler = GroupAssembler(
+            completions_per_prompt=2,
+            mask_truncated_segments=True,
+        )
+        assembler.note_started("row-1", submit_version=0)
+        assembler.note_started("row-1", submit_version=0)
+        assert (
+            assembler.add_run(
+                "row-1",
+                RolloutRun(segments=[_sample(reward=1.0, finish_reason="length")]),
+            )
+            is None
+        )
+        res = assembler.add_run(
+            "row-1",
+            RolloutRun(segments=[_sample(reward=0.0, finish_reason="stop")]),
+        )
+        assert res is not None and res.pg is not None
+        assert list(res.pg.data[0].loss_fn_inputs["weights"].data) == [0, 0, 0, 0]
+        assert list(res.pg.data[1].loss_fn_inputs["weights"].data) == [0, 1, 1, 1]
+
+    def test_multimodal_truncated_segment_weights_zeroed(self):
+        from fireworks.training import sdk
+
+        prompt_mi = sdk.ModelInput.from_ints([10, 11])
+        r = Rollout(
+            runs=_solo(
+                RolloutSample(
+                    tokens=[10, 11, 20, 21],
+                    loss_mask=[0, 0, 1, 1],
+                    logprobs=[0.0, 0.0, -0.1, -0.2],
+                    reward=1.0,
+                    finish_reason="length",
+                    prompt_model_input=prompt_mi,
+                ),
+                RolloutSample(
+                    tokens=[10, 11, 30, 31],
+                    loss_mask=[0, 0, 1, 1],
+                    logprobs=[0.0, 0.0, -0.3, -0.4],
+                    reward=0.0,
+                    finish_reason="stop",
+                    prompt_model_input=prompt_mi,
+                ),
+            )
+        )
+        pg = rollout_to_prompt_group(r, mask_truncated_segments=True)
+        assert pg is not None
+        assert pg.truncated == [True, False]
+        assert all(float(w) == 0.0 for w in pg.data[0].loss_fn_inputs["weights"].data)
+        assert any(float(w) > 0.0 for w in pg.data[1].loss_fn_inputs["weights"].data)

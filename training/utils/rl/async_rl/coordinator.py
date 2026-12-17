@@ -63,6 +63,7 @@ class AsyncRLCoordinator:
         random_rollout_buffer: bool = False,
         rollout_seed: int = 0,
         rollout_buffer_selector: RolloutBufferSelector | None = None,
+        mask_truncated_segments: bool = False,
     ) -> None:
         self._active_operation: str | None = None
         self._active_batch: OptimizerBatch | None = None
@@ -89,6 +90,7 @@ class AsyncRLCoordinator:
             random_rollout_buffer=random_rollout_buffer,
             rollout_seed=rollout_seed,
             rollout_buffer_selector=rollout_buffer_selector,
+            mask_truncated_segments=mask_truncated_segments,
         )
 
     @property
@@ -117,9 +119,7 @@ class AsyncRLCoordinator:
     async def next_batch(self) -> OptimizerBatch | None:
         self._require_started()
         if self._active_batch is not None:
-            raise RuntimeError(
-                f"batch {self._active_batch.batch_id} must publish before next_batch"
-            )
+            raise RuntimeError(f"batch {self._active_batch.batch_id} must publish before next_batch")
         self._active_batch = await self._producer.next_batch()
         return self._active_batch
 

@@ -130,11 +130,34 @@ class Rollout:
     row_meta: dict | None = None
 
 
-def count_trainable_tokens(run: RolloutRun) -> int:
+def _should_mask_truncated_segment(segment: RolloutSample, run: RolloutRun) -> bool:
+    """Return True when ``segment`` should have its loss mask zeroed for token truncation.
+
+    Masks any segment with ``finish_reason == "length"``. For single-segment merged
+    trajectories (e.g. TITO) where an interior turn hit ``finish_reason == "length"``
+    before a later turn finished normally, falls back to ``run.metadata["token_truncated"]``
+    only when no segment explicitly ended with ``finish_reason == "length"`` so clean
+    earlier segments in multi-segment runs remain trainable.
+    """
+    if segment.finish_reason == "length":
+        return True
+    if len(run.segments) > 1 or any(seg.finish_reason == "length" for seg in run.segments):
+        return False
+    if bool((run.metadata or {}).get("retained_segments_clean")):
+        return False
+    return bool((run.metadata or {}).get("token_truncated"))
+
+
+def count_trainable_tokens(
+    run: RolloutRun,
+    *,
+    mask_truncated_segments: bool = False,
+) -> int:
     """Count loss-bearing tokens across every segment of one trajectory."""
     return sum(
         1
         for segment in run.segments
+        if not (mask_truncated_segments and _should_mask_truncated_segment(segment, run))
         for mask_value in segment.loss_mask
         if mask_value > 0
     )
@@ -168,9 +191,7 @@ def validate_rollout_run_routing(run: RolloutRun) -> None:
             prompt_len = segment.prompt_model_input.length
             model_input_len = prompt_len + completion_len - 1
         else:
-            prompt_len = next(
-                i for i, mask_value in enumerate(segment.loss_mask) if mask_value > 0
-            )
+            prompt_len = next(i for i, mask_value in enumerate(segment.loss_mask) if mask_value > 0)
             model_input_len = n - 1
 
         try:
@@ -278,7 +299,9 @@ def _validate_segment(
         if refs is None:
             continue
         if not isinstance(refs, RoutingReferences):
-            raise ValueError(f"Run {run_index} segment {segment_index}: {field_name} must be Parquet RoutingReferences")
+            raise ValueError(
+                f"Run {run_index} segment {segment_index}: {field_name} must be Parquet RoutingReferences"
+            )
         if len(refs) != expected_positions:
             raise ValueError(
                 f"Run {run_index} segment {segment_index}: {field_name} must cover "
@@ -296,18 +319,15 @@ def _validate_segment(
         _validate_optional_logprobs(segment.raw_logprobs, n=n)
         if n < 2:
             raise ValueError(
-                f"Run {run_index} segment {segment_index}: tokens must have "
-                "length >= 2.",
+                f"Run {run_index} segment {segment_index}: tokens must have " "length >= 2.",
             )
         if not any(m > 0 for m in segment.loss_mask):
             raise ValueError(
-                f"Run {run_index} segment {segment_index}: loss_mask is all "
-                "zeros for multimodal segment.",
+                f"Run {run_index} segment {segment_index}: loss_mask is all " "zeros for multimodal segment.",
             )
         if not _completion_tokens_from_sample(segment):
             raise ValueError(
-                f"Run {run_index} segment {segment_index}: multimodal segment "
-                "has no completion tokens.",
+                f"Run {run_index} segment {segment_index}: multimodal segment " "has no completion tokens.",
             )
         return
 
@@ -337,6 +357,7 @@ def rollout_to_prompt_group(
     *,
     advantage_fn: Callable[[List[float]], List[float]] = compute_advantages,
     router_replay_completion_only: bool = True,
+    mask_truncated_segments: bool = False,
 ) -> PromptGroup | None:
     """Pack one :class:`Rollout` into a :class:`PromptGroup`.
 
@@ -344,6 +365,13 @@ def rollout_to_prompt_group(
     so the existing kernels (``_get_loss_mask`` in
     ``training/utils/rl/common.py``) mask prompt / env / tool tokens
     correctly without any trainer-side changes.
+
+    When ``mask_truncated_segments=True``, any segment cut off by token
+    length (``finish_reason == "length"``, or merged trajectories flagged
+    with ``run.metadata["token_truncated"]``) has its datum ``weights``
+    zeroed so runaway non-stopping completions receive zero policy
+    gradient while ``rewards``, ``completion_lens``, and ``truncated``
+    observability metrics stay intact.
 
     When a sample carries ``routing_matrices``, they are aligned to the
     model_input shape via :func:`build_r3_routing_matrices` and passed
@@ -358,9 +386,7 @@ def rollout_to_prompt_group(
     """
     _validate(rollout)
 
-    rewards = [
-        _run_reward(run, run_index) for run_index, run in enumerate(rollout.runs)
-    ]
+    rewards = [_run_reward(run, run_index) for run_index, run in enumerate(rollout.runs)]
     advantages = list(advantage_fn(list(rewards)))
     if len(advantages) != len(rewards):
         raise ValueError(
@@ -401,6 +427,7 @@ def rollout_to_prompt_group(
     for run, run_advantage in zip(rollout.runs, advantages):
         for s in run.segments:
             segment_advantages.append(run_advantage)
+            mask_segment = mask_truncated_segments and _should_mask_truncated_segment(s, run)
 
             if s.prompt_model_input is not None:
                 completion_tokens = _completion_tokens_from_sample(s)
@@ -408,9 +435,7 @@ def rollout_to_prompt_group(
                     s.prompt_model_input,
                     completion_tokens,
                 )
-                target_tokens = [
-                    int(x) for x in datum.loss_fn_inputs["target_tokens"].data
-                ]
+                target_tokens = [int(x) for x in datum.loss_fn_inputs["target_tokens"].data]
                 target_len = len(target_tokens)
                 target_mask = [float(x) for x in datum.loss_fn_inputs["weights"].data]
                 if not (target_len == len(target_mask) == datum.model_input.length):
@@ -450,10 +475,21 @@ def rollout_to_prompt_group(
                         completion_only=router_replay_completion_only,
                     )
                     datum = sdk.Datum(
-                        model_input=datum.model_input.model_copy(
-                            update=routing_model_input_kwargs(rm)
-                        ),
+                        model_input=datum.model_input.model_copy(update=routing_model_input_kwargs(rm)),
                         loss_fn_inputs=datum.loss_fn_inputs,
+                    )
+                if mask_segment:
+                    orig_weights = datum.loss_fn_inputs["weights"]
+                    zero_val = 0 if str(orig_weights.dtype).startswith("int") else 0.0
+                    masked_inputs = dict(datum.loss_fn_inputs)
+                    masked_inputs["weights"] = sdk.TensorData(
+                        data=[zero_val] * target_len,
+                        dtype=orig_weights.dtype,
+                        shape=list(orig_weights.shape),
+                    )
+                    datum = sdk.Datum(
+                        model_input=datum.model_input,
+                        loss_fn_inputs=masked_inputs,
                     )
 
                 policy_data.append(datum)
@@ -471,11 +507,9 @@ def rollout_to_prompt_group(
             target_len = n - 1
 
             target_tokens = s.tokens[1:]
-            target_mask = s.loss_mask[1:]
+            target_mask = [0] * target_len if mask_segment else s.loss_mask[1:]
             target_logprobs = s.logprobs[1:]
-            target_raw_logprobs = (
-                s.raw_logprobs[1:] if s.raw_logprobs is not None else []
-            )
+            target_raw_logprobs = s.raw_logprobs[1:] if s.raw_logprobs is not None else []
 
             # Per-segment prompt boundary: index of the first assistant
             # (loss_mask=1) token.  Heterogeneous rollouts (multi-turn,
@@ -545,7 +579,11 @@ def rollout_to_prompt_group(
         run_metadata=[
             {
                 **dict(run.metadata or {}),
-                "trainable_tokens": count_trainable_tokens(run),
+                "trainable_tokens": count_trainable_tokens(
+                    run,
+                    mask_truncated_segments=mask_truncated_segments,
+                ),
+                "num_segments": len(run.segments),
             }
             for run in rollout.runs
         ],
