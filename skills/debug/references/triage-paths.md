@@ -45,6 +45,12 @@ answer to `triage_category` (`job_state`, `error_message`, `quality`,
    is missing) or `firectl ... get <id> -o json` — note state, timestamps,
    step progress, and `status.message`. Fetch metrics files
    as in `../../fireworks-training/references/execution-notes.md`.
+   For a stalled operation on a supported Serverless multi-LoRA trainer, check
+   the `fireworks.training.sdk.progress` logger at `INFO`. `Queued` or
+   `Queued: estimated start in ~20s` means it is still waiting; `Running` means
+   it has been dispatched. The ETA is approximate and may be unavailable.
+   A model creation rejected with `409 capacity_exhausted` because all LoRA
+   slots are full was not queued and has no ETA.
 3. Compare state vs progress (state alone lies — see error-reference). Then
    say which class the evidence points to, and why: **platform or capacity**
    (RUNNING with no progress and no error, queueing, a known incident) or
