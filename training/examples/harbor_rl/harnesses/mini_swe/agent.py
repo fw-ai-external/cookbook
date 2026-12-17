@@ -29,19 +29,25 @@ class ConfigurableMiniSweAgent(TitoHarnessMixin, MiniSweAgent):
         context_limit: int,
         output_limit: int,
         tool_timeout_seconds: int,
+        max_turns: int | None = None,
         **kwargs: Any,
     ) -> None:
         del context_limit
         kwargs.pop("model_name", None)
+        agent_config: dict[str, Any] = {
+            "environment": {
+                "timeout": int(tool_timeout_seconds),
+            }
+        }
+        if max_turns is not None:
+            if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
+                raise ValueError(f"max_turns must be a positive integer, got {max_turns!r}")
+            agent_config["agent"] = {"step_limit": int(max_turns)}
         super().__init__(
             *args,
             model_name="openai/policy",
             max_tokens=int(output_limit),
-            config={
-                "environment": {
-                    "timeout": int(tool_timeout_seconds),
-                }
-            },
+            config=agent_config,
             **kwargs,
         )
 
@@ -75,9 +81,7 @@ class ConfigurableMiniSweAgent(TitoHarnessMixin, MiniSweAgent):
         present = await environment.exec(command=self.get_version_command())
         expected = self._version or PINNED_MINI_SWE_VERSION
         if present.return_code or (present.stdout or "").strip() != expected:
-            raise RuntimeError(
-                f"Mini-SWE {expected} and Python 3 are required in the prepared task image"
-            )
+            raise RuntimeError(f"Mini-SWE {expected} and Python 3 are required in the prepared task image")
         self._version = expected
         await self._open_tito(environment)
 
@@ -105,9 +109,7 @@ class ConfigurableMiniSweAgent(TitoHarnessMixin, MiniSweAgent):
         executor = super().exec_as_agent
         # Harbor generates this CLI pipeline; install/config writes remain
         # short execs. The upstream-run regression checks this adapter seam.
-        if "mini-swe-agent --yolo " in command and command.endswith(
-            "| tee /logs/agent/mini-swe-agent.txt"
-        ):
+        if "mini-swe-agent --yolo " in command and command.endswith("| tee /logs/agent/mini-swe-agent.txt"):
             return await exec_harness(
                 partial(executor, cwd=cwd),
                 environment,
@@ -116,8 +118,7 @@ class ConfigurableMiniSweAgent(TitoHarnessMixin, MiniSweAgent):
                 env=env,
                 timeout_sec=timeout_sec,
             )
-        return await executor(
-            environment, command=command, env=env, cwd=cwd, timeout_sec=timeout_sec
-        )
+        return await executor(environment, command=command, env=env, cwd=cwd, timeout_sec=timeout_sec)
+
 
 __all__ = ["ConfigurableMiniSweAgent"]
