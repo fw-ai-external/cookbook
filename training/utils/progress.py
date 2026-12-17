@@ -24,6 +24,12 @@ keeps working after the script exits. Agents read the JSONL file; people open
 the page. Each line has ``t`` (UTC
 ISO time), ``elapsed_s``, ``event``, and the event's fields.
 
+The page also shows what the terminal's status line shows (evaluation counts
+included, which the JSONL file leaves out) and when the script last made
+progress. While the script runs it rewrites the page at least every
+``HEARTBEAT_S`` seconds, so the page can tell a slow call apart from a script
+that is no longer running.
+
 Events and their fields (all optional unless the recipe always sends them):
 
 - ``run_started``: method (``sft``/``rl``), base_model, total_steps, run_id,
@@ -37,11 +43,11 @@ Events and their fields (all optional unless the recipe always sends them):
 - ``checkpoint_saving`` / ``checkpoint_saved``: step, ref (the resumable DCP
   reference from ``save_state``; it resumes training only, and
   ``create_sampling_client`` cannot load it)
-- ``evaluation_started`` / ``evaluation_finished``: step (0 is the base
-  model), metrics
+- ``evaluation_started`` / ``evaluation_finished``: step (0 is the original
+  model), label (``tuned`` marks the evaluation of the finished model), metrics
 - ``promoting`` / ``promoted``: model
-- ``error``: kind, message, hint, detail
-- ``stopped``: reason, step, message
+- ``error``: kind, message, hint, advice (what to try, by HTTP status), detail
+- ``stopped``: reason, step, message, checkpoint, resume_command
 - ``run_finished``: duration_s, steps, final_loss, final_reward, model,
   accuracy, session, cost (always null for now)
 """
@@ -71,12 +77,13 @@ from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn, TimeElaps
 
 from training.utils.errors import UserConfigError
 from training.utils.logging import send_metrics_json_to_log
-from training.utils.run_page import write_run_page
+from training.utils.run_page import RELOAD_S, write_run_page
 from training.utils.termination import TerminatedBySignal
 
 __all__ = [
     "ProgressFn",
     "TerminalProgress",
+    "error_advice",
     "error_label",
     "format_duration",
     "log_to_file",
@@ -98,6 +105,8 @@ _COUNTER_LINE_INTERVAL_S = 30.0
 OPEN_RUN_PAGE_ENV = "FIREWORKS_OPEN_RUN_PAGE"
 # How long the run waits for the browser to accept the page before going on without it.
 _BROWSER_LAUNCH_WAIT_S = 2.0
+# While the script runs, it rewrites the run page at least this often, so the page knows it is alive.
+HEARTBEAT_S = 30.0
 
 
 class ProgressFn(Protocol):
@@ -191,7 +200,9 @@ class TerminalProgress:
         self._groups_target = 0
         self._rollouts = 0
         self._evaluation_step: int | None = None
+        self._evaluation_label: str | None = None
         self._evaluation_started_at = self._started_at
+        self._evaluation_started_wall = self._started_wall
         self._evaluation_rollouts = 0
         self._last_printed = ""
         self._last_printed_at = self._started_at
@@ -201,6 +212,11 @@ class TerminalProgress:
         self._recorded: list[dict[str, Any]] = []
         self._recording = self.run_dir is not None
         self._open_page = open_page
+        # Wall time of the last event or counter, and when the page was last written.
+        self._progress_wall = self._started_wall
+        self._page_written_at = 0.0
+        self._heartbeat: threading.Thread | None = None
+        self._closed = threading.Event()
 
     def __enter__(self) -> TerminalProgress:
         return self
@@ -222,6 +238,7 @@ class TerminalProgress:
         return self.run_page.resolve().as_uri() if self.run_page is not None else None
 
     def close(self) -> None:
+        self._closed.set()  # ends the heartbeat
         with self._lock:
             if self._progress is not None:
                 self._progress.stop()
@@ -232,13 +249,19 @@ class TerminalProgress:
 
     def __call__(self, event: str, /, **fields: Any) -> None:
         with self._lock:
-            recorded = event not in _COUNTER_EVENTS and self._record(event, fields)
+            # A "still waiting" notice refreshes the page but is not progress, so a long
+            # wait for the pool still shows the no-progress warning.
+            if event != "waiting":
+                self._progress_wall = time.time()
+            counter = event in _COUNTER_EVENTS
+            recorded = not counter and self._record(event, fields)
             handler = getattr(self, f"_on_{event}", None)
             if handler is not None:
                 handler(**fields)
-                self._refresh(significant=event not in _QUIET_EVENTS, counter=event in _COUNTER_EVENTS)
-            if recorded:
-                # After the handler, so the page's "Now" matches the status line.
+                self._refresh(significant=event not in _QUIET_EVENTS, counter=counter)
+            # After the handler, so the page matches the status line. Counters are not in the
+            # event log, so the page shows them, at most once per page reload.
+            if recorded or (counter and time.monotonic() - self._page_written_at >= RELOAD_S):
                 self._write_page()
 
     @contextmanager
@@ -266,9 +289,13 @@ class TerminalProgress:
 
     def summary(self, result: Mapping[str, Any]) -> str:
         """One line: elapsed time, steps, final loss or reward, and evaluation accuracy."""
-        line = f"✓ Done in {format_duration(time.monotonic() - self._started_at)}"
+        elapsed = format_duration(time.monotonic() - self._started_at)
+        line = f"✓ Done in {elapsed}"
+        if result.get("steps") == 0:
+            # Nothing trained (RL with no usable samples, say); a check mark would call it a success.
+            line = f"✗ Finished in {elapsed} with no training steps"
         details = []
-        if "steps" in result:
+        if result.get("steps"):
             details.append(f"{result['steps']} training step" + ("" if result["steps"] == 1 else "s"))
         if self._last_loss is not None:
             details.append(f"final loss {self._last_loss:.4g}")
@@ -296,6 +323,8 @@ class TerminalProgress:
                     "final_loss": self._last_loss,
                     "final_reward": self._last_reward,
                     "model": model,
+                    # A run that was not promoted can still be sampled from this checkpoint for a while.
+                    "sampler_checkpoint": result.get("sampler_checkpoint"),
                     "accuracy": accuracies[-1] if accuracies else None,
                     "session": session,
                     "cost": None,
@@ -427,9 +456,10 @@ class TerminalProgress:
         self._step_started_at = time.monotonic()
         self._phase = _TRAINING if self._method != "rl" and step < self._total_steps else ""
 
-    def _on_evaluation_started(self, *, step: int, **_: Any) -> None:
-        self._evaluation_step = step
+    def _on_evaluation_started(self, *, step: int, label: str | None = None, **_: Any) -> None:
+        self._evaluation_step, self._evaluation_label = step, label
         self._evaluation_started_at = time.monotonic()
+        self._evaluation_started_wall = time.time()
         self._evaluation_rollouts = 0
         if self._method != "rl":
             # SFT evaluates between phases, so the evaluation is the whole status.
@@ -438,19 +468,21 @@ class TerminalProgress:
     def _on_evaluation_rollout_finished(self, **_: Any) -> None:
         self._evaluation_rollouts += 1
 
-    def _on_evaluation_finished(self, *, step: int, metrics: Mapping[str, Any], **_: Any) -> None:
+    def _on_evaluation_finished(
+        self, *, step: int, metrics: Mapping[str, Any], label: str | None = None, **_: Any
+    ) -> None:
         self.evaluations[step] = dict(metrics)
-        label = _model_label(step)
+        label = _model_label(step, label)
         if metrics.get("eval/failed"):
-            self._print(f"✗ Evaluation of {label} failed; training continues")
+            self._print(f"✗ Evaluation of the {label} failed; training continues")
         elif self.accuracy_metric in metrics:
             self._print(f"✓ {label[0].upper()}{label[1:]} {self.accuracy_label}: {metrics[self.accuracy_metric]:.1%}")
         elif _is_number(metrics.get("eval/loss")):
             self._print(f"✓ {label[0].upper()}{label[1:]} held-out loss: {metrics['eval/loss']:.4g}")
         else:
             elapsed = format_duration(time.monotonic() - self._evaluation_started_at)
-            self._print(f"✓ Evaluated {label} in {elapsed}")
-        self._evaluation_step = None
+            self._print(f"✓ Evaluated the {label} in {elapsed}")
+        self._evaluation_step = self._evaluation_label = None
 
     def _on_promoting(self, *, model: str, **_: Any) -> None:
         self._print(f"Promoting the tuned adapter to model {model} so it can be deployed")
@@ -461,8 +493,16 @@ class TerminalProgress:
         self._print(f"✓ Promoted: {model}")
         self._phase = ""
 
-    def _on_error(self, *, message: str, hint: str | None = None, detail: str | None = None, **_: Any) -> None:
-        self._print(f"✗ {message}" + (f" {hint}" if hint else ""))
+    def _on_error(
+        self,
+        *,
+        message: str,
+        hint: str | None = None,
+        advice: str | None = None,
+        detail: str | None = None,
+        **_: Any,
+    ) -> None:
+        self._print(f"✗ {message}" + "".join(f" {text}" for text in (advice, hint) if text))
         if detail:
             self._print(f"  Details: {detail}")
 
@@ -501,7 +541,7 @@ class TerminalProgress:
         elif self._phase:
             parts.append(self._phase)
         if self._evaluation_step is not None:
-            label = f"Evaluating {_model_label(self._evaluation_step)}"
+            label = f"Evaluating the {_model_label(self._evaluation_step, self._evaluation_label)}"
             # A loss evaluation reports no per-example progress, so show a count only when there is one.
             if self.evaluation_samples:
                 label += f" ({self._evaluation_rollouts}/{self.evaluation_samples})"
@@ -580,6 +620,24 @@ class TerminalProgress:
             return False
         return True
 
+    def _live(self) -> dict[str, Any]:
+        """What the status line shows, for the page, plus when the script last made progress."""
+        evaluation = None
+        if self._evaluation_step is not None:
+            evaluation = {
+                "name": _model_label(self._evaluation_step, self._evaluation_label),
+                "done": self._evaluation_rollouts,
+                "total": self.evaluation_samples,
+                "started_at": self._evaluation_started_wall,
+            }
+        return {
+            "status": self._status(),
+            "evaluation": evaluation,
+            "progress_at": self._progress_wall,
+            "alive_at": time.time(),
+            "heartbeat_s": HEARTBEAT_S,
+        }
+
     def _write_page(self) -> None:
         if not self._recording or self.run_dir is None:
             return
@@ -588,11 +646,24 @@ class TerminalProgress:
                 self.run_dir / RUN_PAGE_FILE,
                 self._recorded,
                 title=self.title,
-                status=self._status(),
                 started_at=self._started_wall,
+                live=self._live(),
             )
         except OSError as exc:
             self._stop_recording(exc)
+            return
+        self._page_written_at = time.monotonic()
+        if self._heartbeat is None and not self._closed.is_set():
+            self._heartbeat = threading.Thread(target=self._beat, name="run-page-heartbeat", daemon=True)
+            self._heartbeat.start()
+
+    def _beat(self) -> None:
+        """Rewrite the page now and then, so it can tell a slow call from a script that has exited."""
+        while not self._closed.wait(HEARTBEAT_S):
+            with self._lock:
+                if self._closed.is_set():
+                    return
+                self._write_page()
 
     def _stop_recording(self, exc: OSError) -> None:
         # A full disk or a read-only directory must not stop training.
@@ -644,6 +715,7 @@ def progress_stop(progress: ProgressFn, exc: BaseException) -> None:
             kind="unexpected",
             message=f"The run failed ({error_label(exc)}).",
             hint="The full error follows.",
+            advice=error_advice(exc),
             **({"detail": detail} if detail else {}),
         )
         progress("stopped", reason="error")
@@ -767,6 +839,30 @@ def error_label(exc: BaseException) -> str:
     return f"HTTP {status}" if isinstance(status, int) else type(exc).__name__
 
 
+def error_advice(exc: BaseException) -> str | None:
+    """What to try next, from the error's HTTP status and error class; ``None`` when they say nothing.
+
+    Never quotes the error's own text, which can carry upstream diagnostics.
+    """
+    status = getattr(exc, "status_code", None)
+    if not isinstance(status, int):
+        return None
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict) and body.get("error_class") == "capacity_exhausted":
+        return "Fireworks has no training capacity for this model right now. Try again in a few minutes."
+    if status == 401:
+        return "The API key was not accepted. Check FIREWORKS_API_KEY."
+    if status == 403:
+        return "The account is not allowed to do this. Check that FIREWORKS_API_KEY belongs to the right account."
+    if status == 404:
+        return "Something the run asked for was not found. Check the model and account names."
+    if status == 429:
+        return "Fireworks is limiting requests for this account. Wait a few minutes and try again."
+    if status >= 500:
+        return "Fireworks had a server error. Try again in a few minutes."
+    return None
+
+
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -788,5 +884,8 @@ def _jsonable(value: Any) -> Any:
     return str(value)
 
 
-def _model_label(step: int) -> str:
-    return "base model" if step == 0 else f"model after step {step}"
+def _model_label(step: int, label: str | None = None) -> str:
+    """The evaluated model as the terminal and page name it. Keep in step with ``modelName`` in run_page.py."""
+    if step == 0:
+        return "original model"
+    return "trained model" if label == "tuned" else f"model after step {step}"

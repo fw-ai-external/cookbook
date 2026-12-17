@@ -141,7 +141,9 @@ def training_cost_line(model: str, now: datetime | None = None) -> str:
 
 def _connect():
     """Return a client bound to the key's account, and that account ID."""
-    from fireworks import Fireworks
+    from fireworks import APIStatusError, Fireworks
+
+    from training.utils.progress import error_advice
 
     if not os.environ.get("FIREWORKS_API_KEY"):
         sys.exit(
@@ -152,7 +154,11 @@ def _connect():
         )
     account = os.environ.get("FIREWORKS_ACCOUNT_ID")
     if not account:
-        first = next(iter(Fireworks().accounts.list(page_size=1)), None)
+        try:
+            first = next(iter(Fireworks().accounts.list(page_size=1)), None)
+        except APIStatusError as exc:
+            # The first call to Fireworks; a bad key fails here, before the run page exists.
+            sys.exit(f"Fireworks refused the request (HTTP {exc.status_code}). {error_advice(exc) or exc}")
         if first is None:
             sys.exit("Could not resolve the account for this API key; set FIREWORKS_ACCOUNT_ID.")
         account = first.name.split("/")[-1]
@@ -563,7 +569,7 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
     from fireworks.training import sdk
     from fireworks.training.sdk import FiretitanServiceClient
     from training.renderer import TrainOnWhat, get_text_content
-    from training.utils.progress import TerminalProgress, error_label
+    from training.utils.progress import TerminalProgress, error_advice, error_label
     from training.utils.serverless import (
         close_serverless_session,
         create_serverless_lora_training_client,
@@ -684,6 +690,7 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
                     kind="unexpected",
                     message=f"Could not start the training session ({error_label(exc)}).",
                     hint="The full error follows.",
+                    advice=error_advice(exc),
                 )
             display("stopped", reason="ctrl_c" if interrupted else "error", step=progress.step)
             raise
@@ -766,6 +773,9 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
             metrics = {
                 "eval/exact_match": result["exact_match"],
                 "eval/unterminated": result["unterminated"],
+                # For the run page's before-and-after table: "74 / 100 correct", answer length.
+                "eval/examples": n,
+                "eval/mean_answer_tokens": round(sampled_tokens / n, 1),
                 **{f"eval/field/{k}": v for k, v in result["field_accuracy"].items()},
             }
             display("evaluation_finished", step=eval_step, label=label, metrics=metrics)
@@ -791,6 +801,7 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
                     kind="unexpected",
                     message=f"The run failed after step {progress.step} ({error_label(exc)}).",
                     hint="The full error follows.",
+                    advice=error_advice(exc),
                 )
             display(
                 "stopped",
@@ -798,6 +809,8 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
                 step=progress.step,
                 checkpoint=progress.checkpoint,
                 message=_stopped_message(args, progress),
+                # The page shows this command with a Copy button; the message ends with it too.
+                resume_command=_resume_command(args, progress.checkpoint) if progress.checkpoint else None,
             )
             raise
         keep_session = not promoted
@@ -836,7 +849,13 @@ def cmd_launch_serverless(args: argparse.Namespace) -> int:
             summary["cost"]["evaluation_sampling"]["note"] += "; this attempt only, earlier evals are in metrics.jsonl"
         (run_dir / "summary.json").write_text(json.dumps(summary, indent=2))
         display.print_summary(
-            {"steps": step, "promoted_model": promoted, "training_session": summary["session"]}, run_dir=run_dir
+            {
+                "steps": step,
+                "promoted_model": promoted,
+                "sampler_checkpoint": snapshots["tuned"],
+                "training_session": summary["session"],
+            },
+            run_dir=run_dir,
         )
         paired = summary["paired"]
         display.note(
@@ -952,4 +971,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        # The run already printed how to continue; a traceback would bury that line.
+        sys.exit(130)

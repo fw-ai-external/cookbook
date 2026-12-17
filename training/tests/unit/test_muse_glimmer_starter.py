@@ -199,6 +199,25 @@ def test_missing_key_never_asks_for_chat(monkeypatch):
     assert "Never paste it into chat" in message
 
 
+def test_rejected_key_exits_with_advice_not_a_traceback(monkeypatch):
+    import fireworks
+    import httpx
+
+    response = httpx.Response(401, request=httpx.Request("GET", "https://api.fireworks.ai/v1/accounts"))
+
+    class Rejecting:
+        accounts = SimpleNamespace(
+            list=lambda **_: (_ for _ in ()).throw(fireworks.AuthenticationError("invalid", response=response, body=None))
+        )
+
+    monkeypatch.setenv("FIREWORKS_API_KEY", "not-a-real-key")
+    monkeypatch.delenv("FIREWORKS_ACCOUNT_ID", raising=False)
+    monkeypatch.setattr(fireworks, "Fireworks", lambda **_: Rejecting())
+    with pytest.raises(SystemExit) as exc:
+        starter._connect()
+    assert str(exc.value) == "Fireworks refused the request (HTTP 401). The API key was not accepted. Check FIREWORKS_API_KEY."
+
+
 def test_input_validation_reports_bad_rows_without_dropping(tmp_path):
     f = tmp_path / "t.jsonl"
     good = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "{}"}]}
@@ -586,6 +605,9 @@ def test_a_launch_reports_progress_to_the_terminal_the_event_log_and_the_page(
     assert events[0] == "run_started" and events[-1] == "run_finished"
     assert events.count("step_finished") == 5 and events.count("evaluation_finished") == 2
     assert events.index("promoting") < events.index("promoted")
+    finished = json.loads((tmp_path / "progress.jsonl").read_text().splitlines()[-1])
+    # Without --no-promote the page shows the model; the adapter is there for runs that skip promotion.
+    assert finished["model"] == "accounts/acme/models/muse-starter-sl-r1" and finished["sampler_checkpoint"]
     assert (tmp_path / "run.html").is_file()
     err = capsys.readouterr().err
     assert "Ctrl-C stops the run and prints how to continue it." in err

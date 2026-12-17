@@ -142,4 +142,6 @@ def test_long_error_text_is_capped_and_empty_text_is_left_out(tmp_path) -> None:
 
 def test_the_page_keeps_line_breaks_in_an_error_message() -> None:
     page = render_run_page([], title="t")
-    assert '<div class="notice" style="white-space:pre-wrap"><b>${esc(err.message)}</b>' in page
+    notice_css = page.split(".notice{", 1)[1].split("}", 1)[0]
+    assert "white-space:pre-wrap" in notice_css
+    assert '<div class="notice"><b>${esc(err.message)}</b>' in page

@@ -73,16 +73,26 @@ report it.
     and `promoted` (`model`). Tell the user before promotion finishes, not after.
     A `checkpoint_saved` `ref` resumes training only; never offer it for
     `create_sampling_client`.
-  - `error` (`kind`, fixed `message`, `detail` with the HTTP status or error
-    type) and `stopped` (`reason`, and a `message` with the resume command).
-    The full error is in the console traceback.
+  - `error` (`kind`, fixed `message`, `advice` on what to try for common HTTP
+    statuses and for no training capacity, `detail` with the error's text or HTTP status) and `stopped`
+    (`reason`, a `message` with the resume command, and the Muse starter's
+    `resume_command` alone). The full traceback is in the console.
   - `run_finished`: `duration_s`, `steps`, `final_loss` or `final_reward`,
-    `model`, `accuracy`. `cost` is null; report cost per the cost rules.
-- `run.html` updates every 5 seconds and shows the step, an estimate of the
-  training time left (from recent steps; it leaves out promotion), the loss or
-  reward chart with held-out eval loss as dots, held-out accuracy (a before and
-  after card, or a chart once there are 3 or more evaluations), errors, and
-  recent events. The script prints one `Run page:` link (a `file://` link) at
+    `model`, `sampler_checkpoint` (the Muse starter's tuned adapter, which
+    `create_sampling_client` loads; the page shows it when nothing was
+    promoted), `accuracy`. `cost` is null; report cost per the cost rules.
+    `steps` 0 means nothing trained: the terminal and page say so instead of
+    "Done".
+- `run.html` updates every 5 seconds and shows the step, what the script is
+  doing now (with a progress bar and the evaluation count, which
+  `progress.jsonl` leaves out), an estimate of the training or evaluation time
+  left, when the script last made progress, the loss or reward chart with
+  held-out eval loss as dots, a before-and-after evaluation table (a chart
+  once there are 3 or more evaluations), the trained model ID, errors with
+  what to try, the resume command, and recent events. The script rewrites the
+  page every 30 seconds even without progress. After 5 minutes without
+  progress the page warns that the script is still waiting on Fireworks; after
+  90 seconds without a rewrite it says the script may have been closed. The script prints one `Run page:` link (a `file://` link) at
   the start and again at the end; the `run_started` row has it as `page_url`.
   The same link works during the run and after the script exits. As soon as
   it appears, send the user a message with it before you start monitoring;
