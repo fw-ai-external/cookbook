@@ -446,17 +446,24 @@ def _student_sample(
     *,
     prompt_len: int,
     sampling_logprobs: list[float] | None,
+    inference_logprobs: list[float | None] | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         full_tokens=tokens,
         prompt_len=prompt_len,
         sampling_logprobs=sampling_logprobs,
+        inference_logprobs=inference_logprobs,
         logprobs_echoed=False,
     )
 
 
 def test_build_opd_prompt_group_aligns_student_and_teacher_logprobs() -> None:
-    sample = _student_sample([10, 11, 40, 41], prompt_len=2, sampling_logprobs=[-0.4, -0.5])
+    sample = _student_sample(
+        [10, 11, 40, 41],
+        prompt_len=2,
+        sampling_logprobs=[-0.4, -0.5],
+        inference_logprobs=[-0.6, -0.7],
+    )
 
     group = build_opd_prompt_group([sample], [[-0.1, -0.2]])
 
@@ -465,7 +472,82 @@ def test_build_opd_prompt_group_aligns_student_and_teacher_logprobs() -> None:
     assert group.data[0].loss_fn_inputs["target_tokens"].data == [11, 40, 41]
     assert group.data[0].model_input.to_ints() == [10, 11, 40]
     assert group.sampling_logprobs == [[0.0, -0.4, -0.5]]
+    assert group.inference_logprobs == [[0.0, -0.6, -0.7]]
     assert group.teacher_logprobs == [[0.0, -0.1, -0.2]]
+
+
+def test_build_opd_datums_uses_inference_logprobs_for_advantage_and_sampling_for_is() -> None:
+    # Under top_p / top_k or T != 1, sampling_logprobs (renormalized over the
+    # truncated/tempered support) differ from raw full-vocab T=1 inference_logprobs.
+    sample = _student_sample(
+        [10, 11, 40, 41],
+        prompt_len=2,
+        sampling_logprobs=[-0.2, -0.3],
+        inference_logprobs=[-0.6, -0.8],
+    )
+    group = build_opd_prompt_group([sample], [[-0.1, -0.5]])
+    assert group is not None
+
+    datums, metrics = build_opd_datums([group], loss_scale=2.0)
+
+    inputs = datums[0].loss_fn_inputs
+    # IS denominator stays the behavior-policy sampling_logprobs.
+    assert inputs["logprobs"].data == pytest.approx([0.0, -0.2, -0.3])
+    # Advantage uses teacher_lp - raw inference_lp: (-0.1 - -0.6) * 2 = 1.0, (-0.5 - -0.8) * 2 = 0.6.
+    assert inputs["advantages"].data == pytest.approx([0.0, 1.0, 0.6])
+    # Reverse KL metric is importance-weighted by exp(inference_lp - sampling_lp),
+    # while opd_student_logprob_minus_teacher_logprob stays the unweighted rollout gap.
+    expected_is_kl = (exp(-0.6 - -0.2) * (-0.5) + exp(-0.8 - -0.3) * (-0.3)) / 2
+    assert metrics["opd_sampled_reverse_kl"] == pytest.approx(expected_is_kl)
+    assert metrics["opd_student_logprob_minus_teacher_logprob"] == pytest.approx(-0.4)
+    assert metrics["opd_teacher_logprob_minus_student_logprob"] == pytest.approx(0.4)
+    assert metrics["opd_sampling_nll"] == pytest.approx((0.2 + 0.3) / 2)
+
+
+def test_build_opd_prompt_group_skips_incomplete_inference_logprobs() -> None:
+    sample_null = _student_sample(
+        [10, 11, 40, 41],
+        prompt_len=2,
+        sampling_logprobs=[-0.4, -0.5],
+        inference_logprobs=[-0.6, None],
+    )
+    sample_short = _student_sample(
+        [10, 11, 40, 41],
+        prompt_len=2,
+        sampling_logprobs=[-0.4, -0.5],
+        inference_logprobs=[-0.6],
+    )
+    assert build_opd_prompt_group([sample_null, sample_short], [[-0.1, -0.2], [-0.1, -0.2]]) is None
+
+    sample_without_inference = _student_sample([10, 11, 40, 41], prompt_len=2, sampling_logprobs=[-0.4, -0.5])
+    group = build_opd_prompt_group([sample_without_inference], [[-0.1, -0.2]])
+    assert group is not None
+    assert group.inference_logprobs is None
+
+    datums, _metrics = build_opd_datums([group])
+    assert datums[0].loss_fn_inputs["advantages"].data == pytest.approx([0.0, 0.3, 0.3])
+
+
+def test_build_opd_rejects_mixed_inference_logprobs() -> None:
+    with_inf = _student_sample(
+        [10, 11, 40, 41],
+        prompt_len=2,
+        sampling_logprobs=[-0.2, -0.3],
+        inference_logprobs=[-0.6, -0.8],
+    )
+    without_inf = _student_sample(
+        [10, 11, 40, 41],
+        prompt_len=2,
+        sampling_logprobs=[-0.4, -0.5],
+    )
+    with pytest.raises(ValueError, match="mixes samples with and without inference_logprobs"):
+        build_opd_prompt_group([with_inf, without_inf], [[-0.1, -0.2], [-0.1, -0.2]])
+
+    group_with = build_opd_prompt_group([with_inf], [[-0.1, -0.2]])
+    group_without = build_opd_prompt_group([without_inf], [[-0.1, -0.2]])
+    assert group_with is not None and group_without is not None
+    with pytest.raises(ValueError, match="mixes prompt groups with and without inference_logprobs"):
+        build_opd_datums([group_with, group_without])
 
 
 def test_build_opd_prompt_group_skips_unscored_or_incomplete_samples() -> None:
