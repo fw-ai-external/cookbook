@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -125,7 +124,7 @@ def test_renderer_unrelated_context_uses_installed_k2(monkeypatch: pytest.Monkey
     sentinel = object()
 
     monkeypatch.setattr(
-        "training.utils.kimi_k2_tokenizer.load_k2_tokenizer",
+        "fireworks.training.sdk.kimi.k2.load_k2_tokenizer",
         lambda source, **kwargs: calls.append((source, kwargs)) or sentinel,
     )
     assert renderer.get_tokenizer("moonshotai/Kimi-K2.6", base_model="acme/unrelated") is sentinel
@@ -293,8 +292,8 @@ def test_local_minimax_context_collision(
 @pytest.mark.parametrize("reader", ["renderer", "runner"])
 @pytest.mark.parametrize("model", ["moonshotai/Kimi-K3", "moonshotai/Kimi-K3.1-Pro"])
 def test_selected_k3_context_keeps_native_dispatch(monkeypatch: pytest.MonkeyPatch, reader: str, model: str) -> None:
-    native = leaf("utils/kimi_native_tokenizer.py", "training.utils.kimi_native_tokenizer")
-    monkeypatch.setitem(sys.modules, "training.utils.kimi_native_tokenizer", native)
+    from fireworks.training.sdk.kimi import k3 as native
+
     sentinel = object()
     monkeypatch.setattr(native, "load_native_tokenizer", lambda *a, **k: sentinel)
     module = leaf("renderer/_tokenizer_utils.py" if reader == "renderer" else "utils/tokenizers.py", "native_reader")

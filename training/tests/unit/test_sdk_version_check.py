@@ -36,51 +36,51 @@ def test_minimum_matches_the_pyproject_floor() -> None:
 
 
 def test_an_older_sdk_names_the_versions_and_the_training_pythons_upgrade_command(monkeypatch) -> None:
-    _installed(monkeypatch, "1.2.44")
+    _installed(monkeypatch, "1.2.45")
     monkeypatch.setattr(serverless_utils.sys, "platform", "linux")
     monkeypatch.setattr(serverless_utils.sys, "executable", "/work/my train/.venv/bin/python")
     with pytest.raises(SdkVersionError) as raised:
         serverless_utils.require_training_sdk()
     assert str(raised.value).splitlines() == [
-        "fireworks-ai 1.2.44 is installed; this cookbook needs 1.2.45 or later. "
+        "fireworks-ai 1.2.45 is installed; this cookbook needs 1.2.46 or later. "
         "Upgrade it for the Python that runs training, then rerun:",
-        "  '/work/my train/.venv/bin/python' -m pip install -U 'fireworks-ai>=1.2.45,<2'",
-        "  With uv: uv pip install --python '/work/my train/.venv/bin/python' -U 'fireworks-ai>=1.2.45,<2'",
+        "  '/work/my train/.venv/bin/python' -m pip install -U 'fireworks-ai>=1.2.46,<2'",
+        "  With uv: uv pip install --python '/work/my train/.venv/bin/python' -U 'fireworks-ai>=1.2.46,<2'",
     ]
 
 
 def test_on_windows_each_shell_gets_a_labeled_command_on_its_own_line(monkeypatch) -> None:
-    _installed(monkeypatch, "1.2.44")
+    _installed(monkeypatch, "1.2.45")
     monkeypatch.setattr(serverless_utils.sys, "platform", "win32")
     monkeypatch.setattr(serverless_utils.sys, "executable", r"C:\Users\o'neil\.venv\Scripts\python.exe")
     with pytest.raises(SdkVersionError) as raised:
         serverless_utils.require_training_sdk()
     lines = str(raised.value).splitlines()
     assert lines[1:] == [
-        r"  PowerShell: & 'C:\Users\o''neil\.venv\Scripts\python.exe' -m pip install -U 'fireworks-ai>=1.2.45,<2'",
+        r"  PowerShell: & 'C:\Users\o''neil\.venv\Scripts\python.exe' -m pip install -U 'fireworks-ai>=1.2.46,<2'",
         r'  Command Prompt or Git Bash: "C:\Users\o'
         + "'"
-        + r'neil\.venv\Scripts\python.exe" -m pip install -U "fireworks-ai>=1.2.45,<2"',
+        + r'neil\.venv\Scripts\python.exe" -m pip install -U "fireworks-ai>=1.2.46,<2"',
         r'  With uv: uv pip install --python "C:\Users\o'
         + "'"
-        + r'neil\.venv\Scripts\python.exe" -U "fireworks-ai>=1.2.45,<2"',
+        + r'neil\.venv\Scripts\python.exe" -U "fireworks-ai>=1.2.46,<2"',
     ]
 
 
-@pytest.mark.parametrize("version", ["1.2.45", "1.2.46", "1.3.0a1", None, "not-a-version"])
+@pytest.mark.parametrize("version", ["1.2.46", "1.2.47", "1.3.0a1", None, "not-a-version"])
 def test_a_new_enough_or_unknown_sdk_passes(monkeypatch, version) -> None:
     _installed(monkeypatch, version)
     serverless_utils.require_training_sdk()
 
 
 def test_a_prerelease_of_the_minimum_is_too_old(monkeypatch) -> None:
-    _installed(monkeypatch, "1.2.45a1")
+    _installed(monkeypatch, "1.2.46a1")
     with pytest.raises(SdkVersionError):
         serverless_utils.require_training_sdk()
 
 
 def test_serverless_setup_checks_before_creating_a_session(monkeypatch) -> None:
-    _installed(monkeypatch, "1.2.44")
+    _installed(monkeypatch, "1.2.45")
     service_cls = MagicMock()
     monkeypatch.setattr(serverless_utils, "FiretitanServiceClient", service_cls)
     cfg = SimpleNamespace(lora_rank=8, max_seq_len=512, base_model="accounts/fireworks/models/m")
@@ -92,7 +92,7 @@ def test_serverless_setup_checks_before_creating_a_session(monkeypatch) -> None:
 
 
 def test_serverless_rl_checks_before_creating_a_service(monkeypatch) -> None:
-    _installed(monkeypatch, "1.2.44")
+    _installed(monkeypatch, "1.2.45")
     service_cls = MagicMock()
     monkeypatch.setattr(async_rl_loop_serverless, "FiretitanServiceClient", service_cls)
     with pytest.raises(SdkVersionError):

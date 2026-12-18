@@ -468,6 +468,32 @@ RENDERER_MATRIX: list[RendererCase] = [
     # Code is PRESERVED-only. Preserve variants satisfy the extension property; all
     # variants open <think> only in generation prompts, so observation !=
     # generation.
+    # Persisted jobs use the original K2.5 system preamble and the K2.7
+    # per-turn splitter. Exercise them independently of the newer variants.
+    *(
+        RendererCase(
+            renderer=name,
+            tokenizer_model="moonshotai/Kimi-K2.5",
+            hf_kwargs={"thinking": thinking},
+            supports_thinking=thinking,
+            supports_tools=True,
+            has_extension_property=False,
+            supervised_hf_parity=False,
+            observation_equals_generation=False,
+            tool_call_id_style="kimi",
+        )
+        for name, thinking in (("kimi_k25", True), ("kimi_k25_disable_thinking", False))
+    ),
+    RendererCase(
+        renderer="kimi_k27_code",
+        tokenizer_model="moonshotai/Kimi-K2.7-Code",
+        supports_thinking=True,
+        supports_tools=True,
+        has_extension_property=False,
+        supervised_hf_parity=True,
+        observation_equals_generation=False,
+        tool_call_id_style="kimi",
+    ),
     RendererCase(
         renderer="kimi_k25_interleaved",
         tokenizer_model="moonshotai/Kimi-K2.5",
@@ -785,11 +811,8 @@ UNMATRIXED_RENDERERS: frozenset[str] = frozenset(
         "gpt_oss_no_sysprompt",
         # Kimi
         "kimi_k2",
-        "kimi_k25",
-        "kimi_k25_disable_thinking",
         "kimi_k26",
         "kimi_k26_disable_thinking",
-        "kimi_k27_code",
         # Llama / Mistral / generic
         "llama3",
         "mistral",

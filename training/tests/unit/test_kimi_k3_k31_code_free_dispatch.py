@@ -37,7 +37,7 @@ from training.tokenizer_identity import (
     requires_code_free_tokenizer_loading,
 )
 from training.utils import tokenizers as cookbook_tokenizers
-from training.utils.kimi_native_tokenizer import (
+from fireworks.training.sdk.kimi.k3 import (
     KIMI_K3_PROFILE,
     KIMI_K31_PROFILE,
     KIMI_K3_REPOSITORY as NATIVE_K3_REPOSITORY,

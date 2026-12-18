@@ -45,7 +45,7 @@ from training.tokenizer_identity import (
 import training.renderer  # noqa: F401
 from training.renderer import get_renderer
 from training.renderer.tokenizer import get_tokenizer
-from training.utils.kimi_native_tokenizer import load_native_tokenizer
+from fireworks.training.sdk.kimi.k3 import load_native_tokenizer
 from training.utils.supervised import (
     build_tool_prefixed_messages,
     renderer_declares_tools,

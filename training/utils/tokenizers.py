@@ -9,7 +9,8 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 from typing import Any
-from training.kimi_k2_identity import THINKING, COOKBOOK_THINKING_REVISION, get_k2_profile
+
+from fireworks.training.sdk.kimi.k2_identity import THINKING, COOKBOOK_THINKING_REVISION, get_k2_profile
 
 import transformers
 from training.tokenizer_compat import patch_duplicate_mistral_regex_kwarg
@@ -382,7 +383,7 @@ def load_tokenizer(
         # reviewed installed code. ``auto_map``/checkpoint Python stays inert
         # even under an explicit ``trust_remote_code=True``; unknown or
         # tampered data raises instead of falling back to remote code.
-        from training.utils.kimi_native_tokenizer import load_native_tokenizer
+        from fireworks.training.sdk.kimi.k3 import load_native_tokenizer
 
         return load_native_tokenizer(
             tokenizer_model,
@@ -398,7 +399,7 @@ def load_tokenizer(
         profile = get_k2_profile(tokenizer_model, base_model=base_model)
         if profile:
             # lazy: match native selection without importing checkpoint modules.
-            from training.utils.kimi_k2_tokenizer import load_k2_tokenizer
+            from fireworks.training.sdk.kimi.k2 import load_k2_tokenizer
 
             # Base context restricts execution, but cannot pin a different tokenizer repository.
             revision = tokenizer_revision or (

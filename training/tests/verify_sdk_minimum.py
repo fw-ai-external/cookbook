@@ -55,11 +55,17 @@ def main() -> int:
     if installed != minimum:
         print(f"installed fireworks-ai {installed} does not equal declared minimum {minimum}")
         return 1
-    marker = "fireworks/training/sdk/_core/__init__.py"
-    if marker not in {str(file) for file in package.files or ()}:
-        print(
-            "declared minimum SDK lacks the native training runtime; publish SDK first, then bump the cookbook floor and lock"
-        )
+    required = {
+        "fireworks/training/sdk/_core/__init__.py",
+        "fireworks/training/sdk/kimi/encoding.py",
+        "fireworks/training/sdk/kimi/k2.py",
+        "fireworks/training/sdk/kimi/k2_identity.py",
+        "fireworks/training/sdk/kimi/k3.py",
+        "fireworks/training/sdk/kimi/tools.py",
+    }
+    missing = required.difference(str(file) for file in package.files or ())
+    if missing:
+        print(f"Missing {sorted(missing)}. Please publish SDK first, then bump the cookbook floor and lock.")
         return 1
     print(f"verified native declared minimum fireworks-ai=={minimum}")
     return 0

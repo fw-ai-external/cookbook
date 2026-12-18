@@ -3,6 +3,7 @@
 from typing import cast
 
 from fireworks.training import sdk
+from fireworks.training.sdk.kimi.tools import encode_tools_to_typescript_style
 
 from training.renderer._image_processing_utils import ImageProcessor
 from training.renderer._tokenizer_utils import Tokenizer
@@ -16,9 +17,6 @@ from training.renderer.base import (
 )
 from training.renderer.errors import RendererError
 from training.renderer.kimi_k2 import KimiK2Renderer
-from training.renderer.kimi_k2_5_tool_declaration_ts import (
-    encode_tools_to_typescript_style,
-)
 
 
 class KimiK25Renderer(KimiK2Renderer):
