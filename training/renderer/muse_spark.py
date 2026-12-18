@@ -456,28 +456,6 @@ def _render_valid_recipients(tools: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _content_text(content: Any) -> str:
-    if isinstance(content, str):
-        return _escape(content)
-    if content is None:
-        return ""
-    result: list[str] = []
-    for part in content:
-        if not isinstance(part, Mapping):
-            continue
-        part_type = part.get("type", "")
-        if part_type in {"image", "input_image", "image_url"}:
-            result.append("<image>")
-        elif part_type in {"video", "input_video", "video_url"}:
-            result.append("<video>")
-        elif part_type in {"audio", "input_audio", "audio_url"}:
-            result.append("<audio>")
-        elif part_type in {"text", "input_text", "output_text"}:
-            result.append(_escape(str(part.get("text", ""))))
-        # Structured thinking is rendered from reasoning_content, not content.
-    return "".join(result)
-
-
 class MuseSparkRenderer(MuseGlimmerRenderer):
     """Whole-conversation Muse Spark renderer with ATEM loss boundaries."""
 

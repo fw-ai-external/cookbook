@@ -3,8 +3,8 @@
 Shows the terminal output, ``progress.jsonl``, and the live run page exactly as
 a real run produces them, so they can be checked without an account or cost::
 
-    python -m training.utils.progress_demo
-    python -m training.utils.progress_demo --fail-at-step 3   # the error path
+    python -m training.examples.tools.progress_demo
+    python -m training.examples.tools.progress_demo --fail-at-step 3   # the error path
 
 The run page opens in your browser; the "Run page" link it prints reopens it.
 Press Ctrl-C to see a stopped run.

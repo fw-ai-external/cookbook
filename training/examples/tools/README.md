@@ -4,6 +4,7 @@ Standalone utility scripts that complement the main cookbook recipes.
 
 | Script | Description |
 |--------|-------------|
+| `progress_demo.py` | Preview training progress and the run page with synthetic events. No trainer is created. |
 | `migrate_managed_job.py` | Rerun a managed SFT, DPO or ORPO job on the Training API from its job name and your local copy of the data. See [Migrating a managed fine-tuning job](#migrating-a-managed-fine-tuning-job). |
 | `create_trainer_then_deployment.py` | Provision a trainer, block until it is ready, then create and wait for its linked hotload deployment. Supports opting the trainer out of reservations. |
 | `promote_checkpoint.py` | Promote a sampler checkpoint from the control plane checkpoint list to a deployable Fireworks model. |

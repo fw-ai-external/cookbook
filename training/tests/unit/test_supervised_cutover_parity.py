@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 import torch
-import training.renderer._supervised as native_supervised
 import training.renderer.supervised as fireworks_supervised
 from fireworks.training import sdk
 from training.renderer.errors import DataValidationError

@@ -598,16 +598,6 @@ class GcsJsonlRenderDataset(torch_data.Dataset):
             self._shard_lengths[shard_index][local_index],
         )
 
-    def _locate_with_line(self, g: int) -> tuple[int, int, int, int]:
-        shard_index = bisect.bisect_right(self._shard_starts, g) - 1
-        local_index = g - self._shard_starts[shard_index]
-        return (
-            shard_index,
-            self._shard_offsets[shard_index][local_index],
-            self._shard_lengths[shard_index][local_index],
-            self._shard_line_numbers[shard_index][local_index],
-        )
-
     def _read_block(self, shard_index: int, block_start: int) -> bytes:
         key = (shard_index, block_start)
         cached = self._block_cache.get(key)

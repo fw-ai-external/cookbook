@@ -39,8 +39,6 @@ def main() -> None:
         raise RuntimeError("Imported training from the checkout instead of the installed artifact")
 
     modules = [
-        "training.dataset_validator",
-        "training.image_geometry",
         "training.renderer._vendored.kimi_k3.encoding_k3",
         "training.renderer.tito._vendored.kimi_k31.encoding_k3",
         "training.renderer._kimi_native_encoding",
