@@ -36,14 +36,30 @@ def ensure_data(study: str, root: Path | None = None) -> Path:
         names = bundle.namelist()
         if len(names) != len(set(names)) or set(names) != set(entry["files"]):
             raise ValueError("Archive contents do not match the manifest")
+        members = set(names)
         for name in names:
             relative = PurePosixPath(name)
-            if relative.is_absolute() or ".." in relative.parts or "\\" in name:
-                raise ValueError(f"Unsafe bundle path: {name}")
-            target = root.joinpath(*relative.parts)
-            if not target.resolve().is_relative_to(root) or any(
-                p.is_symlink() for p in [target, *target.parents] if p != root
+            if (
+                not relative.parts
+                or str(relative) != name
+                or relative.is_absolute()
+                or ".." in relative.parts
+                or "\\" in name
+                or Path(name).anchor
             ):
+                raise ValueError(f"Unsafe bundle path: {name}")
+            for parent in relative.parents:
+                if str(parent) in members:
+                    raise ValueError(f"Archive member is also a directory: {parent}")
+            target = root / relative
+            for path in target.parents:
+                if path == root:
+                    break
+                if path.is_symlink():
+                    raise ValueError(f"Unsafe extraction target: {name}")
+                if path.exists() and not path.is_dir():
+                    raise FileExistsError(f"Expected a directory at {path}")
+            if target.is_symlink() or not target.resolve().is_relative_to(root):
                 raise ValueError(f"Unsafe extraction target: {name}")
             content = bundle.read(name)
             if digest(content) != entry["files"][name]:

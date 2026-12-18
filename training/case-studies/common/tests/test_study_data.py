@@ -4,6 +4,7 @@ import sys as _test_sys
 _test_sys.path.insert(0, str(_TestPath(__file__).resolve().parents[1]))
 
 import contextlib
+import itertools
 import hashlib
 import io
 import json
@@ -59,5 +60,78 @@ class BundleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); self.fixture(root, {'../escape.json':b'{}'})
             with self.assertRaisesRegex(ValueError, 'Unsafe'): ensure_data('test', root)
+
+    def test_invalid_layout_never_partially_restores(self):
+        for first, second in [
+            ("a/file", "a//file"),
+            ("a/file", "a/./file"),
+            ("a", "a/file"),
+            ("a/file", "b/"),
+            ("a/file", "./b"),
+            ("a/file", "."),
+        ]:
+            for names in itertools.permutations([first, second]):
+                with self.subTest(names=names), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    self.fixture(root, dict.fromkeys(names, b"value"))
+                    with self.assertRaises(ValueError):
+                        ensure_data("test", root)
+                    self.assertEqual(list(root.iterdir()), [root / "bundles"])
+
+    def test_existing_file_cannot_be_a_parent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root, {"a/new": b"new", "b/nested/file": b"value"})
+            (root / "b").write_bytes(b"original")
+            with self.assertRaises(FileExistsError):
+                ensure_data("test", root)
+            self.assertFalse((root / "a").exists())
+            self.assertEqual((root / "b").read_bytes(), b"original")
+
+    def test_two_member_layouts(self) -> None:
+        # Two roots, one nested child each and an alias. The reference model
+        # accepts only canonical names with no file/directory conflict.
+        paths = ("a", "a/x", "a//x", "b", "b/y")
+        value = b"content"
+        for names in itertools.permutations(paths, 2):
+            for states in itertools.product(("missing", "same", "changed", "directory"), repeat=2):
+                with self.subTest(names=names, states=states), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    self.fixture(root, dict.fromkeys(names, value))
+                    bundles = root / "bundles"
+
+                    # Files and directories in the desired final tree must be disjoint.
+                    files = set(names)
+                    directories = {name.split("/")[0] for name in names if "/" in name}
+                    valid = "a//x" not in files
+                    for name, state in zip(("a", "b"), states):
+                        if state == "directory":
+                            directories.add(name)
+                            (root / name).mkdir()
+                        elif state != "missing":
+                            if name in files and state == "changed":
+                                valid = False
+                            files.add(name)
+                            (root / name).write_bytes(value if state == "same" else b"local")
+                    valid = valid and not files.intersection(directories)
+
+                    def snapshot() -> dict[str, bytes | None]:
+                        return {
+                            str(p.relative_to(root)): p.read_bytes() if p.is_file() else None
+                            for p in root.rglob("*") if p != bundles and bundles not in p.parents
+                        }
+
+                    expected = snapshot()
+                    if valid:
+                        expected.update(dict.fromkeys(names, value))
+                        expected.update(dict.fromkeys(directories))
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            ensure_data("test", root)
+                            ensure_data("test", root)
+                    else:
+                        with self.assertRaises((ValueError, FileExistsError)):
+                            ensure_data("test", root)
+                    self.assertEqual(snapshot(), expected)
+
 
 if __name__ == '__main__': unittest.main()
