@@ -192,13 +192,6 @@ class OptimizerBatch:
             self._queue.put_nowait(_BatchFailed(error))
 
 
-def _require_positive_int(name: str, value: int) -> None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{name} must be an int")
-    if value <= 0:
-        raise ValueError(f"{name} must be > 0")
-
-
 __all__ = [
     "OptimizerBatch",
     "TrainingGroup",

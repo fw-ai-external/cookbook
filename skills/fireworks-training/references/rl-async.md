@@ -289,6 +289,10 @@ concurrency_capacity =
 admit one row iff min(staleness_capacity, concurrency_capacity) >= G
 ```
 
+An incomplete row keeps its admission reservation while waiting to retry.
+Retries take priority over new rows and wait for enough free slots to start
+the whole group, including after the input ends.
+
 All calls from one row receive the same submit version. Accepted samples remain
 accounted for, and each publication adds one batch of staleness capacity.
 `buffered_groups` is zero in completion-order mode.

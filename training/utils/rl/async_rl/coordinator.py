@@ -12,6 +12,7 @@ from typing import Any, TypeVar
 
 from training.utils.rl.rollout.setup import DynamicFilterFn
 from training.utils.data import compute_advantages
+from training.utils.termination import wait_until_done
 from training.utils.logging import bind_metric_capture
 from training.utils.phase_tracing import bind_phase_trace_context, phase_span
 from training.utils.rl.async_rl.batch import OptimizerBatch
@@ -217,14 +218,12 @@ class AsyncRLCoordinator:
 
     async def _await_joined(self, worker_future: Future[T]) -> T:
         async_future = asyncio.wrap_future(worker_future)
-        try:
-            return await asyncio.shield(async_future)
-        except asyncio.CancelledError:
-            try:
-                await asyncio.shield(async_future)
-            except BaseException:
-                pass
-            raise
+        cancelled = await wait_until_done(async_future)
+        if cancelled is not None:
+            if not async_future.cancelled():
+                async_future.exception()  # Retrieve the error while preserving owner cancellation.
+            raise cancelled
+        return async_future.result()
 
     def _require_started(self) -> None:
         if not self._started or self._closed:

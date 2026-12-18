@@ -199,7 +199,9 @@ def test_drain_joins_every_request_before_propagating_cancellation_or_failure(fa
         drain = asyncio.create_task(drain_groups(submissions))
         await asyncio.sleep(0)
         if not failure:
-            drain.cancel()
+            for _ in range(3):
+                drain.cancel()
+                await asyncio.sleep(0)
         await asyncio.sleep(0)
         assert not drain.done()
         assert all(not s.waiter.cancelled() for s in submissions)
@@ -259,7 +261,10 @@ def test_cancel_during_submission_retains_and_drains_native_future():
 
         task = asyncio.create_task(run())
         await started.wait()
-        task.cancel()
+        for _ in range(3):
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
         allow_submit.set()
         await asyncio.sleep(0)
         assert not task.done()
