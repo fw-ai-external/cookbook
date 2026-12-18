@@ -2,7 +2,8 @@
 
 - :mod:`.losses`: student samples + teacher logprobs -> server-side
   ``importance_sampling`` datums whose per-token advantage is
-  ``teacher_logprob - sampling_logprob``.
+  ``teacher_logprob - inference_logprob`` (falling back to ``sampling_logprob``
+  when raw ``inference_logprobs`` are unavailable).
 - :mod:`.sampling`: teacher scoring requests and logprob/token alignment.
 - :mod:`.teacher`: the frozen teacher sampler (existing model or new deployment).
 - :mod:`.eval`: privileged-context evaluation and run validation helpers.
