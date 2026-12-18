@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
-import json
-import re
-import subprocess
-from pathlib import Path
 from typing import Any
 
 import pytest
 import training.renderer as fireworks_renderers
-import training.renderer._model_info as native_model_info
-import training.renderer._registry as native_renderers
 import training.renderer.model_info as fireworks_model_info
 from training.renderer.glm5 import GLM5ReleaseRenderer, GLM5Renderer
 
@@ -146,28 +140,21 @@ def test_role_colon_runtime_contract() -> None:
         {"role": "user", "content": "2 + 2?"},
         {"role": "assistant", "content": "4"},
     ]
-    vendored = native_renderers.get_renderer("role_colon", tokenizer)
-    fireworks = fireworks_renderers.get_renderer("role_colon", tokenizer)
+    renderer = fireworks_renderers.get_renderer("role_colon", tokenizer)
+    prefix = "<B>System: Be terse.\n\nUser: 2 + 2?\n\nAssistant:"
+    assert renderer.get_stop_sequences() == ["\n\nUser:"]
+    assert tokenizer.decode(renderer.build_generation_prompt(messages[:-1]).to_ints()) == prefix
 
-    assert fireworks.get_stop_sequences() == vendored.get_stop_sequences()
-    assert (
-        fireworks.build_generation_prompt(messages).to_ints() == vendored.build_generation_prompt(messages).to_ints()
-    )
-
-    vendored_input, vendored_weights = vendored.build_supervised_example(
-        messages, native_renderers.TrainOnWhat.ALL_ASSISTANT_MESSAGES
-    )
-    fireworks_input, fireworks_weights = fireworks.build_supervised_example(
+    model_input, weights = renderer.build_supervised_example(
         messages, fireworks_renderers.TrainOnWhat.ALL_ASSISTANT_MESSAGES
     )
-    assert fireworks_input.to_ints() == vendored_input.to_ints()
-    assert fireworks_weights.tolist() == vendored_weights.tolist()
+    completion = " 4\n\nUser:"
+    assert tokenizer.decode(model_input.to_ints()) == prefix + completion
+    assert weights.tolist() == [0] * len(prefix) + [1] * len(completion)
 
-    response = tokenizer.encode(" four\n\nUser:")
-    vendored_message, vendored_termination = vendored.parse_response(response)
-    fireworks_message, fireworks_termination = fireworks.parse_response(response)
-    assert fireworks_message == vendored_message
-    assert fireworks_termination.value == vendored_termination.value
+    message, termination = renderer.parse_response(tokenizer.encode(" four\n\nUser:"))
+    assert message == {"role": "assistant", "content": "four"}
+    assert termination.value == "stop_sequence"
 
 
 def test_nemotron35_lightning_recommends_compact_thinking_renderers() -> None:
@@ -179,8 +166,5 @@ def test_nemotron35_lightning_recommends_compact_thinking_renderers() -> None:
 @pytest.mark.parametrize("name", ["not-a-renderer", "", "qwen-unknown"])
 def test_unknown_renderer_error_contract(name: str) -> None:
     tokenizer = _CharacterTokenizer()
-    with pytest.raises(ValueError) as vendored_error:
-        native_renderers.get_renderer(name, tokenizer)
-    with pytest.raises(ValueError) as fireworks_error:
+    with pytest.raises(ValueError, match=f"Unknown renderer: {name}\\."):
         fireworks_renderers.get_renderer(name, tokenizer)
-    assert str(fireworks_error.value) == str(vendored_error.value)

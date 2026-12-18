@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from training.model_defaults import TOKENIZER_MODELS
-from training.renderer._model_info import (
+from training.renderer.model_info import (
     get_deepseek_info,
     get_gpt_oss_info,
     get_llama_info,

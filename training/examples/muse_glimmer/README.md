@@ -78,7 +78,7 @@ and prints the links, such as `http://127.0.0.1:52345/<random>/run.html`.
 Cmd-click one (Cmd-double-click in macOS Terminal) to open it in your browser.
 Agents give you the same links. When the script exits, the summary points to the saved
 copy of the page. To see this output and page without an account or cost, run
-`python -m training.utils.progress_demo` from `training/`.
+`python -m training.examples.tools.progress_demo` from `training/`.
 
 In-session sampling does not require a deployment but is billed per token
 separately from training. The run reports its sampled token counts. The

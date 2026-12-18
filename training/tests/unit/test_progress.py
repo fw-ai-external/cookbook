@@ -13,7 +13,7 @@ import pytest
 
 import training.utils.progress as progress_module
 from rich.console import Console
-from training.utils import progress_demo
+from training.examples.tools import progress_demo
 from training.utils.client import ReconnectableClient
 from training.utils.progress import TerminalProgress, error_advice, error_label, format_duration
 from training.utils.run_page import render_run_page
@@ -77,7 +77,8 @@ def test_without_a_terminal_prints_one_line_per_phase_and_no_counters() -> None:
     ]
 
 
-def test_terminal_animates_then_keeps_only_milestones() -> None:
+def test_terminal_animates_then_keeps_only_milestones(monkeypatch) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
     out = io.StringIO()
     progress = TerminalProgress(
         accuracy_metric="eval/accuracy",
@@ -237,7 +238,8 @@ def test_error_label_never_includes_the_server_message() -> None:
     assert error_label(RuntimeError("secret")) == "RuntimeError"
 
 
-def test_one_file_link_at_the_start_and_the_end(tmp_path) -> None:
+def test_one_file_link_at_the_start_and_the_end(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
     run_dir = tmp_path / "a run"
     out = io.StringIO()
     progress = TerminalProgress(run_dir=run_dir, console=Console(file=out, force_terminal=True, width=300))
