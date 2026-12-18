@@ -44,7 +44,7 @@ def main() -> None:
         "training.renderer._vendored.kimi_k3.encoding_k3",
         "training.renderer.tito._vendored.kimi_k31.encoding_k3",
         "training.renderer._kimi_native_encoding",
-        "training.utils.kimi_native_tokenizer",
+        "fireworks.training.sdk.kimi.k3",
         "training.renderer.tito.deepseek_v41",
         "training.renderer.tito._vendored.deepseek_v41.encoding",
     ]

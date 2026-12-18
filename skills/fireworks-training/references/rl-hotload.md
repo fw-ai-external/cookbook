@@ -174,6 +174,10 @@ and recomputes it under the new weights mid-generation.
 
 ## Incremental snapshots ARC2
 
+If the first deployment readiness check times out, the next WeightSyncer
+hotload checks readiness again before sending a snapshot. A successful save
+alone does not establish which snapshot the deployment has loaded.
+
 For full-parameter FILE weight sync, the first sampler save is `base` (full weights, ~16 GB for 8B). Subsequent saves are `delta` (XOR diff, ~10× smaller). The SDK-managed sampler backend records this chain automatically — users don't pick per-step.
 
 - LoRA always saves the full adapter regardless of `checkpoint_type` — every LoRA sampler checkpoint is promotable.

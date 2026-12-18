@@ -11,8 +11,7 @@ provenance evidence, because the token pattern and reserved-token naming below
 are copied from it: it is hash-checked when present and never imported.
 
 The conversion itself lives in the reviewed shared implementation behind
-``training.utils.kimi_native_tokenizer`` (SDK-first with a generated snapshot
-fallback), which covers the byte-identical Kimi K3 vocabulary as well; this
+``fireworks.training.sdk.kimi.k3``, which covers the byte-identical Kimi K3 vocabulary as well; this
 module keeps the K3.1 profile pins, the CLI, and the certified bundle
 fingerprint.
 
@@ -33,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from training.renderer.tito.kimi_k31 import KIMI_K31_REPOSITORY, KIMI_K31_REVISION
-from training.utils import kimi_native_tokenizer as _native
+from fireworks.training.sdk.kimi import k3 as _native
 
 # Tokenizer source files at ``KIMI_K31_REPOSITORY@KIMI_K31_REVISION``.
 KIMI_K31_SOURCE_SHA256 = _native.KIMI_K31_SOURCE_SHA256

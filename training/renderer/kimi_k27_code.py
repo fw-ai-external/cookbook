@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from fireworks.training.sdk.kimi.tools import encode_tools_to_typescript_style
+
 from training.renderer import register_renderer
 from training.renderer._disaggregate_mixin import DisaggregateMultiTurnMixin
 from training.renderer._kimi_k26_base import (
@@ -27,9 +29,6 @@ from training.renderer._kimi_k26_base import (
 )
 from training.renderer.base import Message, ToolSpec
 from training.renderer.image_processing import ImageProcessor
-from training.renderer.kimi_k2_5_tool_declaration_ts import (
-    encode_tools_to_typescript_style,
-)
 from training.renderer.kimi_k26 import (
     KimiK26PreserveThinkingRenderer as _CookbookKimiK26PreserveThinkingRenderer,
 )

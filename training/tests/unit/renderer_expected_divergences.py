@@ -93,6 +93,22 @@ HF_EXPECTED_DIVERGENCES: dict[tuple[str, str], str] = {
     ("inkling2", "literal_control_text"): "Inkling 2 encodes marker spellings inside payloads as ordinary text, like the publisher's tml-renderers and the serving formatter, so user text cannot forge a block; HF's tokenizer turns them into special tokens.",
     ("inkling2_disable_thinking", "empty_system_with_tools"): "build_tool_prefixed_messages folds an explicit empty system message into system_prompt='', so Inkling 2 omits the empty system message block the HF template emits after tools.",
     ("inkling2_disable_thinking", "literal_control_text"): "Inkling 2 encodes marker spellings inside payloads as ordinary text, like the publisher's tml-renderers and the serving formatter, so user text cannot forge a block; HF's tokenizer turns them into special tokens.",
+    # These legacy variants retain the system preamble used by saved jobs.
+    **{
+        (renderer, scenario): "Legacy K2.5 inserts the default Kimi system message when the system prompt is absent or empty."
+        for renderer in ("kimi_k25", "kimi_k25_disable_thinking")
+        for scenario in (
+            "single_user", "literal_control_text", "leading_newline_user",
+            "trailing_newline_user", "tab_indented_user", "whitespace_only_user",
+            "multipart_user_text", "developer_first", "developer_midconversation",
+            "mid_conversation_system", "consecutive_user", "tool_with_response_schema",
+            "tool_result_pending_answer", "developer_with_tools", "empty_system_with_tools",
+        )
+    },
+    ("kimi_k25", "history_thinking"): "Legacy K2.5 inserts the default system message before the history.",
+    ("kimi_k27_code", "multipart_user_text"): "The renderer tokenizes each part separately while HF joins the text first.",
+    ("kimi_k27_code", "multipart_thinking_text"): "The renderer preserves structured thinking while HF emits an empty think block.",
+    ("kimi_k27_code", "empty_system_with_tools"): "The legacy tool prefix omits the empty system message retained by HF.",
     ("kimi_k25_interleaved", "thinking_tool_then_answer"): "supervised mode intentionally preserves reasoning_content inside <think> for the last conversational round (tool-call + answer turns) so SFT does not train on empty think blocks; the Kimi K2.5 HF template's hist_msgs branch always emits empty <think></think> and drops reasoning_content. A train-time policy choice, not a tool-declaration/call formatting bug.",
     ("kimi_k25_interleaved", "multipart_user_text"): "Kimi's template concatenates multipart user text before tokenization, while the renderer tokenizes each part separately; decoded bytes match but token boundaries can differ.",
     ("kimi_k26_interleaved", "multipart_user_text"): "Kimi's template concatenates multipart user text before tokenization, while the renderer tokenizes each part separately; decoded bytes match but token boundaries can differ.",

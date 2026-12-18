@@ -1,7 +1,7 @@
 """Shared native encoding adapter for the Kimi K3/K3.1 renderers.
 
 The reviewed code-free tokenizer is the fast bundle built by
-``training.utils.kimi_native_tokenizer``; this module reproduces the
+``fireworks.training.sdk.kimi.k3``; this module reproduces the
 checkpoint ``TikTokenTokenizer`` encode contract (``_encode_text_piece`` /
 ``_encode_chat_segments``) on that bundle, including its chunking, so renderer
 token ids are identical whether the supplied tokenizer is the native bundle
@@ -15,32 +15,9 @@ threads may share.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Any
 
-# ``TikTokenTokenizer._encode_text_piece`` chunking, reproduced so long inputs
-# split at the same boundaries as the checkpoint tokenizer.
-_TIKTOKEN_MAX_ENCODE_CHARS = 400_000
-_MAX_NO_WHITESPACES_CHARS = 25_000
-
-
-def _split_whitespaces_or_nonwhitespaces(text: str, limit: int) -> Iterator[str]:
-    """Same slicing as ``TikTokenTokenizer._split_whitespaces_or_nonwhitespaces``."""
-    current_len = 0
-    current_is_space = text[0].isspace() if text else False
-    start = 0
-    for index, char in enumerate(text):
-        is_space = char.isspace()
-        if current_is_space ^ is_space:
-            current_len = 1
-            current_is_space = is_space
-        else:
-            current_len += 1
-            if current_len > limit:
-                yield text[start:index]
-                start = index
-                current_len = 1
-    yield text[start:]
+from fireworks.training.sdk.kimi.encoding import iter_chunks
 
 
 class KimiEncodingAdapter:
@@ -75,7 +52,7 @@ class KimiEncodingAdapter:
         else:
             raise TypeError(
                 "Kimi K3/K3.1 rendering needs the native fast tokenizer bundle "
-                "(training.utils.kimi_native_tokenizer) or the checkpoint "
+                "(fireworks.training.sdk.kimi.k3) or the checkpoint "
                 "TikTokenTokenizer; got " + type(tokenizer).__name__
             )
 
@@ -90,13 +67,8 @@ class KimiEncodingAdapter:
             return list(self._tokenizer._encode_text_piece(text, allow_special_tokens=allow_special_tokens))
         backend = self._special_backend if allow_special_tokens else self._text_backend
         tokens: list[int] = []
-        for offset in range(0, len(text), _TIKTOKEN_MAX_ENCODE_CHARS):
-            for piece in _split_whitespaces_or_nonwhitespaces(
-                text[offset : offset + _TIKTOKEN_MAX_ENCODE_CHARS],
-                _MAX_NO_WHITESPACES_CHARS,
-            ):
-                if piece:
-                    tokens.extend(backend.encode(piece, add_special_tokens=False).ids)
+        for piece in iter_chunks(text):
+            tokens.extend(backend.encode(piece, add_special_tokens=False).ids)
         return [int(token) for token in tokens]
 
     def encode_chat_segments(self, segments: list[Any]) -> list[int]:

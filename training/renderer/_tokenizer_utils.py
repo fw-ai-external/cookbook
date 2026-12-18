@@ -11,7 +11,8 @@ import os
 from collections.abc import Callable
 from functools import cache
 from typing import TYPE_CHECKING, Any, TypeAlias
-from training.kimi_k2_identity import get_k2_profile
+
+from fireworks.training.sdk.kimi.k2_identity import get_k2_profile
 
 from training.tokenizer_identity import (
     is_code_free_model_name,
@@ -182,12 +183,12 @@ def _get_hf_tokenizer(
             # Recognized reviewed Kimi K3/K3.1 data: build the native fast
             # tokenizer from reviewed installed code; checkpoint Python
             # stays inert even under an explicit remote-code request.
-            from training.utils.kimi_native_tokenizer import load_native_tokenizer
+            from fireworks.training.sdk.kimi.k3 import load_native_tokenizer
 
             return load_native_tokenizer(model_name)
         if not independent_code_free_context and (profile := get_k2_profile(model_name, base_model=base_model)):
             # lazy: only selected K2 sources need an installed tiktoken reader.
-            from training.utils.kimi_k2_tokenizer import load_k2_tokenizer
+            from fireworks.training.sdk.kimi.k2 import load_k2_tokenizer
 
             return load_k2_tokenizer(model_name, local_files_only=True, profile=profile)
         if is_minimax_m2_tokenizer_source(model_name) or any(
@@ -223,12 +224,12 @@ def _get_hf_tokenizer(
         # builds the id-identical fast tokenizer from the pinned data files
         # and never touches ``auto_map``/checkpoint Python, even under the
         # ambient env opt-in above.
-        from training.utils.kimi_native_tokenizer import load_native_tokenizer
+        from fireworks.training.sdk.kimi.k3 import load_native_tokenizer
 
         return load_native_tokenizer(model_name, revision=revision)
     if not independent_code_free_context and (profile := get_k2_profile(model_name, base_model=base_model)):
         # lazy: preserve the renderer's existing Thinking pin independently of SDK.
-        from training.utils.kimi_k2_tokenizer import load_k2_tokenizer
+        from fireworks.training.sdk.kimi.k2 import load_k2_tokenizer
 
         return load_k2_tokenizer(model_name, revision=revision, profile=profile)
     code_free = (

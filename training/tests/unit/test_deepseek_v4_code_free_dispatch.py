@@ -230,7 +230,7 @@ def test_base_model_policy_precedes_kimi_dynamic_import(
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", auto_load)
     monkeypatch.setattr("transformers.dynamic_module_utils.get_class_from_dynamic_module", dynamic_load)
     monkeypatch.setattr(
-        "training.utils.kimi_k2_tokenizer.load_k2_tokenizer",
+        "fireworks.training.sdk.kimi.k2.load_k2_tokenizer",
         lambda model, **kwargs: native_calls.append((model, kwargs)) or sentinel,
     )
     _tokenizer_utils._get_hf_tokenizer.cache_clear()

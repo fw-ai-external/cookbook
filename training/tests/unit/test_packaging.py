@@ -48,6 +48,11 @@ def test_published_minimum_requires_native_wheel_contents(monkeypatch, capsys) -
     assert "publish SDK first" in capsys.readouterr().out
 
     package.files = ["fireworks/training/sdk/_core/__init__.py"]
+    assert verify_sdk_minimum.main() == 1
+    assert "kimi/tools.py" in capsys.readouterr().out
+    package.files.extend(
+        f"fireworks/training/sdk/kimi/{name}.py" for name in ("encoding", "k2", "k2_identity", "k3", "tools")
+    )
     assert verify_sdk_minimum.main() == 0
     package.version = "0.0.0"
     assert verify_sdk_minimum.main() == 1

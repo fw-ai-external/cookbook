@@ -16,12 +16,11 @@ import tiktoken
 from tiktoken.load import load_tiktoken_bpe
 from transformers import AutoTokenizer, dynamic_module_utils
 
+from fireworks.training.sdk.kimi.k2 import TikTokenTokenizer
+from fireworks.training.sdk.kimi.k2_identity import BASE, PROFILE_KEY, PROFILES, THINKING, COOKBOOK_THINKING_REVISION
+from fireworks.training.sdk.kimi.k3 import KIMI_K3_K31_PAT_STR
 from training.renderer import _tokenizer_utils as renderer
-from fireworks.training.sdk.kimi_k2_tokenizer import TikTokenTokenizer
-
 from training.utils import tokenizers as recipes
-from training.kimi_k2_identity import BASE, PROFILE_KEY, PROFILES, THINKING, COOKBOOK_THINKING_REVISION
-from training.utils.kimi_native_tokenizer import KIMI_K3_K31_PAT_STR
 
 
 @pytest.fixture(scope="module", params=list(PROFILES))

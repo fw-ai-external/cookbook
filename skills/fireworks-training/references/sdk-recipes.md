@@ -64,7 +64,7 @@ Python to work around download or authentication errors.
 ### Kimi K2 tokenizer loading
 
 The SDK training and sampling clients load Kimi K2 Base, Instruct, Instruct-0905,
-Thinking, K2.5, K2.6 and K2.7-Code with the installed `fireworks.training.sdk.kimi_k2_tokenizer`
+Thinking, K2.5, K2.6 and K2.7-Code with the installed `fireworks.training.sdk.kimi.k2`
 reader. The canonical Thinking SDK data revision remains
 `612681931a8c906ddb349f8ad0f582cb552189cd`; the separately supported Cookbook
 data revision is `a51ccc050d73dab088bf7b0e2dd9b30ae85a4e55`.
