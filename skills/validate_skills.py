@@ -221,14 +221,14 @@ def check_carrier(errors: list[str]) -> None:
 
 def check_cookbook_routes(errors: list[str]) -> None:
     required = (
-        "training/case-studies/sft_prompt_router/prompt_router_dedicated.ipynb",
-        "training/case-studies/sft_prompt_router/prompt_router_serverless.ipynb",
-        "training/case-studies/multilora_fleet/multilora_fleet.ipynb",
-        "training/case-studies/sft_cord_receipts/cord_receipt_sft_sdk.ipynb",
-        "training/case-studies/dpo_style/dpo_helpsteer3_sdk.ipynb",
-        "training/case-studies/reasoning_rl/rft_grpo_math.ipynb",
-        "training/case-studies/embedding_support_search/airbnb_policy_embedding.ipynb",
-        "training/case-studies/agentic_rl_text2sql/sql_agent_rl_loop.ipynb",
+        "case-studies/training/sft_prompt_router/prompt_router_dedicated.ipynb",
+        "case-studies/training/sft_prompt_router/prompt_router_serverless.ipynb",
+        "case-studies/training/multilora_fleet/multilora_fleet.ipynb",
+        "case-studies/training/sft_cord_receipts/cord_receipt_sft_sdk.ipynb",
+        "case-studies/training/dpo_style/dpo_helpsteer3_sdk.ipynb",
+        "case-studies/training/reasoning_rl/rft_grpo_math.ipynb",
+        "case-studies/training/embedding_support_search/airbnb_policy_embedding.ipynb",
+        "case-studies/training/agentic_rl_text2sql/sql_agent_rl_loop.ipynb",
         "training/examples/sft/train_sft.py",
         "training/examples/dpo/train_dpo.py",
         "training/examples/embedding/train_embedding.py",

@@ -85,13 +85,15 @@ training/           Training API cookbook (primary surface)
   recipes/          One training loop per file; fork to change the algorithm
   utils/            Pieces recipes assemble: config, data, losses, rollout, metrics
   examples/         Task code + one recipe call (dedicated and serverless twins)
-  case-studies/     End-to-end notebooks
 eval/               Reproducible evaluation packages and benchmark adapters
 skills/             Research, configure, debug and Tinker migration workflows
 case-studies/       Inference, retrieval and coding-agent applications
+  training/         Separately packaged training studies and notebooks
 ```
 
 ## Application case studies
+
+[Training case studies](case-studies/training/README.md) include end-to-end notebooks and recorded evaluations.
 
 Inference and agent applications live under [`case-studies/`](./case-studies/README.md):
 [Advisor](./case-studies/advisor/README.md) adds a second-opinion code reviewer,

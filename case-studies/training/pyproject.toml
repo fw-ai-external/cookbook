@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=83.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fireworks-training-case-studies"
+version = "0.1.0"
+description = "Worked examples and notebooks for the Fireworks training cookbook"
+requires-python = ">=3.11"
+readme = "README.md"
+dependencies = ["fireworks-training-cookbook>=2026.12.7.1"]
+
+[project.optional-dependencies]
+notebooks = ["jupyterlab>=4,<5", "ipython>=8", "matplotlib>=3.8,<4"]
+
+[tool.setuptools]
+package-dir = { fireworks_training_case_studies = "." }
+include-package-data = false
+packages = [
+    "fireworks_training_case_studies",
+    "fireworks_training_case_studies.agentic_rl_text2sql",
+    "fireworks_training_case_studies.common",
+    "fireworks_training_case_studies.dpo_antislop",
+    "fireworks_training_case_studies.dpo_style",
+    "fireworks_training_case_studies.embedding_support_search",
+    "fireworks_training_case_studies.grpo_countdown",
+    "fireworks_training_case_studies.lipogram_data",
+    "fireworks_training_case_studies.lipogram_data.walkthrough",
+    "fireworks_training_case_studies.multilora_fleet",
+    "fireworks_training_case_studies.reasoning_rl.grpo_math_evaluator",
+    "fireworks_training_case_studies.rl_ask_before_acting",
+    "fireworks_training_case_studies.rl_lipogram",
+    "fireworks_training_case_studies.rl_lipogram.walkthrough",
+    "fireworks_training_case_studies.sft_bfcl_toolcalls",
+    "fireworks_training_case_studies.sft_caveman",
+    "fireworks_training_case_studies.sft_humanizer",
+    "fireworks_training_case_studies.sft_humanizer.walkthrough",
+    "fireworks_training_case_studies.ui_design",
+]
+
+# Only the checked-in walkthrough resources. Restored datasets and run outputs stay local.
+[tool.setuptools.package-data]
+fireworks_training_case_studies = [
+    "README.md", "*/README.md", "*/*.ipynb", "*/*.sample.jsonl",
+    "bundles/manifest.json", "common/fireworks-brand.css", "common/requirements-notebooks.txt",
+    "*/figures/*.png", "embedding_support_search/results.png", "multilora_fleet/*.png",
+    "agentic_rl_text2sql/*.svg", "reasoning_rl/grpo_math_evaluator/requirements.txt",
+    "sft_caveman/sources/*.txt", "*/sources/*.md", "sft_caveman/release/v2c/README.md",
+    "ui_design/scaffold/*.json", "ui_design/scaffold/*.html", "ui_design/scaffold/*.js",
+    "ui_design/scaffold/src/*.jsx",
+    "ui_design/scaffold/OUTPUT_CONTRACT.md", "ui_design/skill/*.md", "ui_design/results/V2_COMPARISON.md",
+    "lipogram_data/recorded/*.summary.md", "*/results/*/*/summary.md", "ui_design/results/compare-rl/summary.md",
+    "rl_ask_before_acting/results/2026-10-14/README.md",
+]

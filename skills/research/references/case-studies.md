@@ -1,6 +1,6 @@
 # Case study catalog
 
-Runnable end-to-end notebooks in `training/case-studies/`. Each README has an
+Runnable end-to-end notebooks in `case-studies/training/`. Each README has an
 **"Is this you?"** block — match customer intent against that text first.
 
 | Slug | Technique | Is this you? (summary) | Notebook(s) | Path variants |
@@ -14,7 +14,7 @@ Runnable end-to-end notebooks in `training/case-studies/`. Each README has an
 | `multilora_fleet` | LoRA SFT / multi-LoRA serving | Many tenants or locales sharing one base model; per-tenant adapters served from a single deployment | `multilora_fleet.ipynb` (used managed SFT; no longer runs) | New runs: Training API SFT recipe |
 | `grpo_countdown` | GRPO / serverless RL | Single-turn graded answers; Countdown task code on the serverless GRPO loop | `countdown_grpo.ipynb` | serverless (+ dedicated config-swap section) |
 
-Cookbook table: [`training/README.md`](https://github.com/fw-ai-external/cookbook/blob/main/training/README.md#case-studies).
+Cookbook table: [`case-studies/training/README.md`](https://github.com/fw-ai-external/cookbook/blob/main/case-studies/training/README.md#notebook-catalog).
 
 ## Implied method per slug
 
@@ -48,11 +48,11 @@ After a match, record in the run manifest and tell the user:
 entry_skill: research
 case_study: <slug>
 cookbook_entry_tier: case_study
-cookbook_entry_path: training/case-studies/<slug>
+cookbook_entry_path: case-studies/training/<slug>
 implied_method: sft | dpo | orpo | rft | igpo | distillation | embedding
 suggested_path: serverless | training_api_dedicated
-notebook: training/case-studies/<slug>/<notebook>.ipynb
-readme: training/case-studies/<slug>/README.md
+notebook: case-studies/training/<slug>/<notebook>.ipynb
+readme: case-studies/training/<slug>/README.md
 dataset_plan: ...
 eval_plan: ...
 ```

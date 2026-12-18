@@ -83,7 +83,7 @@ Inspect cookbook (+ starter-jobs.md)
 | User message | Tentative match from catalog |
 | Greenfield / "what can I try?" | Offer `starter-jobs.md` before Q1 |
 | Repo context | Note local JSONL, notebooks, prior runs |
-| `training/case-studies/<slug>/README.md` | "Is this you?" paragraph |
+| `case-studies/training/<slug>/README.md` | "Is this you?" paragraph |
 | `training/examples/*/README.md` | Minimal fork when no case study fits |
 | `training/recipes/*_loop.py` | Custom Training API path |
 | HF Hub (gated) | Search public metadata only after explicit approval; send keywords, never customer data |

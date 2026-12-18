@@ -108,7 +108,7 @@ _TEMPLATE = """<!doctype html>
 <title>__TITLE__</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%27-4 14 93 57%27%3E%3Cpath fill=%27%23280016%27 d=%27__GLYPH_URL__%27/%3E%3C/svg%3E">
 <style>
-/* Fireworks brand colors and fonts, from case-studies/common/fireworks-brand.css. Nothing is fetched. */
+/* Fireworks brand colors and fonts. Nothing is fetched. */
 :root{--bg:#f9f7f5;--card:#fff;--tile:#f1ece7;--ink:#280016;--muted:#706666;--line:#e2ddd8;--accent:#a71e7e;--track:#ece4ea;--ok:#148a15;--okbg:#eaf6ea;--bad:#e51d1d;--badbg:#fdeceb;--warn:#c14e07;--warnbg:#fdf1e6;
 --sans:'ABC Monument Grotesk','Monument Grotesk',Inter,ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;
 --serif:'Sharp Serif Text','Crimson Text',ui-serif,Georgia,serif;--mono:'ABC Monument Grotesk Mono','Favorit Mono',ui-monospace,SFMono-Regular,Menlo,monospace}

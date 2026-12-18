@@ -216,3 +216,10 @@ Never tell the user to paste a canned configure prompt.
 | User wants to train, deploy, or resume with known plan | **configure** |
 | User reports failure, stuck job, or error | **debug** |
 | User still exploring data, eval, or cookbook | stay in **research** |
+
+## Case-study contributions
+
+Place training studies in `case-studies/training/`. Never commit or upload a
+ZIP or other archive to the repository. Reference versioned data externally
+with a checksum, license and retrieval instructions. The existing six v2 ZIPs
+are read-only exceptions. See the contribution rules in `../fireworks-training/SKILL.md`.

@@ -8,7 +8,7 @@ skill_client_source: fireworks-training-skill/2.3.0
 
 case_study: embedding_support_search
 cookbook_entry_tier: case_study
-cookbook_entry_path: training/case-studies/embedding_support_search
+cookbook_entry_path: case-studies/training/embedding_support_search
 implied_method: embedding
 suggested_path: training_api_dedicated
 dataset_plan: query_document_pairs
