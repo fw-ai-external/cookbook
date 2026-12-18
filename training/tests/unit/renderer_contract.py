@@ -13,7 +13,7 @@ import pytest
 
 from training.renderer import Renderer, TrainOnWhat
 from training.renderer.tokenizer import Tokenizer
-from training.renderer.verifier.utils.hf_parity import format_divergence
+from training.tests.unit.hf_parity import format_divergence
 from training.utils.supervised import build_tool_prefixed_messages
 from training.tests.unit.renderer_matrix import RendererCase
 from training.tests.unit.renderer_scenarios import ALL_SCENARIOS, Scenario

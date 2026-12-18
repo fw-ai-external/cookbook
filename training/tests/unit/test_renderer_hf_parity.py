@@ -1,26 +1,6 @@
 """CPU-only renderer ↔ HuggingFace chat-template parity tests.
 
-This is the CI gate for the verifier's CPU layer. Each parametrized
-case loads the upstream tokenizer, asks ``apply_chat_template`` for the
-canonical token sequence, and asserts byte-for-byte equality against
-``renderer.build_generation_prompt``. Tests skip cleanly when the
-upstream tokenizer can't be downloaded (network outage, gated repo),
-so CI without HF Hub access still completes — but the moment the
-tokenizer is available, the test runs and asserts.
-
-Cases marked ``xfail`` track known divergences that the empirical
-sweep surfaced (``renderer-verifier-findings.md``); they exist so that
-a fix flips the test green automatically and a new regression in the
-opposite direction goes red.
-
-The live empirical probe (``training/renderer/verifier/probe.py``) is the
-complementary layer: it needs a live deployment, runs nightly, and
-emits JSON artifacts. CPU and live answer different questions:
-
-* CPU: does the renderer match upstream HF's canonical tokenization?
-* live: does the renderer match what the deployed model actually does?
-
-A renderer can pass one and still fail the other; both are needed.
+Compare generation prompts with upstream tokenization when model assets are available.
 """
 
 from __future__ import annotations
@@ -34,7 +14,7 @@ from training.utils.rl.rollout.renderer import (
     build_multimodal_completions_prompt_token_ids,
 )
 
-from training.renderer.verifier.utils.hf_parity import (
+from training.tests.unit.hf_parity import (
     HFParityResult,
     compare_renderer_to_hf,
     format_divergence,

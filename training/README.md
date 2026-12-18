@@ -37,7 +37,7 @@ examples/             Task code + one recipe call; no loop logic
   tools/              Standalone checkpoint, promotion and trainer utilities
   archive/            Deprecated examples, kept importable; do not extend
 case-studies/         End-to-end notebooks (data -> eval -> train -> eval)
-renderer/             Chat renderers and parity verifier
+renderer/             Chat renderers
 datasets/             Lightweight dataset validation and image geometry checks
 tests/                Unit and smoke tests
 ```

@@ -16,7 +16,7 @@ from transformers.models.auto.image_processing_auto import AutoImageProcessor
 
 from training import tokenizer_identity as identity
 from training.renderer import _image_processing_utils, _tokenizer_utils, get_renderer
-from training.renderer.verifier.utils import hf_parity, tokenizer as verifier
+from training.tests.unit import hf_parity
 from training.utils import supervised, tokenizers
 
 REPOSITORY = "deepseek-ai/DeepSeek-V4.1-Flash"
@@ -53,7 +53,7 @@ def assert_stock(loaded: Any, root: Path) -> None:
         assert loaded.decode(loaded.encode(text)) == expected.decode(expected.encode(text))
 
 
-@pytest.mark.parametrize("loader", ["cookbook", "renderer", "verifier", "parity", "worker", "pickle"])
+@pytest.mark.parametrize("loader", ["cookbook", "renderer", "parity", "worker", "pickle"])
 @pytest.mark.parametrize("context_only", [False, True])
 def test_artifact_canary_denied(
     staged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loader: str, context_only: bool
@@ -76,8 +76,6 @@ def test_artifact_canary_denied(
         loaded = tokenizers.load_tokenizer(source, trust_remote_code=True, base_model="deepseek_v41")
     elif loader == "renderer":
         loaded = _tokenizer_utils.get_tokenizer(source, renderer_name="deepseek_v41")
-    elif loader == "verifier":
-        loaded = verifier.load_tokenizer(source, renderer_name="deepseek_v41")
     elif loader == "parity":
         loaded = hf_parity._load_tokenizer(source, "local", True, renderer_name="deepseek_v41")
     elif loader == "worker":
@@ -122,8 +120,7 @@ def test_real_data_recognized_without_claiming_v4(staged: Path, tmp_path: Path, 
         assert not identity.is_deepseek_v4_tokenizer_source(str(source))
 
 
-@pytest.mark.parametrize("loader", ["renderer", "verifier"])
-def test_real_processor_canary_denied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loader: str) -> None:
+def test_real_processor_canary_denied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "processor"
     root.mkdir()
     marker = tmp_path / "processor-executed"
@@ -145,8 +142,7 @@ def test_real_processor_canary_denied(tmp_path: Path, monkeypatch: pytest.Monkey
     assert marker.exists() and type(permissive).__module__.startswith("transformers_modules.")
     marker.unlink()
     monkeypatch.setenv("HF_TRUST_REMOTE_CODE", "1")
-    load = _image_processing_utils.get_image_processor if loader == "renderer" else verifier.load_image_processor
-    loaded = load(str(root), renderer_name="deepseek_v41")
+    loaded = _image_processing_utils.get_image_processor(str(root), renderer_name="deepseek_v41")
     assert not marker.exists()
     assert type(loaded).__module__.startswith("transformers.")
     expected = AutoImageProcessor.from_pretrained(root, trust_remote_code=False)

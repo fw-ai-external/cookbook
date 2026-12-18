@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from fireworks.training import sdk
-from training.renderer.verifier.utils.hf_parity import compare_renderer_to_reference
+from training.tests.unit.hf_parity import compare_renderer_to_reference
 from training.tests.unit.renderer_contract import (
     RendererContractTests,
     _assert_parsed_assistant,

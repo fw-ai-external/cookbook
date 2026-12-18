@@ -459,7 +459,6 @@ def _render_valid_recipients(tools: Sequence[Mapping[str, Any]]) -> str:
 class MuseSparkRenderer(MuseGlimmerRenderer):
     """Whole-conversation Muse Spark renderer with ATEM loss boundaries."""
 
-    supports_per_message_rendering = False
     _preserves_explicit_empty_system_with_tools = False
     _preserves_openai_protocol_fields = True
 

@@ -14,8 +14,6 @@ def test_loader_imports_have_no_cycle_or_new_sdk_requirement(renderer_first: boo
         "training.utils.tokenizers",
         "training.renderer._tokenizer_utils",
         "training.renderer._image_processing_utils",
-        "training.renderer.verifier.utils.tokenizer",
-        "training.renderer.verifier.utils.hf_parity",
         "training.examples.tools.verify_logprobs",
     ]
     if renderer_first:

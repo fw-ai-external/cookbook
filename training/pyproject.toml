@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fireworks-training-cookbook"
 # Promotion owns this version; published metadata is synchronized back to staging.
-version = "2026.12.18.1"
+version = "2026.12.17.1"
 description = "Training recipes and utilities for the Fireworks Training API"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -151,12 +151,6 @@ packages = [
     "training.renderer.tito._vendored.deepseek_v4",
     "training.renderer.tito._vendored.deepseek_v41",
     "training.renderer.tito._vendored.kimi_k31",
-    "training.renderer.verifier",
-    "training.renderer.verifier.utils",
-    "training.tests",
-    "training.tests.e2e",
-    "training.tests.smoke_test",
-    "training.tests.unit",
     "training.tito",
     "training.utils",
     "training.utils.distillation",
@@ -189,7 +183,6 @@ packages = [
 "training.examples.distillation.serverless_k3_privileged" = ["data/gsm8k_privileged.jsonl", "data/gsm8k_200.jsonl"]
 "training.examples.archive.countdown" = ["data/countdown_train.jsonl"]
 "training.examples.archive.eval_protocol_chat" = ["train.jsonl"]
-"training.tests" = ["fixtures/tito_qwen35_complete_length.json"]
 
 [tool.uv]
 
@@ -215,7 +208,7 @@ constraint-dependencies = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["training/tests"]
+testpaths = ["tests"]
 markers = [
     "e2e: tests that hit remote Fireworks infrastructure",
     "timeout: per-test timeout budget",

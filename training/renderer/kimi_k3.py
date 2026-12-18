@@ -591,7 +591,6 @@ class KimiK3Renderer(Renderer):
     """Whole-conversation K3 renderer backed by the tokenizer's Python encoder."""
 
     supports_streaming = True
-    supports_per_message_rendering = False
     _preserves_explicit_empty_system_with_tools = True
     # Hooks for encoder revisions of the same XTML protocol (see kimi_k31.py).
     _options_cls: type[KimiK3RenderOptions] = KimiK3RenderOptions

@@ -16,8 +16,7 @@ import tokenizers as tokenizers_lib
 import training.utils.tokenizers as tokenizers
 from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 from huggingface_hub.utils import hf_raise_for_status
-from training.renderer.verifier.utils import hf_parity
-from training.renderer.verifier.utils import tokenizer as verifier_tokenizers
+from training.tests.unit import hf_parity
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 
@@ -104,7 +103,7 @@ def test_load_mistral_tokenizer_uses_upstream_regex_fix(monkeypatch):
     assert captured["kwargs"]["fix_mistral_regex"] is True
 
 
-def test_verifier_tokenizer_paths_repair_mistral_model(monkeypatch):
+def test_parity_tokenizer_repairs_mistral_model(monkeypatch):
     captured: dict = {}
     monkeypatch.setenv("HF_TOKEN", "test-token")
 
@@ -118,13 +117,6 @@ def test_verifier_tokenizer_paths_repair_mistral_model(monkeypatch):
         fake_from_pretrained,
     )
 
-    verifier_tokenizers.load_tokenizer(
-        "mistralai/Mistral-Small-24B-Instruct-2501",
-    )
-
-    assert captured["kwargs"]["fix_mistral_regex"] is True
-
-    captured.clear()
     hf_parity._load_tokenizer.cache_clear()
     try:
         hf_parity._load_tokenizer(

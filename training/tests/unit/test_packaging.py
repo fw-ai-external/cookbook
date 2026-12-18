@@ -8,7 +8,7 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_setuptools_package_list_covers_every_python_module_directory() -> None:
+def test_setuptools_packages_runtime_and_examples_without_tests() -> None:
     """Keep explicit sdist-safe discovery synchronized with cookbook source."""
     with (PACKAGE_ROOT / "pyproject.toml").open("rb") as file:
         configured = set(tomllib.load(file)["tool"]["setuptools"]["packages"])
@@ -16,6 +16,8 @@ def test_setuptools_package_list_covers_every_python_module_directory() -> None:
     discovered = {"training"}
     for path in PACKAGE_ROOT.rglob("*.py"):
         relative_parent = path.parent.relative_to(PACKAGE_ROOT)
+        if relative_parent.parts[:1] == ("tests",):
+            continue
         if any(
             part.startswith(".")
             or part in {"build", "dist", "site-packages", "venv", "__pycache__"}

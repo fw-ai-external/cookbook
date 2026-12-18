@@ -245,13 +245,11 @@ def _parallel_tool_messages(
 def test_registered_glm53_renderer(tokenizer, renderer):
     assert type(renderer).__name__ == "GLM53Renderer"
     assert renderer.has_extension_property is True
-    assert renderer.supports_per_message_rendering is False
 
 
 def test_registered_glm53_flash_renderer(flash_tokenizer, flash_renderer):
     assert type(flash_renderer).__name__ == "GLM53FlashRenderer"
     assert flash_renderer.has_extension_property is True
-    assert flash_renderer.supports_per_message_rendering is False
     assert flash_renderer.image_placeholder_token_id == int(flash_tokenizer.convert_tokens_to_ids("<|image|>"))
     assert flash_renderer._begin_of_image_token_id == int(flash_tokenizer.convert_tokens_to_ids("<|begin_of_image|>"))
     assert flash_renderer._end_of_image_token_id == int(flash_tokenizer.convert_tokens_to_ids("<|end_of_image|>"))

@@ -624,8 +624,7 @@ RENDERER_MATRIX: list[RendererCase] = [
     # renderer-vs-template divergence to xfail here. The previously tracked
     # extra '\n' after <think> is a renderer-vs-DEPLOYED-MODEL divergence
     # (live probe against accounts/fireworks/models/minimax-m2p7), not a
-    # renderer-vs-template one, and CPU HF parity cannot observe it; it is
-    # tracked out-of-band (renderer-verifier-findings.md / live probe).
+    # renderer-vs-template one. CPU HF parity cannot observe it.
     # Any structural scenarios that DO diverge from the template (e.g.
     # leading-newline, consecutive-system, developer role) are mapped
     # per-(renderer, scenario) in the divergence maps

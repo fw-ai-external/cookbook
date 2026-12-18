@@ -28,8 +28,7 @@ flattening tokens by hand.
 
 ## 2. Training-mechanics invariants
 
-The verifier's audit table tags every token with a `provenance`. The
-loss-weight assignment must respect:
+Check each token against its intended loss weight.
 
 | Provenance | Weight should be |
 |---|---|
@@ -41,10 +40,6 @@ The one sanctioned exception: `stop_overlap` weight=1 when the model
 is trained to emit a next-role tag as its stop signal (GLM5's pattern
 — `<|user|>` weight=1 at the end of a trainable assistant turn so SFT
 teaches the model when to stop).
-
-Violating these invariants is what the verifier's amber-rule flags
-catch. Sometimes the violation is intentional (stop_overlap);
-sometimes it's a bug. The verifier highlights the row; humans decide.
 
 ## 3. Common shape decisions (with examples in the tree)
 
@@ -213,16 +208,8 @@ Text-only rows can use a tokenizer-only checkpoint.
    row and remove it from that set. Put renderer-specific branches the shared
    scenarios cannot express in a focused test such as
    `training/tests/unit/test_renderer_hf_parity.py`.
-5. **Smoke-test live in the GUI.** From the repository root run
-   `FIREWORKS_API_KEY=... python -m training.renderer.verifier.serve --port 8765`,
-   open <http://localhost:8765/>, pick the renderer, type a chat, and select
-   `Run probe`. The amber-flagged tokens are inspection points; hover for
-   reasons.
-6. **Author a corpus and run triage.** Cover the edge cases that
-   exercise the renderer's surface (empty assistant, multi-turn, tool-call,
-   long content, system-only). Then run the batch triage module described in
-   [renderer verification](renderer-verification.md) and load its session JSON
-   in the GUI.
+5. **Exercise edge cases.** Include empty assistant messages, tool calls,
+   long content and multiple turns in the parity and masking tests.
 
 ## 5. Common gotchas
 
@@ -251,7 +238,7 @@ Text-only rows can use a tokenizer-only checkpoint.
 ## 6. See also
 
 - [`renderer-verification.md`](renderer-verification.md) — how to validate the
-  renderer against the live Fireworks gateway and upstream HF chat template.
+  renderer against the upstream HF chat template.
 - `training/renderer/glm5.py`, `training/renderer/minimax_m2.py`,
   `training/renderer/gemma4.py` — concrete implementations covering
   next-role-tag stop, EOS-stop, and multimodal respectively.

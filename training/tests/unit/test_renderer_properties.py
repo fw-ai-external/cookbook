@@ -53,8 +53,8 @@ import training.renderer  # noqa: F401
 from training.renderer import Renderer, get_renderer
 from training.renderer._tokenizer_utils import _get_hf_tokenizer
 from training.renderer.tokenizer import Tokenizer, get_tokenizer
-from training.renderer.verifier.utils import hf_parity
-from training.renderer.verifier.utils.hf_parity import (
+from training.tests.unit import hf_parity
+from training.tests.unit.hf_parity import (
     compare_renderer_to_hf,
     format_divergence,
 )

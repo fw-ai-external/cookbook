@@ -5,7 +5,7 @@ Five standalone scripts live in `training/examples/tools/`. Each does one operat
 Renderer work is part of the canonical training skill:
 
 - [`renderer.md`](renderer.md) — implementing a new renderer.
-- [`renderer-verification.md`](renderer-verification.md) — validating a renderer against the live gateway and the upstream HF chat template.
+- [`renderer-verification.md`](renderer-verification.md) — validating a renderer against the upstream HF chat template.
 
 ## `promote_checkpoint.py`
 

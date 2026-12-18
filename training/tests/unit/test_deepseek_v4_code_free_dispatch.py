@@ -321,7 +321,7 @@ def unidentified_v4_dir(official_dir: Path, tmp_path: Path) -> tuple[Path, Any]:
 def test_hf_parity_v4_renderer_context_blocks_unidentified_artifact_code(
     unidentified_v4_dir: tuple[Path, Any], tmp_path: Path, revision: str | None, caller_trust: bool | None
 ) -> None:
-    from training.renderer.verifier.utils import hf_parity
+    from training.tests.unit import hf_parity
 
     directory, original = unidentified_v4_dir
     # V4 uses a repository encoder instead of a Jinja oracle. Capture the
@@ -370,61 +370,11 @@ def test_unpickle_v4_renderer_blocks_unidentified_artifact_code(
     assert restored.build_generation_prompt(messages) == baseline
 
 
-def test_verifier_ui_v4_context_blocks_unidentified_artifact_code(
-    unidentified_v4_dir: tuple[Path, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from training.renderer.verifier import serve
-
-    directory, original = unidentified_v4_dir
-    marker = _write_canary(directory, tmp_path / "ui_executed")
-    monkeypatch.setattr(serve, "resolve_dispatch", lambda **kwargs: ("test-model", "test"))
-    monkeypatch.setattr(serve, "_client", lambda *args: None)
-    monkeypatch.setattr(serve, "run_probe", lambda **kwargs: kwargs)
-    result = serve._run_one_probe({"renderer": "deepseek_v4", "tokenizer_model": str(directory), "messages": []})
-    assert not marker.exists(), "Verifier UI must pass known V4 context before loading artifact data"
-    _assert_battery_equal(result["tokenizer"], original)
-
-
-@pytest.mark.parametrize("entrypoint", ["cli", "triage"])
-def test_verifier_cli_tokenizer_retains_v4_policy(
-    unidentified_v4_dir: tuple[Path, Any], tmp_path: Path, entrypoint: str
-) -> None:
-    from training.renderer.verifier import cli, triage
-
-    directory, original = unidentified_v4_dir
-    marker = _write_canary(directory, tmp_path / "cli_executed")
-    loader = (cli if entrypoint == "cli" else triage)._build_tokenizer
-    tokenizer = loader(str(directory), renderer_name="deepseek_v4")
-    assert not marker.exists()
-    _assert_battery_equal(tokenizer, original)
-
-
-def test_verifier_cache_cannot_reuse_other_renderer_remote_code(
-    unidentified_v4_dir: tuple[Path, Any], tmp_path: Path
-) -> None:
-    from training.renderer.verifier import serve
-
-    directory, original = unidentified_v4_dir
-    marker = _write_canary(directory, tmp_path / "cache_executed")
-    # The next model is held: explicitly preserve its existing permissive
-    # policy, then prove its cached object cannot cross into the V4 context.
-    custom_tokenizer = serve._tokenizer(str(directory), renderer_name="qwen3")
-    assert marker.exists()
-    marker.unlink()
-    code_free_tokenizer = serve._tokenizer(str(directory), renderer_name="deepseek_v4")
-    assert not marker.exists()
-    assert type(code_free_tokenizer) is type(original)
-    assert code_free_tokenizer is not custom_tokenizer
-    _assert_battery_equal(code_free_tokenizer, original)
-
-
-@pytest.mark.parametrize("loader_name", ["renderer", "verifier"])
 def test_processor_v4_context_overrides_environment_opt_in(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loader_name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from transformers.models.auto.image_processing_auto import AutoImageProcessor
     from training.renderer import _image_processing_utils
-    from training.renderer.verifier.utils import tokenizer as verifier_tokenizers
 
     calls = []
     processor = object()
@@ -437,12 +387,7 @@ def test_processor_v4_context_overrides_environment_opt_in(
     monkeypatch.setattr(AutoImageProcessor, "from_pretrained", capture)
     # V4 is text-only: this verifies the dormant processor sink's policy,
     # not a claim of supported V4 vision functionality or an image-code repro.
-    loader = (
-        _image_processing_utils.get_image_processor
-        if loader_name == "renderer"
-        else verifier_tokenizers.load_image_processor
-    )
-    assert loader(str(tmp_path), renderer_name="deepseek_v4") is processor
+    assert _image_processing_utils.get_image_processor(str(tmp_path), renderer_name="deepseek_v4") is processor
     assert calls[0][1]["trust_remote_code"] is False
 
 
@@ -513,25 +458,7 @@ def test_renderer_get_tokenizer_family_named_hostile_dir_policies(official_dir: 
     _assert_battery_equal(tokenizer, original)
 
 
-def test_verifier_load_tokenizer_family_named_hostile_dir_policies(official_dir: Path, tmp_path: Path) -> None:
-    """verifier load_tokenizer: permissive without context; code-free under an
-    explicit deepseek_v4 renderer selection. Same module-cache hazard as the
-    renderer case: the restricted class must be stock, not just token-equal."""
-    from training.renderer.verifier.utils.tokenizer import load_tokenizer as verifier_load_tokenizer
-
-    directory, marker, original = _family_named_hostile_dir(official_dir, tmp_path, "deepseek-v4-flash-0731-copy")
-    verifier_load_tokenizer(str(directory))
-    assert marker.exists(), "verifier path without context keeps the legacy default"
-    marker.unlink()
-    tokenizer = verifier_load_tokenizer(str(directory), renderer_name="deepseek_v4")
-    assert not marker.exists(), "explicit deepseek_v4 renderer must restrict the verifier load"
-    assert type(tokenizer).__module__.startswith(
-        "transformers."
-    ), f"restricted load must return the stock class, got {type(tokenizer).__module__}"
-    _assert_battery_equal(tokenizer, original)
-
-
-@pytest.mark.parametrize("loader_name", ["cookbook", "renderer", "verifier"])
+@pytest.mark.parametrize("loader_name", ["cookbook", "renderer"])
 def test_nested_tokenizer_directory_keeps_selected_v4_context(
     official_dir: Path, tmp_path: Path, loader_name: str
 ) -> None:
@@ -546,14 +473,10 @@ def test_nested_tokenizer_directory_keeps_selected_v4_context(
         tokenizer = cookbook_tokenizers.load_tokenizer(
             str(nested), base_model="accounts/fireworks/models/deepseek-v4-flash-0731"
         )
-    elif loader_name == "renderer":
+    else:
         tokenizer = _tokenizer_utils.get_tokenizer(
             str(nested), base_model="accounts/fireworks/models/deepseek-v4-flash-0731"
         )
-    else:
-        from training.renderer.verifier.utils.tokenizer import load_tokenizer as verifier_load_tokenizer
-
-        tokenizer = verifier_load_tokenizer(str(nested), renderer_name="deepseek_v4")
     assert not marker.exists(), "selected V4 context must restrict a tokenizer subdirectory"
     _assert_battery_equal(tokenizer, original)
 
@@ -685,13 +608,12 @@ def _processor_parity(loaded: Any, directory: Path) -> None:
 
 
 @pytest.mark.parametrize("model_type", ["deepseek_v41", "qwen3", "llama", "new_model_family"])
-@pytest.mark.parametrize("boundary", ["renderer", "verifier", "supervised"])
+@pytest.mark.parametrize("boundary", ["renderer", "supervised"])
 def test_reviewed_tokenizer_bytes_block_foreign_processor_code(
     official_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_type: str, boundary: str
 ) -> None:
     # lazy: these real processor boundaries need the optional vision dependencies.
     from training.renderer import _image_processing_utils
-    from training.renderer.verifier.utils import tokenizer as verifier_tokenizers
     from training.utils import supervised
 
     directory, _tok_marker, proc_marker = _processor_hostile_bundle(official_dir, tmp_path, "shared-bytes")
@@ -700,8 +622,6 @@ def test_reviewed_tokenizer_bytes_block_foreign_processor_code(
     monkeypatch.setenv("HF_TRUST_REMOTE_CODE", "1")
     if boundary == "renderer":
         processor = _image_processing_utils.get_image_processor(str(directory), renderer_name="qwen3_vl")
-    elif boundary == "verifier":
-        processor = verifier_tokenizers.load_image_processor(str(directory), renderer_name="qwen3_vl")
     else:
         processor = supervised._get_image_processor_with_remote_code_default(str(directory), renderer_name="qwen3_vl")
     assert not proc_marker.exists()

@@ -317,7 +317,6 @@ def _replace_reasoning_effort(text: str) -> str:
 class MuseGlimmerRenderer(DisaggregateMultiTurnMixin, Renderer):
     """Whole-conversation-aware port of the Muse Glimmer Jinja template."""
 
-    supports_per_message_rendering = False
     _preserves_explicit_empty_system_with_tools = True
     _preserves_openai_protocol_fields = True
 
