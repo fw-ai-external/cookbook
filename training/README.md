@@ -36,7 +36,6 @@ examples/             Task code + one recipe call; no loop logic
   harbor_rl/          Sandboxed agentic RL: tasks/ × harnesses/ over tito/
   tools/              Standalone checkpoint, promotion and trainer utilities
   archive/            Deprecated examples, kept importable; do not extend
-case-studies/         End-to-end notebooks (data -> eval -> train -> eval)
 renderer/             Chat renderers
 datasets/             Lightweight dataset validation and image geometry checks
 tests/                Unit and smoke tests
@@ -83,37 +82,7 @@ Reference setup and scoring stay outside both stock loops.
 
 ## Case studies
 
-Self-contained, runnable notebooks in [`case-studies/`](case-studies/) — each takes one real problem end-to-end (**build data -> evaluate the base model -> fine-tune -> evaluate again and measure the improvement**). These run on the **Fireworks Python SDK** (`fireworks-ai`) plus the [eval-protocol](https://github.com/eval-protocol/python-sdk) framework — no `firectl` required. Most need no cookbook training loop either; `embedding_support_search` is the exception, since it drives [`recipes/embedding_loop.py`](recipes/embedding_loop.py) directly.
-
-| Case study | Technique | Dataset | "Customer problem" | Open |
-| --- | --- | --- | --- | --- |
-| [sft_prompt_router](case-studies/sft_prompt_router) | Text SFT / classification (Python SDK), dedicated + serverless | Prompt-Routing-Dataset | Route prompts to a small vs big model (multi-field classifier) | dedicated [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fw-ai-external/cookbook/blob/main/training/case-studies/sft_prompt_router/prompt_router_dedicated.ipynb) · serverless [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fw-ai-external/cookbook/blob/main/training/case-studies/sft_prompt_router/prompt_router_serverless.ipynb) |
-| [sft_cord_receipts](case-studies/sft_cord_receipts) | Vision SFT (Python SDK) | CORD receipts | Teach the model a new structured-output task | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fw-ai-external/cookbook/blob/main/training/case-studies/sft_cord_receipts/cord_receipt_sft_sdk.ipynb) |
-| [dpo_style](case-studies/dpo_style) | DPO (Python SDK) | HelpSteer3 | "Write the way we write" (style/quality preferences) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fw-ai-external/cookbook/blob/main/training/case-studies/dpo_style/dpo_helpsteer3_sdk.ipynb) |
-| [reasoning_rl](case-studies/reasoning_rl) | GRPO via Training API (the legacy managed RFT notebook no longer runs) | GSM8K | Improve step-by-step reasoning | [deepmath](examples/rl/deepmath/) |
-| [embedding_support_search](case-studies/embedding_support_search) | Contrastive embedding fine-tuning (`embedding_loop` recipe) | Airbnb Help Center scenarios | Retrieve the help article that *governs* a situation, not the one that sounds like it | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fw-ai-external/cookbook/blob/main/training/case-studies/embedding_support_search/airbnb_policy_embedding.ipynb) |
-| [agentic_rl_text2sql](case-studies/agentic_rl_text2sql) | Serverless tool-calling GRPO (Training API SDK) | BIRD text-to-SQL | Train a multi-turn tool-calling SQL agent; evaluate on unseen (out-of-distribution) databases | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fw-ai-external/cookbook/blob/main/training/case-studies/agentic_rl_text2sql/sql_agent_rl_loop.ipynb) |
-| [sft_bfcl_toolcalls](case-studies/sft_bfcl_toolcalls) | SFT on the Training API: serverless and dedicated compared (Python SDK) | xLAM function-calling-60k + xlam-irrelevance-7.5k, scored on BFCL V4 non-live | Fix tool-call emission/abstention on a public benchmark, not a metric we invented | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fw-ai-external/cookbook/blob/main/training/case-studies/sft_bfcl_toolcalls/bfcl_toolcall_sft.ipynb) |
-| [multilora_fleet](case-studies/multilora_fleet) | LoRA SFT + multi-LoRA serving (Python SDK) | MASSIVE (51 locales) | One deployment, a per-tenant specialist for every locale | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fw-ai-external/cookbook/blob/main/training/case-studies/multilora_fleet/multilora_fleet.ipynb) |
-| [grpo_countdown](case-studies/grpo_countdown) | Serverless non-agentic GRPO (Training API SDK) | TinyZero Countdown | Own the single-turn GRPO loop on serverless; same algorithm as a dedicated config swap | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fw-ai-external/cookbook/blob/main/training/case-studies/grpo_countdown/countdown_grpo.ipynb) |
-
-**Setup.** Follow the [Fireworks quickstart](https://docs.fireworks.ai/getting-started/quickstart) and install the Cookbook with
-`uv pip install -e '.[eval]'`. Check each case study for additional dependencies.
-Training and deployment cells create billable resources.
-
-## Open Weight Room
-
-[Open Weight Room case studies](case-studies/README.md) explore changes in model behavior through small adapters: concise answers, editing, output constraints, writing style, visual design, and clarification before acting. Each study includes recorded evidence and explains its evaluation limits. Training walkthroughs and recorded-results analyses are labeled separately.
-
-| Study | Focus | Entry point |
-| --- | --- | --- |
-| Caveman | Concision with factual checks | [Read the walkthrough](https://nbviewer.org/github/fw-ai-external/cookbook/blob/68750d4980cc8798343c67a49ec5c5b92093499f/training/case-studies/sft_caveman/caveman_sft.ipynb) · [Source](case-studies/sft_caveman/caveman_sft.ipynb) |
-| Humanizer | Preservation and restraint when editing | [SFT walkthrough](case-studies/sft_humanizer/humanizer_walkthrough.ipynb) |
-| E-vasion | Useful answers without the letter e | [SFT + GRPO study](case-studies/lipogram_data/lipogram_demo.ipynb) |
-| Anti-slop | Preference optimization and reward tradeoffs | [DPO walkthrough](case-studies/dpo_antislop/dpo_glm53_flash.ipynb) |
-| Taste | Visual preference versus functionality | [Recorded comparison](case-studies/ui_design/taste_walkthrough.ipynb) |
-| Ask Before Acting | Clarification in simulated tasks | [RL walkthrough](case-studies/rl_ask_before_acting/ask_before_acting_walkthrough.ipynb) |
-| Skill to weights | Move a skill file into LoRA weights, then SMI | [Example](examples/skill_to_weights/README.md) |
+See the [separate training case studies](../case-studies/training/README.md) for end-to-end notebooks and recorded results.
 
 ## Getting started
 

@@ -5,20 +5,8 @@ name: Skills Validate
 
 on:
   pull_request:
-    paths:
-      - "skills/**"
-      - ".claude-plugin/**"
-      - ".codex-plugin/**"
-      - "training/recipes/**"
-      - "training/examples/**"
   push:
     branches: [main]
-    paths:
-      - "skills/**"
-      - ".claude-plugin/**"
-      - ".codex-plugin/**"
-      - "training/recipes/**"
-      - "training/examples/**"
   workflow_dispatch:
 
 permissions:
@@ -34,6 +22,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check archive policy and package direction
+        run: python -m unittest discover -s tests
       - name: Validate skill structure, routing, and links
         run: |
           python skills/validate_skills.py
@@ -41,3 +31,7 @@ jobs:
           python skills/test_check_skills_current.py
           python skills/test_research_configure_handoff.py
           python -m unittest skills.configure.tests.test_cost_estimation_contract -v
+      - name: Check independent training wheels and offline data restoration
+        run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/dist" ./training ./case-studies/training
+          python tests/verify_study_wheels.py "$RUNNER_TEMP/dist"

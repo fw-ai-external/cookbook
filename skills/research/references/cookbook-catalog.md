@@ -9,7 +9,7 @@ Cookbook root: `training/`. Live table: [`training/README.md`](https://github.co
 For greenfield users, offer the starter menu in `starter-jobs.md` before
 walking the full catalog interview.
 
-## Tier 1 — Case studies (`training/case-studies/`)
+## Tier 1 — Case studies (`case-studies/training/`)
 
 End-to-end notebooks with eval. See `case-studies.md` for slugs and match rules.
 

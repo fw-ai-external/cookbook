@@ -2,7 +2,7 @@
 
 Worked examples for inference, retrieval, and coding-agent workflows on Fireworks.
 These applications are separate from the installable `fireworks-training-cookbook`
-package and the training notebooks under [`training/case-studies`](../training/case-studies).
+package and the [training case studies](training/README.md), distributed as `fireworks-training-case-studies`.
 
 - [Advisor](advisor/README.md): add a critique-only frontier reviewer to a coding
   agent running on Fireworks.

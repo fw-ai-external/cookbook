@@ -34,7 +34,7 @@ built on the [Fireworks Python SDK](https://github.com/fw-ai-external/python-sdk
 
 - `training/`: the installable package (`fireworks-training-cookbook`).
   `recipes/` holds the training loops, `utils/` the shared pieces, `examples/`
-  task code that calls a recipe, `case-studies/` end-to-end notebooks, and
+  task code that calls a recipe, and
   `tests/` the unit and smoke tests.
 - `skills/`: agent skills, packaged by `.claude-plugin/` and `.codex-plugin/`
   (Codex reads the version from its `plugin.json`; Claude Code's has none,
@@ -42,7 +42,8 @@ built on the [Fireworks Python SDK](https://github.com/fw-ai-external/python-sdk
 - `llms.txt`: canonical doc links for LLM readers.
 - `case-studies/`: inference, retrieval, and coding-agent applications with
   their own prerequisites. These are separate from the installable training
-  package and its `training/case-studies/` notebooks.
+  package. The independent `case-studies/training/` wheel depends on the Cookbook.
+  Keep all study code and tests outside `training/`.
 - `eval/`: evaluation packages, separate from the Training API cookbook.
 
 ## Setup and checks
@@ -131,3 +132,11 @@ Training jobs, deployments, and sampling cost money on the account behind
 `FIREWORKS_API_KEY`. Show the user the plan and cost and get approval before
 creating anything, never print or log the key, and only delete resources your
 session created. The configure skill covers the full flow.
+
+## Case-study contributions
+
+Never add, upload or replace ZIPs, tarballs, compressed datasets, wheels or
+other archives in the repository. Keep new data in versioned external storage
+and record its URL, SHA-256, license and retrieval instructions. Only the six
+existing v2 study ZIPs are grandfathered. Run `python -m unittest discover -s tests`
+from the Cookbook repository root before submitting changes.

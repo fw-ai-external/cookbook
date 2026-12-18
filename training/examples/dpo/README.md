@@ -32,7 +32,7 @@ DPO reference, scores every pair against it once, then trains with
 `L = -log sigmoid(beta * [(pi_chosen - ref_chosen) - (pi_rejected - ref_rejected)])`.
 
 For a hand-written version of the same loop, step by step, see the
-[`dpo_serverless` case study](../../case-studies/dpo_serverless/README.md).
+[`dpo_serverless` case study](../../../case-studies/training/dpo_serverless/README.md).
 
 ## The data
 
