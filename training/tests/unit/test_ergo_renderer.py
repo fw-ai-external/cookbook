@@ -11,7 +11,7 @@ import pytest
 from training.renderer import ToolCall, get_renderer
 from training.renderer.errors import RendererError
 from training.renderer.model_selection import local_declared_renderer
-from training.renderer.verifier.utils.hf_parity import compare_renderer_to_hf, format_divergence
+from training.tests.unit.hf_parity import compare_renderer_to_hf, format_divergence
 from training.tests.unit.renderer_matrix import _ERGO_REVISION, _ERGO_TOKENIZER
 from training.tests.unit.renderer_scenarios import TOOLS
 from training.utils.supervised import resolve_renderer_name

@@ -38,6 +38,9 @@ def main() -> None:
     if INSTALLED_PACKAGE == CHECKOUT_PACKAGE:
         raise RuntimeError("Imported training from the checkout instead of the installed artifact")
 
+    if (INSTALLED_PACKAGE / "tests").exists() or (INSTALLED_PACKAGE / "renderer" / "verifier").exists():
+        raise RuntimeError("The wheel contains test or retired renderer tooling")
+
     modules = [
         "training.renderer._vendored.kimi_k3.encoding_k3",
         "training.renderer.tito._vendored.kimi_k31.encoding_k3",

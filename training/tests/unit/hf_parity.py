@@ -1,25 +1,6 @@
 """CPU-only renderer ↔ HuggingFace chat-template parity check.
 
-This is the second of two probes in the verifier. The first (``probe.py``)
-runs the renderer against a live deployment and records empirical
-provenance per token in a JSON artifact. This module compares the
-renderer against the *upstream* canonical tokenization shipped on
-HuggingFace (``tokenizer.apply_chat_template``) and returns a
-structured result the test harness asserts against.
-
-Why have both:
-
-* Live (probe.py) catches gateway↔renderer drift, real-model emission
-  shape, and weight intent vs empirical provenance. It needs a
-  deployment.
-* CPU (this module) catches renderer↔upstream-HF drift independently
-  of any serving stack. No deployment, runs every PR. With both
-  layers, a "live FAIL" can be triaged into "renderer is wrong" vs
-  "gateway is stale" by reading the CPU result.
-
-The output is a small dict, not a JSON artifact — assertion-style
-output keeps CPU tests in their natural shape (pytest failures with a
-clear first-divergence message).
+Compare renderer tokens with the upstream chat template and report the first difference.
 """
 
 from __future__ import annotations
@@ -94,7 +75,7 @@ def _load_tokenizer(
             tokenizer_model,
             revision=tokenizer_revision,
             # Registered thinking-history renderers pass their reviewed
-            # policy explicitly. Keep the historical verifier default for
+            # policy explicitly. Keep the historical default for
             # unrelated pinned cases that predate the capability registry.
             # Reviewed DeepSeek V4/V4.1 data ships no remote code, so
             # it is always code-free: False resolves the identical class and

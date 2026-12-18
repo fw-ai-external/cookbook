@@ -17,7 +17,6 @@ from training import tokenizer_identity
 from training.renderer import get_renderer
 from training.renderer._image_processing_utils import get_image_processor
 from training.renderer.tokenizer import get_tokenizer
-from training.renderer.verifier.utils.tokenizer import load_image_processor
 from training.utils.supervised import (
     build_tool_prefixed_messages,
     normalize_messages,
@@ -98,8 +97,7 @@ def test_release_code_free_boundaries_and_saved_reload(
 
     monkeypatch.setattr(AutoImageProcessor, "from_pretrained", processor)
     assert get_image_processor(str(staged), base_model=f"zai-org/{name}") is stock
-    assert load_image_processor(str(staged), renderer_name=SOURCES[name][1]) is stock
-    assert processor_calls == [False, False]
+    assert processor_calls == [False]
     saved = tmp_path / "saved"
     stock.save_pretrained(saved)
     saved_config = json.loads((saved / "tokenizer_config.json").read_text())

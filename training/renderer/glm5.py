@@ -1106,11 +1106,6 @@ class GLM53Renderer(GLMMoeDsaRenderer):
     consecutive tool results by their preceding assistant tool-call IDs.
     """
 
-    # Tool-result ordering depends on the surrounding consecutive block, so a
-    # verifier cannot reconstruct the whole render by calling render_message
-    # independently for each message.
-    supports_per_message_rendering = False
-
     # GLM-5.3's template adds the Low tier GLM-5.2 lacks; the rest of the
     # vocabulary is unchanged.
     _EFFORT_TIERS: Mapping[str, str] = {

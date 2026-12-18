@@ -30,7 +30,7 @@ from training.renderer.kimi_k3 import (
 )
 from training.renderer.kimi_k3 import _vendored_encoder as _k3_vendored_encoder
 from training.renderer.tito import kimi_k31 as _tito_kimi_k31
-from training.renderer.verifier.utils import hf_parity
+from training.tests.unit import hf_parity
 from training.tokenizer_identity import (
     is_kimi_k3_k31_model_name,
     is_kimi_k3_k31_tokenizer_source,

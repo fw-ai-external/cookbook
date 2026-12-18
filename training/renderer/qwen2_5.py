@@ -176,7 +176,6 @@ class _TraceBuilder:
 class Qwen2_5Renderer(Renderer):
     """Whole-conversation renderer for the Fireworks Qwen2.5 V1 contract."""
 
-    supports_per_message_rendering = False
     _preserves_explicit_empty_system_with_tools = True
 
     @property

@@ -14,7 +14,7 @@ from training.renderer.base import ParseTermination, ToolCall, TrainOnWhat, get_
 from training.renderer.beam import BeamRenderer
 from training.utils.supervised import normalize_messages, resolve_renderer_name
 from training.utils.tokenizers import load_tokenizer
-from training.renderer.verifier.utils.hf_parity import _load_tokenizer
+from training.tests.unit.hf_parity import _load_tokenizer
 
 MODEL = "reflection/Beam-1.0-501B-A23B-NVFP4"
 REVISION = "f8ecac0e16045babf60156f6ba996a77fcb48cf9"

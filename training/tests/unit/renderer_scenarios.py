@@ -20,7 +20,7 @@ Design intent / tradeoffs:
   rendered on both sides — the HF reference receives ``tools=`` and the
   renderer receives the block from
   ``create_conversation_prefix_with_tools`` (see
-  ``renderer.verifier.utils.hf_parity``) — so a renderer that serializes a
+  ``tests.unit.hf_parity``) — so a renderer that serializes a
   tool declaration or a chain-of-thought differently from its own template
   is a divergence we surface (as a tracked ``xfail``), not one we hide by
   exempting the scenario shape. ``tools`` on a scenario names the
