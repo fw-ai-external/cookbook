@@ -1,74 +1,55 @@
-"""E2E test for SFT training on qwen3-30b-a3b.
-
-Creates a real RLOR trainer job, trains SFT on a small synthetic chat dataset,
-and verifies metrics. No deployment or weight sync.
-
-Requires:
-  FIREWORKS_API_KEY     -- API key with training access
-  FIREWORKS_BASE_URL    -- optional (defaults to "https://api.fireworks.ai")
-"""
+"""Train two SFT steps on a dedicated trainer without a deployment."""
 
 from __future__ import annotations
 
-import os
 import json
-import tempfile
+from pathlib import Path
 
 import pytest
 
-from training.utils import TrainerConfig, DeployConfig
 from training.recipes.sft_loop import Config, main
-
-
-def _make_chat_dataset(path: str, num_examples: int = 10) -> None:
-    """Generate a synthetic chat dataset for testing."""
-    with open(path, "w") as f:
-        for i in range(num_examples):
-            row = {
-                "messages": [
-                    {"role": "user", "content": f"What is {i} times 2?"},
-                    {"role": "assistant", "content": f"The answer is {i * 2}."},
-                ]
-            }
-            f.write(json.dumps(row) + "\n")
+from training.utils import TrainerConfig
 
 
 @pytest.mark.e2e
 @pytest.mark.timeout(3600)
 class TestSFTE2E:
-    """SFT training on qwen3-30b-a3b -- trainer only, no deployment."""
-
     def test_sft_trains_several_steps(
         self,
+        tmp_path: Path,
         sdk_managers,
         e2e_model,
+        e2e_tokenizer_model,
+        e2e_training_shape,
+        port_lora_rank,
         custom_image_tag,
-    ):
-        rlor_mgr, deploy_mgr = sdk_managers
+    ) -> None:
+        dataset = tmp_path / "train.jsonl"
+        with dataset.open("w", encoding="utf-8") as stream:
+            for i in range(2):
+                messages = [
+                    {"role": "user", "content": f"What is {i} times 2?"},
+                    {"role": "assistant", "content": f"The answer is {i * 2}."},
+                ]
+                stream.write(json.dumps({"messages": messages}) + "\n")
 
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
-            dataset_path = f.name
-
-        try:
-            _make_chat_dataset(dataset_path, num_examples=10)
-
-            config = Config(
+        metrics = main(
+            Config(
+                log_path=str(tmp_path / "logs"),
                 base_model=e2e_model,
-                dataset=dataset_path,
-                tokenizer_model="Qwen/Qwen3-30B-A3B",
-                learning_rate=1e-4,
-                epochs=2,
-                max_examples=10,
+                dataset=str(dataset),
+                tokenizer_model=e2e_tokenizer_model,
+                epochs=1,
+                batch_size=1,
+                lora_rank=port_lora_rank,
+                dcp_save_interval=0,
+                save_final_checkpoint=False,
                 trainer=TrainerConfig(
+                    training_shape_id=e2e_training_shape,
                     custom_image_tag=custom_image_tag,
                 ),
-                deployment=DeployConfig(),
             )
+        )
 
-            metrics = main(config)
-
-            assert isinstance(metrics, dict)
-            assert "steps" in metrics
-            assert metrics["steps"] >= 2, "Expected at least 2 optimizer steps"
-        finally:
-            os.unlink(dataset_path)
+        assert metrics["job_id"]
+        assert metrics["steps"] == 2
