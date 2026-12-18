@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from training.utils.phase_tracing import phase_span
+from training.utils.termination import wait_until_done
 from training.utils.rl.common import inference_drift_metrics, sample_train_metrics
 from training.utils.rl.losses import PolicyBatch
 
@@ -70,16 +71,12 @@ async def retain_submission(
 ) -> SubmittedGroup:
     """Retain a worker's native future even when cancellation races submission."""
     worker = asyncio.create_task(submission)
-    cancelled = False
-    try:
-        group = await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        cancelled = True
-        group = await asyncio.shield(worker)
+    cancelled = await wait_until_done(worker)
+    group = worker.result()
     submissions.append(group)
     group.waiter = asyncio.create_task(_wait_one(group))
-    if cancelled:
-        raise asyncio.CancelledError
+    if cancelled is not None:
+        raise cancelled
     return group
 
 
@@ -146,18 +143,14 @@ async def _wait_one(group: SubmittedGroup) -> Any:
 async def drain_groups(submissions: list[SubmittedGroup]) -> list[Any]:
     """Join every submitted request before propagating failure or cancellation."""
 
-    async def join_all() -> list[Any]:
-        return await asyncio.gather(*(group.waiter for group in submissions), return_exceptions=True)
-
-    joined = asyncio.create_task(join_all())
-    try:
-        results = await asyncio.shield(joined)
-    except asyncio.CancelledError:
-        await asyncio.shield(joined)
-        raise
+    joined = asyncio.gather(*(group.waiter for group in submissions), return_exceptions=True)
+    cancelled = await wait_until_done(joined)
+    results = joined.result()
     for result in results:
         if isinstance(result, BaseException):
             raise result
+    if cancelled is not None:
+        raise cancelled
     return results
 
 

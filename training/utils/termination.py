@@ -54,12 +54,27 @@ async def close_in_thread(function: Callable[[], T]) -> T:
     return await _join_task(asyncio.create_task(asyncio.to_thread(function)))
 
 
+async def wait_until_done(worker: asyncio.Future[Any]) -> asyncio.CancelledError | None:
+    """Defer any number of owner cancellations until the worker is terminal.
+
+    asyncio.wait leaves the worker running on cancellation. The caller must
+    retrieve its result and handle the deferred cancellation before returning.
+    """
+    cancelled = None
+    while not worker.done():
+        try:
+            await asyncio.wait((worker,))
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    return cancelled
+
+
 async def _join_task(worker: asyncio.Task[T]) -> T:
-    try:
-        return await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        await asyncio.shield(worker)
-        raise
+    cancelled = await wait_until_done(worker)
+    result = worker.result()
+    if cancelled is not None:
+        raise cancelled
+    return result
 
 
 def _loop_is_running() -> bool:

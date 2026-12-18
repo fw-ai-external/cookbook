@@ -1236,3 +1236,72 @@ def test_metric_capture_is_scoped_across_concurrent_trainer_workers(monkeypatch)
             {"arm": name, "phase": "start", "step": 1},
             {"arm": name, "phase": "worker", "step": 1},
         ]
+
+
+def test_incomplete_retry_waits_for_whole_row_concurrency_after_source_exhaustion() -> None:
+    async def scenario() -> None:
+        second_started = asyncio.Event()
+        release = asyncio.Event()
+        attempts = [0, 0]
+
+        async def first(index: int) -> RolloutRun | None:
+            attempts[index] += 1
+            if attempts[index] == 1 and index == 1:
+                await second_started.wait()
+                return None
+            if attempts[index] > 1:
+                await release.wait()
+            return _rollout_run(float(index))
+
+        async def second(index: int) -> RolloutRun:
+            second_started.set()
+            await release.wait()
+            return _rollout_run(float(index))
+
+        async with _coordinator(
+            [_row(0, run_factory=first), _row(1, run_factory=second)],
+            completions_per_prompt=2,
+            min_group_size=2,
+            max_concurrent_rollouts=3,
+            max_incomplete_group_retries=1,
+        ) as coordinator:
+            await _wait_until(lambda: coordinator.snapshot()["incomplete_group_retries"] == 1)
+            state = coordinator.snapshot()
+            assert state["source_exhausted"]
+            assert state["in_flight_samples"] <= 3
+            assert state["reserved_samples"] == 4
+            release.set()
+            batch = await coordinator.next_batch()
+            assert await _consume(batch) == [1, 1]
+            coordinator.publish(batch)
+            assert coordinator.resolved_rows == 2
+            assert attempts == [2, 2]
+
+    _run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_repeated_cancellation_preserves_trainer_barrier() -> None:
+    async def scenario() -> None:
+        started, release = threading.Event(), threading.Event()
+
+        def worker() -> None:
+            started.set()
+            assert release.wait(timeout=5)
+
+        async with _coordinator([]) as coordinator:
+            operation = asyncio.create_task(coordinator.run_blocking("train_group", worker))
+            try:
+                await _wait_until(started.is_set)
+                for _ in range(3):
+                    operation.cancel()
+                    await asyncio.sleep(0)
+                    assert not operation.done()
+                with pytest.raises(RuntimeError, match="already active"):
+                    await coordinator.run_blocking("optimizer", lambda: None)
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await operation
+            assert await coordinator.run_blocking("optimizer", lambda: 1) == 1
+
+    _run(scenario())

@@ -6,7 +6,7 @@ import asyncio
 import logging
 import random
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Hashable, Iterable
 from dataclasses import dataclass
 from typing import Any, TypeAlias, cast
@@ -196,6 +196,7 @@ class RolloutProducer:
         )
 
         self._in_flight: dict[asyncio.Task[RolloutRun | None], _Draw] = {}
+        self._retry_rows: deque[int] = deque()
         self._pending_rows: OrderedDict[int, _CursorEntry] = OrderedDict()
         self._ordered_callbacks: dict[int, tuple[Callable[[str], None], str]] = {}
         self._batches: dict[int, OptimizerBatch] = {}
@@ -433,7 +434,17 @@ class RolloutProducer:
         return run
 
     def _refill(self) -> int | None:
-        if self._closing or self._failure is not None or self._source_exhausted:
+        if self._closing or self._failure is not None:
+            return None
+        # A retry retains its original staleness reservation, but other rows
+        # may have reused its finished draws. Reacquire a whole row of slots.
+        while self._retry_rows:
+            free = self._concurrency_capacity()
+            if free is not None and free < self._cpp:
+                return 0
+            sequence = self._retry_rows.popleft()
+            self._submit_attempt(sequence, self._pending_rows[sequence].request)
+        if self._source_exhausted:
             return None
         submitted = 0
         while self._ensure_prefetched():
@@ -480,10 +491,10 @@ class RolloutProducer:
         self._next_sequence += 1
         self._pending_rows[sequence] = _CursorEntry(request=request)
         self._stats.rows_submitted += 1
+        self._reserved_samples += self._cpp
         self._submit_attempt(sequence, request)
 
     def _submit_attempt(self, sequence: int, request: RolloutRow) -> None:
-        self._reserved_samples += self._cpp
         for sub_index in range(self._cpp):
             self._assembler.note_started(
                 sequence,
@@ -573,13 +584,13 @@ class RolloutProducer:
         entry = self._pending_rows.get(sequence)
         if entry is None:
             raise RuntimeError(f"row sequence {sequence} is missing")
+        if resolution.pg is None and entry.incomplete_retries < self._max_incomplete_group_retries:
+            entry.incomplete_retries += 1
+            self._stats.incomplete_group_retries += 1
+            self._retry_rows.append(sequence)
+            return
         self._reserved_samples -= self._cpp
         if resolution.pg is None:
-            if entry.incomplete_retries < self._max_incomplete_group_retries:
-                entry.incomplete_retries += 1
-                self._stats.incomplete_group_retries += 1
-                self._submit_attempt(sequence, entry.request)
-                return
             self._reject_row(sequence, reason="none")
             return
         if self._dynamic_filter_fn is not None and not self._dynamic_filter_fn(resolution.pg):
@@ -710,7 +721,7 @@ class RolloutProducer:
         self._fill_batch = None
 
     def _finish_source_if_drained(self) -> None:
-        if not self._source_exhausted or self._in_flight or self._finished:
+        if not self._source_exhausted or self._in_flight or self._retry_rows or self._finished:
             return
         self._seal_fill_batch()
         self._finished = True
