@@ -32,6 +32,7 @@ from typing import Any, Literal
 from fireworks.training import sdk
 
 from training.renderer.base import Message, Renderer
+from training.renderer.muse_glimmer_effort import MUSE_GLIMMER_EFFORT_RENDERERS
 from training.utils.errors import DatasetError
 from training.utils.supervised import build_datum_from_tokens_and_weights
 
@@ -78,11 +79,14 @@ QuestionType = Literal["noul", "choice", "score"]
 # renders reasoning "low" and reads the option logits after an empty, closed to=self
 # turn and the to=user header. The template adds a reasoning line only when the system
 # text has none, so stating it here renders serving's text whatever the renderer default is.
+_MUSE_GLIMMER_DECISION_PROMPT = (
+    "\n\nReasoning strength: low.",
+    " to=self<|message|><|eom|><|start|>assistant to=user<|message|>",
+)
+
 RENDERER_PROMPT_TEXT: Mapping[str, tuple[str, str]] = {
-    "muse_glimmer": (
-        "\n\nReasoning strength: low.",
-        " to=self<|message|><|eom|><|start|>assistant to=user<|message|>",
-    ),
+    "muse_glimmer": _MUSE_GLIMMER_DECISION_PROMPT,
+    **{name: _MUSE_GLIMMER_DECISION_PROMPT for name in MUSE_GLIMMER_EFFORT_RENDERERS},
 }
 
 

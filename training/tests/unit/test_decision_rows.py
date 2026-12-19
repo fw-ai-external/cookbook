@@ -9,6 +9,7 @@ import transformers
 from training.renderer import get_renderer
 from training.renderer.gemma4 import Gemma4Renderer
 from training.renderer.muse_glimmer import MuseGlimmerOptions, MuseGlimmerRenderer
+from training.renderer.muse_glimmer_effort import MUSE_GLIMMER_EFFORT_RENDERERS
 from training.utils.decision import (
     BRANCH_SENTINEL,
     OPTION_CODES,
@@ -224,3 +225,13 @@ def test_option_codes_must_be_distinct_single_tokens(overrides, match) -> None:
     }
     with pytest.raises(DatasetError, match=match):
         decision_datums(row, renderer=renderer, renderer_name="muse_glimmer")
+
+
+@pytest.mark.parametrize("renderer_name", MUSE_GLIMMER_EFFORT_RENDERERS)
+def test_glimmer_effort_aliases_match_base_decision_prompt(renderer_name: str) -> None:
+    base_pairs = decision_datums(ROW, renderer=_glimmer(), renderer_name="muse_glimmer")
+    alias_renderer = get_renderer(renderer_name, _GlimmerTokenizer(), model_name=_GLIMMER_REPO)
+    alias_pairs = decision_datums(ROW, renderer=alias_renderer, renderer_name=renderer_name)
+    assert [datum.model_input.to_ints() for _, datum in alias_pairs] == [
+        datum.model_input.to_ints() for _, datum in base_pairs
+    ]
