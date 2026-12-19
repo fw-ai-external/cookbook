@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pickle
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +11,8 @@ from fireworks.training import sdk
 from fireworks.training.sdk._core._compat import model_dump
 from fireworks.training.sdk._core.lib._pydantic_conv import to_pydantic_request
 from jinja2.exceptions import TemplateError
-from training.renderer import RendererError
+from training.renderer import RendererError, get_renderer
+from training.renderer import _tokenizer_utils
 from training.renderer.muse_glimmer import (
     _TOOL_ARGUMENT_ERROR,
     MuseGlimmerImageTokenCounter,
@@ -21,6 +23,12 @@ from training.renderer.muse_glimmer import (
     _render_atem,
     _render_tool_defs,
 )
+from training.renderer.muse_glimmer_effort import (
+    MUSE_GLIMMER_EFFORT_RENDERERS,
+    MUSE_GLIMMER_REASONING_STRENGTHS,
+    load_image_token_counter,
+)
+from training.renderer.plugins import renderer_image_processor_loader
 from training.tests.unit.renderer_multimodal_contract import MultimodalRendererContractTests
 from training.utils.rl.agent.openai import CookbookTurnRenderer
 from training.utils.rl.rollout.renderer import (
@@ -30,6 +38,8 @@ from training.utils.supervised import (
     build_tool_prefixed_messages,
     normalize_messages,
     render_messages_to_datum,
+    renderer_supports_images,
+    renderer_supports_tool_images,
     resolve_renderer_name,
 )
 
@@ -641,3 +651,79 @@ class TestMuseGlimmerMultimodalContracts(MultimodalRendererContractTests):
     def load_image_renderer(self, case):
         renderer = MuseGlimmerRenderer(_Tokenizer(), image_processor=MuseGlimmerImageTokenCounter())
         return renderer.tokenizer, renderer, _Tokenizer._special["<|patch|>"]
+
+
+@pytest.mark.parametrize(
+    ("name", "strength"),
+    list(zip(MUSE_GLIMMER_EFFORT_RENDERERS, MUSE_GLIMMER_REASONING_STRENGTHS, strict=True)),
+)
+def test_effort_names_pin_reasoning_strength_and_allow_explicit_system_override(
+    name: str,
+    strength: str,
+) -> None:
+    renderer = get_renderer(name, _Tokenizer(), model_name="meta-models/Muse-Glimmer-30B")
+    assert isinstance(renderer, MuseGlimmerRenderer)
+    assert renderer.options.reasoning_strength == strength
+
+    actual = _render(renderer, [{"role": "user", "content": "hi"}])
+    assert f"Reasoning strength: {strength}." in actual
+
+    # An explicit Reasoning strength line in the system prompt still wins.
+    override = "medium" if strength != "medium" else "low"
+    overridden = _render(
+        renderer,
+        [
+            {"role": "system", "content": f"Be brief.\n\nReasoning strength: {override}."},
+            {"role": "user", "content": "hi"},
+        ],
+    )
+    assert f"Reasoning strength: {override}." in overridden
+    assert overridden.lower().count("reasoning strength") == 1
+
+
+def test_effort_high_name_matches_default_muse_glimmer() -> None:
+    messages = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hi"}]
+    default_renderer = get_renderer("muse_glimmer", _Tokenizer(), model_name="meta-models/Muse-Glimmer-30B")
+    high_renderer = get_renderer("muse_glimmer_high", _Tokenizer(), model_name="meta-models/Muse-Glimmer-30B")
+    assert default_renderer.build_generation_prompt(messages).to_ints() == (
+        high_renderer.build_generation_prompt(messages).to_ints()
+    )
+
+
+@pytest.mark.parametrize("name", MUSE_GLIMMER_EFFORT_RENDERERS)
+def test_effort_names_register_glimmer_image_loader(name: str) -> None:
+    assert renderer_image_processor_loader(name) is load_image_token_counter
+    assert renderer_supports_images(name)
+    assert not renderer_supports_tool_images(name)
+
+
+@pytest.mark.parametrize(
+    ("name", "strength"),
+    list(zip(MUSE_GLIMMER_EFFORT_RENDERERS, MUSE_GLIMMER_REASONING_STRENGTHS, strict=True)),
+)
+def test_effort_name_survives_pickle_and_restores_image_processor(
+    name: str,
+    strength: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counter = MuseGlimmerImageTokenCounter(patch_size=14)
+    loaded: list[str] = []
+
+    def fake_from_pretrained(model_name: str) -> MuseGlimmerImageTokenCounter:
+        loaded.append(model_name)
+        return counter
+
+    monkeypatch.setattr(_tokenizer_utils, "get_tokenizer", lambda *_a, **_k: _Tokenizer())
+    monkeypatch.setattr(MuseGlimmerImageTokenCounter, "from_pretrained", fake_from_pretrained)
+
+    renderer = get_renderer(
+        name,
+        _Tokenizer(),
+        image_processor=counter,
+        model_name="meta-models/Muse-Glimmer-30B",
+    )
+    restored = pickle.loads(pickle.dumps(renderer))
+    assert isinstance(restored, MuseGlimmerRenderer)
+    assert restored.options.reasoning_strength == strength
+    assert loaded == ["meta-models/Muse-Glimmer-30B"]
+    assert restored.image_processor is counter

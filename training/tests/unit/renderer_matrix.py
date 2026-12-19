@@ -259,6 +259,20 @@ RENDERER_MATRIX: list[RendererCase] = [
         supervised_hf_parity=True,
         observation_equals_generation=True,
     ),
+    *(
+        RendererCase(
+            renderer=f"muse_glimmer_{_strength}",
+            tokenizer_model=_MUSE_GLIMMER_TOKENIZER,
+            tokenizer_revision=_MUSE_GLIMMER_REVISION,
+            hf_kwargs={"reasoning_strength": _strength},
+            supports_thinking=True,
+            supports_tools=True,
+            has_extension_property=False,
+            supervised_hf_parity=True,
+            observation_equals_generation=True,
+        )
+        for _strength in ("low", "medium", "high", "xhigh")
+    ),
     # -- GLM 5.x -----------------------------------------------------------
     # GLM strips historical <think> unconditionally (no extension property)
     # and appends a synthetic terminal role sentinel to supervised examples,
@@ -773,6 +787,10 @@ REQUIRED_RENDERERS: frozenset[str] = frozenset(
         "minimax_m2",
         "minimax_m3",
         "muse_glimmer",
+        "muse_glimmer_low",
+        "muse_glimmer_medium",
+        "muse_glimmer_high",
+        "muse_glimmer_xhigh",
         "nemotron3",
         "gemma4",
     }
