@@ -76,8 +76,8 @@ def resolve_router_replay_enabled(
 
     1. ``requested`` is False -> off.
     2. The trainer advertised ``supports_router_replay`` (a real bool) on
-       ``training_client``: dense -> off even if requested (logged); MoE ->
-       honor ``requested``. No model GET happens.
+       ``training_client``: use this capability directly. Some MoE trainers
+       cannot replay routes. No model GET happens.
     3. Otherwise (older trainer / no client) probe the model's MoE flag with
        the same rule: dense -> off, MoE -> honor ``requested``.
     4. Last resort: the probe is 403/404 (the model record is not visible to
@@ -92,7 +92,7 @@ def resolve_router_replay_enabled(
     if isinstance(advertised, bool):
         if not advertised:
             logger.info(
-                "Router Replay disabled: trainer reports base model %s is dense",
+                "Router Replay disabled: trainer does not support replay for %s",
                 base_model,
             )
         return advertised

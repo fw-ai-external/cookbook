@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 from fireworks.training.sdk.kimi.k2_identity import get_k2_profile
 
+from training.model_defaults import qwen4_tokenizer_revision
 from training.tokenizer_identity import (
     is_code_free_model_name,
     is_kimi_k3_k31_model_name,
@@ -212,9 +213,15 @@ def _get_hf_tokenizer(
     if os.environ.get("HF_TRUST_REMOTE_CODE", "").lower() in ("1", "true", "yes"):
         kwargs["trust_remote_code"] = True
 
+    # Preserve the existing remote-code policy while pinning the same
+    # official Qwen4 implementation used by the recipe loader.
+    revision = qwen4_tokenizer_revision(model_name)
+    if revision:
+        kwargs["revision"] = revision
+    else:
+        revision = _KIMI_TOKENIZER_REVISIONS.get(model_name)
     # Installed K2 readers preserve profile-specific JSON/TypeScript tool
     # formatting; AutoTokenizer must not resolve the checkpoint's Python class.
-    revision = _KIMI_TOKENIZER_REVISIONS.get(model_name)
     if (
         is_kimi_k3_k31_model_name(base_context)
         or (local_base and is_kimi_k3_k31_tokenizer_source(base_model, local_files_only=True))

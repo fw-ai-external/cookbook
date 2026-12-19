@@ -64,6 +64,7 @@ _EXACT_GROUPS = {
         accounts/fireworks/models/deepseek-v4p1-flash-1214
     """,
     "deepseek_v4": "deepseek-ai/deepseek-v4-pro-0813",
+    "qwen4": "accounts/fireworks/models/qwen4-35b-a3b",
     "qwen2_5": "qwen/qwen2.5-32b-instruct",
     "qwen3": "qwen/qwen3-0.6b qwen/qwen3-1.7b qwen/qwen3-4b qwen/qwen3-14b",
     "qwen3_instruct": "qwen/qwen3-235b-a22b-instruct-2507-fp8",
@@ -143,6 +144,11 @@ def local_declared_renderer(model: str) -> str | None:
         if isinstance(parsed, dict):
             declarations[filename] = parsed
     model_type = declarations.get("config.json", {}).get("model_type")
+    if (
+        model_type in (None, "qwen4_moe", "qwen4_exp")
+        and declarations.get("tokenizer_config.json", {}).get("tokenizer_class") == "Qwen4Tokenizer"
+    ):
+        return "qwen4"
     if model_type is None:
         model_type = declarations.get("tokenizer_config.json", {}).get("kimi_native_profile")
     if not isinstance(model_type, str):

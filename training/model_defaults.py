@@ -2,6 +2,19 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+# The official Qwen4 tokenizer ships its chat encoder as Python. Use the
+# revision checked by renderer QA unless the caller supplies a revision.
+QWEN4_TOKENIZER = "Qwen/Qwen4-35B-A3B"
+QWEN4_REVISION = "c93e56b88723044caa5fb44d752795e41f7a0cc8"
+
+
+def qwen4_tokenizer_revision(model: str) -> str | None:
+    """Pin only the official Hub tokenizer. A local directory owns its files."""
+    return QWEN4_REVISION if model == QWEN4_TOKENIZER and not Path(model).is_dir() else None
+
+
 # Generated identity defaults, not a list of currently available training models.
 # Do not infer identity from a basename: customer-owned copies may use different assets.
 # BEGIN GENERATED TOKENIZER MODELS

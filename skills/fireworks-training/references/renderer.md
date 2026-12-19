@@ -11,6 +11,12 @@ touches a renderer's chat template, stop semantics, or weight masking. Always
 pair it with [renderer verification](renderer-verification.md), which is the
 validation half of the loop.
 
+For Qwen4-35B-A3B text RL, install the `qwen4` cookbook extra and use
+`Qwen/Qwen4-35B-A3B` as the deployment tokenizer. Its Python chat encoder
+requires segmented tokenization. Use the [Qwen4 renderer](../../../training/renderer/README.md#qwen4-text-rl)
+with its pinned tokenizer revision and compare IDs before decoding. Literal
+marker text and control tokens can decode to identical strings.
+
 ## 1. Contract — four methods
 
 | Method | What it returns | When it's called |

@@ -1,5 +1,24 @@
 # Training renderers
 
+## Qwen4 text RL
+
+Install the Qwen4 extra with `python -m pip install 'fireworks-training-cookbook[qwen4]'`
+(or `python -m pip install -e '.[qwen4]'` from this package). Transformers
+checks for XGrammar when loading the model's Python tokenizer, even for text.
+For `training.recipes.rl_loop`, set `deployment.tokenizer_model` to
+`Qwen/Qwen4-35B-A3B` and leave `renderer_name` empty. The cookbook selects
+`qwen4` and pins the [tokenizer revision](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c93e56b88723044caa5fb44d752795e41f7a0cc8).
+Use the official tokenizer only if you trust its Python code. A reviewed
+local copy with `tokenizer_class` set to `Qwen4Tokenizer` also works.
+
+The renderer uses native token IDs, preserves the tokenizer's default
+reasoning effort and keeps prior thoughts. The prompt ends in `<think>`.
+Only text after the closing control token reaches the answer grader.
+The loss covers generated reasoning, the closing marker, the answer and
+`<|im_end|>`. Use the deployment's native EOS handling. A text stop would
+also truncate ordinary tokens spelling a literal `<|im_end|>`. Tools and
+image inputs are outside this text renderer's scope.
+
 ## Beam
 
 `reflection/Beam-1.0-501B-A23B` and its `-NVFP4` variant select the
