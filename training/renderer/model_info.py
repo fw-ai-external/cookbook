@@ -85,7 +85,7 @@ def get_llama_info() -> dict[str, ModelAttributes]:
 def get_qwen_info() -> dict[str, ModelAttributes]:
     """Return model attributes for all supported Qwen models.
 
-    Includes Qwen3, Qwen3-VL (vision-language), and Qwen3.5 variants.
+    Includes Qwen3, Qwen3-VL (vision-language), Qwen3.5, Qwen3.6 and Qwen4.
 
     Returns:
         dict[str, ModelAttributes]: Mapping from model version name
@@ -95,6 +95,7 @@ def get_qwen_info() -> dict[str, ModelAttributes]:
     return {
         "Qwen3-VL-30B-A3B-Instruct": ModelAttributes(org, "3", "30B-A3B", True, _QWEN3_VL_INSTRUCT, is_vl=True),
         "Qwen3-VL-235B-A22B-Instruct": ModelAttributes(org, "3", "235B-A22B", True, _QWEN3_VL_INSTRUCT, is_vl=True),
+        "Qwen4-35B-A3B": ModelAttributes(org, "4", "35B-A3B", True, ("qwen4",)),
         "Qwen3-8B-Base": ModelAttributes(org, "3", "8B", False, _ROLE_COLON),
         "Qwen3-30B-A3B-Base": ModelAttributes(org, "3", "30B-A3B", False, _ROLE_COLON),
         "Qwen3-8B": ModelAttributes(org, "3", "8B", True, _QWEN3),

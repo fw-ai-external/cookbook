@@ -46,13 +46,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Transformers checks this import in the official Qwen4 tokenizer even for text-only requests.
+qwen4 = ["xgrammar==0.2.9"]
 eval = [
     # Includes the LiteLLM dependency fix used by the cookbook.
     "eval-protocol==0.3.33",
     "litellm>=1.96.2,<2",
 ]
 dev = [
-    "fireworks-training-cookbook[eval]",
+    "fireworks-training-cookbook[eval,qwen4]",
     "pytest>=9.0.3",
     "pytest-cov",
     "pytest-timeout",
