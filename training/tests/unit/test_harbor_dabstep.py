@@ -285,7 +285,6 @@ def test_dabstep_pi_recipe_uses_sdk_managed_resources_and_offpolicy_two(tmp_path
     assert config.trainer.training_shape_id is None
     assert config.deployment.deployment_id is None
     assert config.deployment.deployment_shape is None
-    assert config.deployment.hot_load_trainer_job is None
     assert config.cleanup_on_exit is True
     assert not hasattr(args, "training_shape_id")
     assert not hasattr(args, "deployment_shape")

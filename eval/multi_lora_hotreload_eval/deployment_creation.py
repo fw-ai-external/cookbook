@@ -88,8 +88,6 @@ def create_deployment(account_id, api_key, deployment_id, base_model, deployment
         "baseModel": base_model,
         "deploymentShape": deployment_shape,
         "enableHotReloadLatestAddon": True,
-        "enableHotLoad": True,
-        "hotLoadBucketType": "FW_HOSTED",
     }
     resp = client.create_deployment(body, deployment_id=deployment_id)
     return resp.get("name", "")

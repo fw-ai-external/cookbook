@@ -32,8 +32,6 @@ def test_create_deployment_uses_configured_shape_and_replica_bounds(evaluator):
             "baseModel": evaluator.cfg.base_model,
             "deploymentShape": evaluator.cfg.deployment_shape,
             "enableHotReloadLatestAddon": True,
-            "enableHotLoad": True,
-            "hotLoadBucketType": "FW_HOSTED",
             "minReplicaCount": 1,
             "maxReplicaCount": 1,
         }
