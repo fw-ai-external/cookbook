@@ -156,3 +156,15 @@ npx --yes skills update -g -y --source fw-ai-external/cookbook
 
 `--source` limits the update to these skills. Without it, `-y` also updates
 skills from other sources, including updates the CLI's security audit flags.
+
+The skills also check once per session whether the project's `.venv` has the
+newest Training SDK (`fireworks-ai`) and `fireworks-training-cookbook`, and
+offer to upgrade them. To upgrade yourself, from the project folder:
+
+```bash
+.venv/bin/python -m pip install --upgrade fireworks-training-cookbook fireworks-ai
+```
+
+On Windows, use `.venv/Scripts/python.exe`. In an environment made with
+`uv venv`, which has no pip, run
+`uv pip install --python .venv/bin/python --upgrade-package fireworks-training-cookbook --upgrade-package fireworks-ai fireworks-training-cookbook fireworks-ai`.

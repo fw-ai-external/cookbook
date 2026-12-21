@@ -38,7 +38,44 @@ do:
   - When it prints no command, tell the user how to reinstall, as it says, and
     continue with the installed skills.
 
-The check never blocks the user's task, and you ask about updating at most
-once per session. Run the check once per skill per session. After a handoff
+The check never blocks the user's task, and you ask about updating the skills
+at most once per session. Run the check once per skill per session. After a handoff
 (for example research to configure), run it again with the new skill's name
 unless this session already checked that skill.
+
+## SDK updates
+
+The Training SDK (`fireworks-ai`) and `fireworks-training-cookbook` in a
+project's `.venv` don't update on their own either. Once per session, right
+after the skills check, run the check below. Fill in `<PROJECT_ENV>`, the
+absolute path of the project's environment folder (usually
+`<project folder>/.venv`). Run it exactly as shown, as one command, without
+`cd` or other commands around it:
+
+```bash
+python3 "<FIREWORKS_TRAINING_DIR>/scripts/check_sdk_current.py" "<PROJECT_ENV>"
+```
+
+It reads the installed versions from the package files in that folder,
+without running anything from the project, compares them with the newest
+releases on PyPI, and changes nothing. The first word of the output decides
+what to do, as for the skills check:
+
+- `current` or `unknown`: continue without mentioning it. `unknown` also
+  covers a project with no `.venv` yet (setup installs the newest) and an
+  install from a local checkout.
+- `outdated`: tell the user in one line which package is behind.
+  - When the output prints an update command, ask "Update it now?". On yes,
+    run only that command, then tell the user the version pip reports on its
+    last line (`Successfully installed ...`); don't run the check again. If
+    it fails, tell the user in one line and continue with the installed
+    packages; don't retry or try other fixes.
+  - When it prints no command, don't offer to update; continue with the
+    installed packages.
+  - Don't offer while a run you started in this session is still going, or when
+    the user is resuming or comparing against an earlier run: that run's
+    results depend on its SDK version. Mention the newer version once instead.
+
+Run the SDK check once per session, not again after a handoff. Like the
+skills check, its question comes before the privacy notice and isn't one of
+the skill's structured questions.

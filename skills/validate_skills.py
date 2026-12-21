@@ -129,8 +129,9 @@ def check_entry_skills(errors: list[str]) -> None:
             ("../fireworks-training/references/skill-updates.md",),
             errors,
         )
-    if not (SKILLS_DIR / "fireworks-training" / "scripts" / "check_skills_current.py").is_file():
-        errors.append("fireworks-training/scripts/check_skills_current.py is missing")
+    for script in ("check_skills_current.py", "check_sdk_current.py"):
+        if not (SKILLS_DIR / "fireworks-training" / "scripts" / script).is_file():
+            errors.append(f"fireworks-training/scripts/{script} is missing")
     for name in REDIRECTS:
         require_markers(
             SKILLS_DIR / name / "SKILL.md",

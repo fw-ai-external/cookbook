@@ -153,7 +153,12 @@ python -m pytest tests/
 ## Upgrading the SDK
 
 The required SDK range is declared in `training/pyproject.toml`. For a PyPI
-installation, run `python -m pip install --upgrade fireworks-training-cookbook`.
+installation, run
+`python -m pip install --upgrade fireworks-training-cookbook fireworks-ai`.
+Naming `fireworks-ai` upgrades the SDK too, within the cookbook's range;
+`--upgrade` alone leaves an installed SDK that already fits the range as it is.
+Once per session the skills check this for you
+([SDK updates](skill-updates.md#sdk-updates)).
 For an editable source installation:
 
 ```bash
