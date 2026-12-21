@@ -446,7 +446,7 @@ If `promote_checkpoint` returns `checkpoint "<name>" not found in GCS`:
 
 1. Call `FireworksClient.list_checkpoints(job_id)` (or run the `list_checkpoints.py` CLI wrapper) to see which rows the server will actually accept. See [`sdk-tools.md`](sdk-tools.md#listing-checkpoints-fireworksclientlist_checkpoints).
 2. Make sure your `output_model_id` passes `validate_output_model_id` and retry `promote_checkpoint.py` against one of those rows.
-3. If every promotable row still fails, **reach out to Fireworks support** — some recoveries (re-staging a sampler blob from surviving DCP state, looking up a pre-migration `PER_DEPLOYMENT` bucket) require server-side access.
+3. If every promotable row still fails, **reach out to Fireworks support** to check whether the sampler can be recovered from the saved training state.
 
 Use the row's full `name=` from `list_checkpoints` for promotion.
 

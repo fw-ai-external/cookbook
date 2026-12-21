@@ -54,13 +54,10 @@ or promote a model.
 4. Publish once. For FILE, record the exact sampler snapshot returned and
    check the deployment reports that snapshot. For RDMA, record the version
    returned by `weight_sync()`. After publication, send a small sampling request through the rollout route before admitting the first group.
-5. When migrating a deployment-owned run, restore its durable checkpoint to
-   a trainer-first run and create the rollout deployment against that trainer.
-   Preserve the previous resources until the restored run publishes and samples.
 
 | Gateway or hotload symptom | What to check |
 |---|---|
-| `hotload flow mismatch` or `hot_load_bucket_url ... conflicts with hot_load_trainer_job` | The existing trainer or rollout uses the deployment-owned layout. Restore from its durable checkpoint and create a trainer-first pair. |
+| `hot_load_bucket_url conflicts with hot_load_trainer_job` | Omit the bucket URL override. Set `hot_load_trainer_job` to the full resource name of the trainer that publishes the snapshots. |
 | Snapshot not found or serving reports a different snapshot | Check that the deployment's trainer attachment matches the writer and its bucket. Wait for the rollout to finish reattaching before publishing again. |
 | `FILE fallback is not allowed` | Check trainer and rollout readiness and compare their RDMA capabilities. For a dedicated LoRA run, verify RDMA LoRA support on each replica. If the trainer RDMA endpoint returns 404 or 405, use a compatible trainer image. |
 | Replay references missing or a shared-store mismatch | Use the sampler associated with the trainer and recapture expired references. Follow the [R3 migration checks](training-api.md#migrate-inline-r3-to-shared-storage) if the client still returns inline routing matrices. |

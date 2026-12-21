@@ -257,8 +257,6 @@ class MultiLoraHotReloadEvaluator:
             "baseModel": self.cfg.base_model,
             "deploymentShape": self.cfg.deployment_shape,
             "enableHotReloadLatestAddon": True,
-            "enableHotLoad": True,
-            "hotLoadBucketType": "FW_HOSTED",
         }
         if self.cfg.min_replica_count is not None:
             body["minReplicaCount"] = self.cfg.min_replica_count

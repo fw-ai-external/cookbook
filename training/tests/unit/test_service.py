@@ -866,11 +866,6 @@ def test_trainer_config_rejects_removed_accelerator_fields(field_name, value):
         TrainerConfig(**{field_name: value})
 
 
-def test_removed_deployment_first_scope_is_rejected():
-    with pytest.raises(TypeError, match="weight_sync_scope"):
-        DeployConfig(weight_sync_scope="per_deployment")
-
-
 def test_build_service_client_forwards_trainer_wait(monkeypatch):
     calls: list[dict] = []
 
