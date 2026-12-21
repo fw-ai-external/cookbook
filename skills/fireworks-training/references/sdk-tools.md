@@ -43,7 +43,7 @@ errors = validate_output_model_id(output_model_id)
 
 ## `merge_lora_and_promote.py`
 
-Turn an existing HF PEFT/LoRA adapter into a deployable full `HF_BASE_MODEL`. Provisions a short-lived service-mode LoRA trainer from the adapter's **base** model, explicitly loads the adapter with `load_adapter(<PEFT model resource>)`, saves a merged-base sampler checkpoint with `save_weights_for_sampler(checkpoint_type="merged_base")`, then promotes and waits for `READY`.
+Turn an existing HF PEFT/LoRA adapter into a deployable full `HF_BASE_MODEL`. Serverless training does not support merged exports. This tool provisions a short-lived dedicated LoRA trainer from the adapter's **base** model, explicitly loads the adapter with `load_adapter(<PEFT model resource>)`, saves a merged-base sampler checkpoint with `save_weights_for_sampler(checkpoint_type="merged_base")`, then promotes and waits for `READY`.
 
 ```bash
 python training/examples/tools/merge_lora_and_promote.py \
