@@ -50,6 +50,39 @@ When the SDK creates a sampling session from a checkpoint, its default HTTP
 read timeout is 150 seconds so the server can wait for the checkpoint or
 return a not-found error.
 
+## Inflight sampling
+
+Tinker-style [inflight sampling](https://tinker-docs.thinkingmachines.ai/tinker/howto/inflight_sampling/)
+lets a training loop publish updated sampler weights and keep sampling without
+blocking on every serving replica finishing its load. Call:
+
+```python
+sampling_client = training_client.save_weights_and_get_sampling_client(
+    kind="inflight",
+)
+```
+
+- `kind="snapshot"` (the default) preserves pinned snapshot behavior:
+  `save_weights_for_sampler` followed by a sampling client pinned to that
+  checkpoint. Use it for evaluation or promotion identities.
+- `kind="inflight"` is serverless-only: it saves ephemeral sampler weights
+  under an auto-generated name and publishes them non-blockingly through the
+  session's `/api/v1/publish_inflight_weights` endpoint. Each call returns a
+  `FiretitanSamplingClient` with the next monotonic `min_weight_version`, a fresh
+  `cache_namespace`, and `inflight=True`. Every completion carries
+  `Fireworks-Min-Weight-Version` and `Fireworks-Inflight-Sampling: 1` and
+  composes `prompt_cache_isolation_key` from the namespace (or
+  `<namespace>:<caller-key>`), so one client reuses KV across turns and weight
+  updates while distinct inflight clients never share KV. Dedicated deployments
+  reject `kind="inflight"`; use `kind="snapshot"` there.
+- Ephemeral inflight checkpoints use random auto-generated names and are
+  reclaimed by checkpoint retention/GC rather than deleted synchronously on
+  publish; explicit `save_weights_for_sampler` calls are unaffected.
+- `save_weights_and_get_sampling_client_async` and
+  `save_weights_and_get_sampling_client_submit` provide async and future
+  variants. Do not hard-code a region; let the service or deployment resolve
+  placement.
+
 The trainer API rejects an existing non-DCP directory before distributed
 checkpoint loading, so a sampler/DCP type mismatch is returned as a
 request-level user error rather than a trainer-wide failure.
