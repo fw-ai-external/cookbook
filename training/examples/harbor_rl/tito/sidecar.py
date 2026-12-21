@@ -65,6 +65,7 @@ _IGNORED_NAMES = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", "test
 # executes the real sidecar module to enforce that boundary.
 _SDK_RUNTIME_FILES = (
     "__init__.py",
+    "_constants.py",
     "_rest_client.py",
     "_sse.py",
     "errors.py",

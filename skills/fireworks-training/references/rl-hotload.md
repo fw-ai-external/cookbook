@@ -63,6 +63,25 @@ or promote a model.
 | Replay references missing or a shared-store mismatch | Use the sampler associated with the trainer and recapture expired references. Follow the [R3 migration checks](training-api.md#migrate-inline-r3-to-shared-storage) if the client still returns inline routing matrices. |
 | Serving rejects a replay mask or score-centering capture | Use a validated shape pair that supports replay capture and your selected loss. |
 
+## Inflight sampling
+
+Tinker-style [inflight sampling](https://tinker-docs.thinkingmachines.ai/tinker/howto/inflight_sampling/)
+publishes weights without waiting for every replica to finish loading, so
+rollouts can start as soon as a replica reports the required weight version.
+Call `training_client.save_weights_and_get_sampling_client(kind="inflight")`
+on a serverless training run. It saves ephemeral sampler weights, publishes
+them non-blockingly to the run's shared inflight weights, and returns a
+sampling client with a monotonic `min_weight_version` and a fresh
+`cache_namespace`. Serving admits a request once its inflight addon reaches
+`min_weight_version`; until then it returns HTTP 425 Too Early. The same
+client keeps its prompt-cache namespace across weight updates, while distinct
+inflight clients never share KV. Ephemeral inflight checkpoints use random
+auto-generated names and are reclaimed by run checkpoint retention; explicit
+`save_weights_for_sampler` checkpoints are untouched. Dedicated deployments do not support `kind="inflight"`;
+use `kind="snapshot"` and hotload the deployment explicitly. See
+[SDK checkpoints](sdk-checkpoints.md#inflight-sampling) and leave region
+placement to the service or deployment.
+
 ## The knobs
 
 | Field | Default | Meaning |
