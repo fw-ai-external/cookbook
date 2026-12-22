@@ -40,7 +40,7 @@ from training.renderer.tito.kimi_k31 import (
     kimi_k31_certifications,
 )
 from training.renderer.tito.shared import _tokenizer_fingerprint, load_sidecar_tokenizer
-from training.utils.kimi_k31_tokenizer import (
+from training.tokenization.kimi_k31 import (
     KIMI_K31_PAT_STR,
     download_source,
     special_tokens,

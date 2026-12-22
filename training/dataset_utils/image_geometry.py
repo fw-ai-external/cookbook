@@ -16,6 +16,7 @@ QWEN_VL_RENDERER_PREFIXES = (
     "qwen3_5",
     "qwen3_6",
     "qwen3_8",
+    "qwen4_vl",
 )
 
 _QWEN_PROCESSOR_NAME_TOKENS = (

@@ -54,6 +54,7 @@ from training.renderer.tito.qwen36 import (
     Qwen36TITORenderer,
 )
 from training.renderer.tito.qwen38 import QWEN38_RENDERER_NAME, Qwen38TITORenderer
+from training.renderer.tito.qwen4 import qwen4_certifications
 from training.renderer.tito.shared import TITORendererCertification
 
 
@@ -154,6 +155,7 @@ _TITO_RENDERER_CERTIFICATIONS = (
         renderer_factory=_build_muse_glimmer_tito_renderer,
     ),
     *muse_spark_certifications(),
+    *qwen4_certifications(),
     TITORendererCertification(
         certification_id="qwen3.5-35b-a3b-fp8@5a3b7d66-v1",
         renderer_names=frozenset({QWEN35_RENDERER_NAME}),

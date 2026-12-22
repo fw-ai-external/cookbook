@@ -2,22 +2,46 @@
 
 ## Qwen4 text RL
 
-Install the Qwen4 extra with `python -m pip install 'fireworks-training-cookbook[qwen4]'`
-(or `python -m pip install -e '.[qwen4]'` from this package). Transformers
-checks for XGrammar when loading the model's Python tokenizer, even for text.
-For `training.recipes.rl_loop`, set `deployment.tokenizer_model` to
-`Qwen/Qwen4-35B-A3B` and leave `renderer_name` empty. The cookbook selects
-`qwen4` and pins the [tokenizer revision](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c93e56b88723044caa5fb44d752795e41f7a0cc8).
-Use the official tokenizer only if you trust its Python code. A reviewed
-local copy with `tokenizer_class` set to `Qwen4Tokenizer` also works.
+For training and TITO, build the fast tokenizer once from the pinned
+[Qwen4 checkpoint](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c93e56b88723044caa5fb44d752795e41f7a0cc8).
+This reads data files only and does not require checkpoint Python or XGrammar.
+
+```bash
+python -m training.tokenization.qwen4 ./qwen4-fast
+```
+
+To build offline, add `--source /path/to/checkpoint`. The converter checks
+the vocabulary, tokenizer configuration and any image processor configuration
+against the pinned revision. Include `preprocessor_config.json` for images.
+Set `deployment.tokenizer_model` to `./qwen4-fast` and select the renderer
+explicitly. Choose `qwen4` for text.
+
+Existing training recipes that use `Qwen/Qwen4-35B-A3B` directly still work.
+That path uses the original Python tokenizer and requires the `qwen4` extra
+for XGrammar. Use it only if you trust the checkpoint code.
 
 The renderer uses native token IDs, preserves the tokenizer's default
 reasoning effort and keeps prior thoughts. The prompt ends in `<think>`.
 Only text after the closing control token reaches the answer grader.
 The loss covers generated reasoning, the closing marker, the answer and
 `<|im_end|>`. Use the deployment's native EOS handling. A text stop would
-also truncate ordinary tokens spelling a literal `<|im_end|>`. Tools and
-image inputs are outside this text renderer's scope.
+also truncate ordinary tokens spelling a literal `<|im_end|>`. For tools, use
+`create_conversation_prefix_with_tools` and pass the same history to
+`parse_response_with_messages` so string arguments such as `"007"` retain
+their declared type.
+
+For image turns choose `qwen4_vl` to keep reasoning, or
+`qwen4_vl_disable_thinking` to prefill both thinking markers. Image patches
+are prompt context. Neither image tokens nor prefilled markers receive loss.
+
+### Qwen4 TITO
+
+The SDK sidecar supports full-history text and function calls with all three
+renderer names. Use the regular multimodal rollout path for images.
+
+Pass `--tokenizer-model ./qwen4-fast` and the desired `--renderer-name`
+to the recipe. Harbor packages the standard fast tokenizer and the reviewed
+chat encoder. The sidecar checks the tokenizer fingerprint before serving.
 
 ## Beam
 

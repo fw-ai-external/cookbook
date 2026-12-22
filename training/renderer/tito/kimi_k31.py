@@ -62,20 +62,17 @@ from training.renderer.tito.shared import (
     _plain,
     validate_no_dynamic_template_fields,
 )
+from training.tokenization.contracts import KIMI_K31_CONTRACT_SHA256, KIMI_K31_REPOSITORY, KIMI_K31_REVISION
+from training.tokenization.segmented import SegmentedFastTokenizer
 
 KIMI_K31_RENDERER_NAME = "kimi_k31"
 THINKING_EFFORTS = ("low", "high", "max")
 
-KIMI_K31_REPOSITORY = "moonshotai/Kimi-K3.1-Pro"
-KIMI_K31_REVISION = "d9e99b0792a5e93b78ea9bea62a68167e36ddd9e"
 # Upstream path and digest of the encoder vendored under ``_vendored/kimi_k31``;
 # the digest is asserted against the vendored file by unit tests.
 KIMI_K31_ENCODER_FILE = "encoding_k3.py"
 KIMI_K31_ENCODER_SHA256 = "367f0a7ab8800f78f7e09dc31e58544ee7fc46eea992ea05b32d53506a921cc5"
-# The checkpoint ships tiktoken files, not ``tokenizer.json``. This is the
-# fingerprint of the fast tokenizer written by
-#   python -m training.utils.kimi_k31_tokenizer <out-dir>
-KIMI_K31_TOKENIZER_FINGERPRINT = "d9fba60895365d367afbee1f75616fbdfc98fb23e5ec6ba24a83a78bac745f26"
+KIMI_K31_TOKENIZER_FINGERPRINT = KIMI_K31_CONTRACT_SHA256
 
 _CERTIFICATION_PREFIX = f"kimi-k3.1-pro@{KIMI_K31_REVISION[:8]}-full-history"
 _CERTIFICATION_REVISION = "v1"
@@ -202,7 +199,7 @@ class KimiK31TITORenderer:
         self.tokenizer_fingerprint = certification.tokenizer_fingerprint
         self.thinking_effort = thinking_effort
         self._encoder = _vendored_encoder
-        self._special_backend, self._text_backend = self._backends(tokenizer)
+        self._segments = SegmentedFastTokenizer(tokenizer)
         self._open_id = self._single_control(_OPEN)
         self._close_id = self._single_control(_CLOSE)
         self._sep_id = self._single_control(_SEP)
@@ -221,28 +218,8 @@ class KimiK31TITORenderer:
     # Tokenization: the checkpoint tokenizer's segment contract
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _backends(tokenizer: Any) -> tuple[Any, Any]:
-        """Two private backend copies: one matches specials, one encodes them as text.
-
-        Separate instances keep ``encode_special_tokens`` from being toggled on a
-        tokenizer that other threads may share.
-        """
-        from tokenizers import Tokenizer
-
-        backend = getattr(tokenizer, "backend_tokenizer", None)
-        if backend is None or not hasattr(backend, "to_str"):
-            raise ValueError("Kimi K3.1 TITO requires the certified fast tokenizer bundle")
-        serialized = backend.to_str()
-        special = Tokenizer.from_str(serialized)
-        special.encode_special_tokens = False
-        text = Tokenizer.from_str(serialized)
-        text.encode_special_tokens = True
-        return special, text
-
     def _encode_piece(self, text: str, *, allow_special: bool) -> tuple[int, ...]:
         """``TikTokenTokenizer._encode_text_piece`` on the fast backend."""
-        backend = self._special_backend if allow_special else self._text_backend
         tokens: list[int] = []
         for offset in range(0, len(text), _TIKTOKEN_MAX_ENCODE_CHARS):
             for piece in _split_whitespaces_or_nonwhitespaces(
@@ -250,7 +227,7 @@ class KimiK31TITORenderer:
                 _MAX_NO_WHITESPACES_CHARS,
             ):
                 if piece:
-                    tokens.extend(backend.encode(piece, add_special_tokens=False).ids)
+                    tokens.extend(self._segments.tokenize_segment(piece, allow_special=allow_special))
         return tuple(int(token) for token in tokens)
 
     def _single_control(self, text: str) -> int:
@@ -260,7 +237,7 @@ class KimiK31TITORenderer:
         return tokens[0]
 
     def _decode(self, tokens: Sequence[int]) -> str:
-        return str(self._special_backend.decode([int(token) for token in tokens], skip_special_tokens=False))
+        return self._segments.decode(tokens)
 
     # ------------------------------------------------------------------
     # Rendering

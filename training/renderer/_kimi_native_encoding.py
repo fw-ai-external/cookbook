@@ -33,22 +33,11 @@ class KimiEncodingAdapter:
         self._tokenizer = tokenizer
         backend = getattr(tokenizer, "backend_tokenizer", None)
         if backend is not None and hasattr(backend, "to_str"):
-            # lazy: the tokenizers import is needed only on the native path.
-            from tokenizers import Tokenizer
+            from training.tokenization.segmented import SegmentedFastTokenizer
 
-            serialized = backend.to_str()
-            self._special_backend: Any = Tokenizer.from_str(serialized)
-            self._special_backend.encode_special_tokens = False
-            self._text_backend: Any = Tokenizer.from_str(serialized)
-            self._text_backend.encode_special_tokens = True
-            # Saved fast tokenizers may retain a caller's backend padding or
-            # truncation settings; neither may apply to individual segments.
-            for private_backend in (self._special_backend, self._text_backend):
-                private_backend.no_padding()
-                private_backend.no_truncation()
+            self._segments = SegmentedFastTokenizer(tokenizer)
         elif callable(getattr(tokenizer, "_encode_text_piece", None)):
-            self._special_backend = None
-            self._text_backend = None
+            self._segments = None
         else:
             raise TypeError(
                 "Kimi K3/K3.1 rendering needs the native fast tokenizer bundle "
@@ -59,16 +48,15 @@ class KimiEncodingAdapter:
     @property
     def is_native(self) -> bool:
         """Whether encoding goes through the reviewed fast backend copies."""
-        return self._special_backend is not None
+        return self._segments is not None
 
     def encode_piece(self, text: str, *, allow_special_tokens: bool) -> list[int]:
         """``TikTokenTokenizer._encode_text_piece`` with identical chunking."""
-        if not self.is_native:
+        if self._segments is None:
             return list(self._tokenizer._encode_text_piece(text, allow_special_tokens=allow_special_tokens))
-        backend = self._special_backend if allow_special_tokens else self._text_backend
         tokens: list[int] = []
         for piece in iter_chunks(text):
-            tokens.extend(backend.encode(piece, add_special_tokens=False).ids)
+            tokens.extend(self._segments.tokenize_segment(piece, allow_special=allow_special_tokens))
         return [int(token) for token in tokens]
 
     def encode_chat_segments(self, segments: list[Any]) -> list[int]:

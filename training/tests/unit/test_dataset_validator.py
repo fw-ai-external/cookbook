@@ -43,6 +43,12 @@ def test_qwen_family_accepts_the_aspect_ratio_cap() -> None:
     assert image_issue("qwen3_vl_instruct", width=1, height=200) is None
 
 
+def test_qwen4_vl_variants_check_the_image_processor_limit() -> None:
+    for name in ("qwen4_vl", "qwen4_vl_disable_thinking"):
+        assert image_issue(name, width=1, height=200) is None
+        assert image_issue(name, width=201, height=1) is not None
+
+
 def test_other_vision_families_are_not_subject_to_the_qwen_cap() -> None:
     assert image_issue("muse_glimmer", width=1, height=630) is None
     assert image_issue("", width=1, height=630) is None

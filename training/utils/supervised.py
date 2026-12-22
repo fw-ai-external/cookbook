@@ -190,7 +190,13 @@ def build_tool_prefixed_messages(
     system_prompt = ""
     response_format: dict[str, Any] | None = None
     has_explicit_empty_system_message = False
-    if normalized_messages and normalized_messages[0].get("role") == "system":
+    # Some templates render tools as their own turn. Preserve the original
+    # system parts and their BPE boundaries instead of joining them with whitespace.
+    if (
+        normalized_messages
+        and normalized_messages[0].get("role") == "system"
+        and not getattr(renderer, "_separate_system_turn_with_tools", False)
+    ):
         system_message = normalized_messages.pop(0)
         sys_content = system_message.get("content")
         raw_response_format = system_message.get("response_format")

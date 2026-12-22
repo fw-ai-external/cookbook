@@ -86,7 +86,14 @@ The following additional text/function-tool pairs also use `full_history`:
 | `deepseek-v4-pro-0813` | `deepseek_v4_pro_0813` | `deepseek-ai/DeepSeek-V4-Pro-0813@72e1d3230f6c080a530b0a1d46f8eb4602340597` |
 | `deepseek-v4p1-flash` | `deepseek_v41_flash` | `deepseek-ai/DeepSeek-V4.1-Flash@2cba9e42aa026125f3ed06c6d98c1db82f7ca027` |
 | `glm-5p3-flash` | `glm53_flash_preserve_thinking` | `zai-org/GLM-5.3-Flash@690b705278a3a58e538fcb37c2ca8b5f9511213c` |
+| `qwen4-35b-a3b` | `qwen4`, `qwen4_vl` (high), `qwen4_vl_disable_thinking` (off) | `Qwen/Qwen4-35B-A3B@c93e56b88723044caa5fb44d752795e41f7a0cc8` |
 | `kimi-k3p1-pro` | `kimi_k31` | `moonshotai/Kimi-K3.1-Pro@d9e99b0792a5e93b78ea9bea62a68167e36ddd9e` |
+
+For Qwen4, [build the fast tokenizer](../../../training/renderer/README.md#qwen4-text-rl)
+with `python -m training.tokenization.qwen4 ./qwen4-fast` and pass
+`--tokenizer-model ./qwen4-fast` to the TITO recipe. The sidecar accepts
+text and function tools only. Use the
+[regular multimodal renderer](renderer.md) for images.
 
 Use the matching renderer for the exact model. These DeepSeek, GLM Flash,
 and Kimi pairs support text and function tools. Check tool calls, tool results,
@@ -95,7 +102,7 @@ The [renderer verification guide](renderer-verification.md) covers these
 checks. For Qwen3.6-35B-A3B, validate `qwen3_6_preserved` in `full_history`
 mode on your deployment before training. For Kimi K3.1 Pro, build the
 compatible tokenizer with
-`python -m training.utils.kimi_k31_tokenizer <out-dir>` and pass that directory
+`python -m training.tokenization.kimi_k31 <out-dir>` and pass that directory
 as `--tokenizer-model`.
 
 ### Host-side runtime for isolated Docker agents

@@ -19,6 +19,10 @@ from fireworks.training.sdk import (
     normalize_openai_tool_arguments,
 )
 
+from training.tokenization.fingerprint import tokenizer_fingerprint
+
+_tokenizer_fingerprint = tokenizer_fingerprint
+
 _DYNAMIC_TEMPLATE_FIELDS = frozenset(
     {
         "chat_template_kwargs",
@@ -140,27 +144,6 @@ def _require_sidecar_tokenizer_contract(
     packaged_contract = certification is not None and certification.packaged_contract
     if not chat_template and not artifacts and not packaged_contract:
         raise ValueError("TITO sidecar tokenizer has no bundled chat template")
-
-
-def _tokenizer_fingerprint(tokenizer: Any) -> str:
-    backend = getattr(tokenizer, "backend_tokenizer", None)
-    if backend is None or not hasattr(backend, "to_str"):
-        raise ValueError(
-            "production TITO certification requires a fast tokenizer with a "
-            "serializable backend"
-        )
-    contract = {
-        "backend": json.loads(backend.to_str()),
-        "chat_template": getattr(tokenizer, "chat_template", None),
-        "special_tokens_map": tokenizer.special_tokens_map,
-    }
-    encoded = json.dumps(
-        contract,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode()
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def validate_no_dynamic_template_fields(request: Any) -> None:
