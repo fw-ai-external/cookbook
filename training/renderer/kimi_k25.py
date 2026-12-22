@@ -2,6 +2,7 @@
 
 from typing import cast
 
+import torch
 from fireworks.training import sdk
 from fireworks.training.sdk.kimi.tools import encode_tools_to_typescript_style
 
@@ -13,10 +14,13 @@ from training.renderer.base import (
     Message,
     Role,
     ToolSpec,
+    TrainOnWhat,
+    ensure_list,
     image_to_chunk,
 )
 from training.renderer.errors import RendererError
 from training.renderer.kimi_k2 import KimiK2Renderer
+from training.renderer.message_weights import render_masked_example, untrained_synthesized_context
 
 
 class KimiK25Renderer(KimiK2Renderer):
@@ -154,6 +158,68 @@ class KimiK25DisableThinkingRenderer(KimiK25Renderer):
         <|im_user|>user<|im_middle|>Hello<|im_end|>
         <|im_assistant|>assistant<|im_middle|><think></think>
     """
+
+    def _ensure_system_message(self, messages: list[Message]) -> list[Message]:
+        rendered = super()._ensure_system_message(messages)
+        # Only supply a missing flag for the template's own system message.
+        # Leave incomplete caller flags for the base renderer to reject.
+        if len(rendered) == len(messages) or not all("trainable" in message for message in messages):
+            return rendered
+        return untrained_synthesized_context(rendered)
+
+    def build_supervised_examples(
+        self, messages: list[Message], train_on_what: TrainOnWhat = TrainOnWhat.LAST_ASSISTANT_TURN
+    ) -> list[tuple[sdk.ModelInput, torch.Tensor]]:
+        if train_on_what != TrainOnWhat.CUSTOMIZED:
+            return super().build_supervised_examples(messages, train_on_what=train_on_what)
+        return self.build_weighted_supervised_examples(messages, train_on_what)
+
+    def build_weighted_supervised_examples(
+        self, messages: list[Message], requested_train_on_what: TrainOnWhat
+    ) -> list[tuple[sdk.ModelInput, torch.Tensor]]:
+        if any("trainable" not in message for message in messages):
+            raise RendererError("CUSTOMIZED training requires a trainable flag on every input message.")
+
+        reference = requested_train_on_what
+        if reference == TrainOnWhat.ALL_ASSISTANT_MESSAGES:
+            reference = TrainOnWhat.LAST_ASSISTANT_TURN
+
+        # Keep Kimi's user boundaries. Earlier messages are context even when
+        # a tool call left the previous assistant turn open.
+        users = [i for i, message in enumerate(messages) if message["role"] == "user"]
+        ends = {*users[1:], len(messages)}
+        if reference == TrainOnWhat.CUSTOMIZED and self.strip_thinking_from_history:
+            # Only split when a completed reply would otherwise lose selected
+            # reasoning. Plain replies must share their turn's mean reduction.
+            has_reasoning = target_uses_reasoning = False
+            for i, message in enumerate(messages):
+                if i in ends:
+                    has_reasoning = target_uses_reasoning = False
+                # A masked tool call can still supply context to a trained reply.
+                if message["role"] == "assistant" and any(
+                    part["type"] == "thinking" and part["thinking"] for part in ensure_list(message["content"])
+                ):
+                    has_reasoning = True
+                if has_reasoning and message["trainable"]:
+                    target_uses_reasoning = True
+                if message["role"] == "assistant" and not message.get("tool_calls"):
+                    if target_uses_reasoning:
+                        ends.add(i + 1)
+                    has_reasoning = target_uses_reasoning = False
+        examples = []
+        start = 0
+        for end in sorted(ends):
+            turn = messages[start:end]
+            if any(message["trainable"] for message in turn):
+                prefix = [{**message, "trainable": False} for message in messages[:start]] + turn
+                if reference == TrainOnWhat.CUSTOMIZED:
+                    example = self.build_supervised_example(prefix, train_on_what=TrainOnWhat.CUSTOMIZED)
+                else:
+                    example = render_masked_example(self, prefix, default_train_on_what=reference)
+                if example[1].any():
+                    examples.append(example)
+            start = end
+        return examples
 
     def build_generation_prompt(
         self, messages: list[Message], role: Role = "assistant", prefill: str | None = None

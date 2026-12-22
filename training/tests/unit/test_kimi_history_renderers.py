@@ -9,7 +9,8 @@ import pytest
 import training.renderer  # noqa: F401  (registers cookbook-local Kimi renderers)
 from training.renderer import get_renderer
 from training.renderer.base import ToolCall, TrainOnWhat
-from training.utils.supervised import build_tool_prefixed_messages, normalize_messages
+from training.renderer.errors import RendererError
+from training.utils.supervised import build_tool_prefixed_messages, normalize_messages, render_messages_to_datums
 
 
 class _ReversibleTokenizer:
@@ -101,6 +102,160 @@ def _decode_trained(
     return tokenizer.decode(
         token for token, weight in zip(model_input.to_ints(), weights.tolist(), strict=True) if weight > 0
     )
+
+
+@pytest.mark.parametrize("with_tools", [False, True])
+@pytest.mark.parametrize("renderer_name", ["kimi_k25_disable_thinking", "kimi_k26_disable_thinking"])
+def test_custom_weights_mask_only_the_injected_system_prompt(tokenizer, with_tools, renderer_name):
+    renderer = get_renderer(renderer_name, tokenizer)
+    prefix = [{"role": "tool_declare", "content": "TOOLS", "trainable": False}] if with_tools else []
+    turns = [
+        {"role": "user", "content": "QUESTION", "trainable": False},
+        {"role": "assistant", "content": "ANSWER", "trainable": True},
+    ]
+    system = {"role": "system", "content": renderer.DEFAULT_SYSTEM_PROMPT, "trainable": False}
+    implicit, weights = renderer.build_supervised_example(prefix + turns, TrainOnWhat.CUSTOMIZED)
+    explicit, expected = renderer.build_supervised_example(prefix + [system] + turns, TrainOnWhat.CUSTOMIZED)
+    assert implicit.to_ints() == explicit.to_ints()
+    assert weights.tolist() == expected.tolist()
+    assert "ANSWER" in _decode_trained(tokenizer, implicit, weights)
+    assert renderer.DEFAULT_SYSTEM_PROMPT not in _decode_trained(tokenizer, implicit, weights)
+
+    system["trainable"] = True
+    explicit, weights = renderer.build_supervised_example(prefix + [system] + turns, TrainOnWhat.CUSTOMIZED)
+    assert renderer.DEFAULT_SYSTEM_PROMPT in _decode_trained(tokenizer, explicit, weights)
+
+
+def test_custom_weights_still_require_flags_on_caller_messages(tokenizer):
+    renderer = get_renderer("kimi_k25_disable_thinking", tokenizer)
+    messages = [{"role": "user", "content": "QUESTION"}, {"role": "assistant", "content": "ANSWER", "trainable": True}]
+    with pytest.raises(AssertionError, match="trainable"):
+        renderer.build_supervised_example(messages, TrainOnWhat.CUSTOMIZED)
+    with pytest.raises(RendererError, match="trainable"):
+        renderer.build_supervised_examples(messages, TrainOnWhat.CUSTOMIZED)
+
+
+def test_masked_tool_call_stays_context_after_the_next_user(tokenizer):
+    renderer = get_renderer("kimi_k25_disable_thinking", tokenizer)
+    messages = [
+        {"role": "user", "content": "U1", "trainable": False},
+        {**_assistant("TRACE", "HIDDEN_CALL", tool_call=True), "trainable": False},
+        {"role": "tool", "content": "RESULT", "tool_call_id": "functions.lookup:0", "trainable": False},
+        {"role": "user", "content": "U2", "trainable": False},
+        {"role": "assistant", "content": "ANSWER", "trainable": True},
+    ]
+    (example,) = renderer.build_supervised_examples(messages, TrainOnWhat.CUSTOMIZED)
+    assert "HIDDEN_CALL" in _decode_input(tokenizer, example[0])
+    trained = _decode_trained(tokenizer, *example)
+    assert "ANSWER" in trained
+    assert "HIDDEN_CALL" not in trained
+
+
+def test_explicit_targets_survive_a_multi_turn_split_once(tokenizer):
+    renderer = get_renderer("kimi_k25_disable_thinking", tokenizer)
+    messages = [
+        {"role": "system", "content": "SYSTEM_TARGET", "trainable": True},
+        {"role": "user", "content": "QUESTION_ONE", "trainable": True},
+        {"role": "assistant", "content": "ANSWER_ONE", "trainable": False},
+        {"role": "user", "content": "QUESTION_TWO", "trainable": False},
+        {"role": "assistant", "content": "ANSWER_TWO", "trainable": True},
+    ]
+    first, second = renderer.build_supervised_examples(messages, TrainOnWhat.CUSTOMIZED)
+    trained = _decode_trained(tokenizer, *first)
+    assert "SYSTEM_TARGET" in trained and "QUESTION_ONE" in trained and "ANSWER_ONE" not in trained
+    trained = _decode_trained(tokenizer, *second)
+    assert "ANSWER_TWO" in trained and "SYSTEM_TARGET" not in trained and "QUESTION_ONE" not in trained
+
+
+@pytest.mark.parametrize("masked_revision", [False, True])
+def test_plain_replies_share_one_mean_reduction_per_user_turn(tokenizer, masked_revision):
+    renderer = get_renderer("kimi_k25_disable_thinking", tokenizer)
+    row = [
+        {"role": "user", "content": "U1", "weight": 0},
+        {"role": "assistant", "content": "SHORT", "weight": 1},
+        {"role": "assistant", "content": "A LONGER REVISION", "weight": 1},
+        {"role": "user", "content": "U2", "weight": 0},
+        {"role": "assistant", "content": "ANSWER", "weight": 1},
+    ]
+    if masked_revision:
+        row.insert(2, {**_assistant("UNUSED_TRACE", "MASKED"), "weight": 0})
+    first, second = render_messages_to_datums(
+        row, renderer=renderer, train_on_what=TrainOnWhat.CUSTOMIZED, reduction="mean"
+    )
+    for datum, targets in [(first, ("SHORT", "A LONGER REVISION")), (second, ("ANSWER",))]:
+        trained = tokenizer.decode(token for token, weight in zip(datum.token_ids, datum.token_weights) if weight)
+        assert all(target in trained for target in targets)
+        assert "MASKED" not in trained and "UNUSED_TRACE" not in trained
+        assert sum(datum.token_weights) == pytest.approx(1)
+
+
+def test_masked_tool_call_thinking_stays_in_the_first_answer_context(tokenizer):
+    renderer = get_renderer("kimi_k25_disable_thinking", tokenizer)
+    messages = [
+        {"role": "user", "content": "U1", "trainable": False},
+        {**_assistant("TOOL_TRACE", "CALL", tool_call=True), "trainable": False},
+        {"role": "tool", "name": "lookup", "tool_call_id": "functions.lookup:0", "content": "OK", "trainable": False},
+        {"role": "assistant", "content": "FIRST", "trainable": True},
+        {"role": "assistant", "content": "SECOND", "trainable": True},
+    ]
+    first, second = renderer.build_supervised_examples(messages, TrainOnWhat.CUSTOMIZED)
+    assert "TOOL_TRACE" in _decode_input(tokenizer, first[0])
+    assert "TOOL_TRACE" not in _decode_trained(tokenizer, *first)
+    assert "FIRST" in _decode_trained(tokenizer, *first)
+    assert "TOOL_TRACE" not in _decode_input(tokenizer, second[0])
+    assert "SECOND" in _decode_trained(tokenizer, *second)
+
+
+@pytest.mark.parametrize("turns", [1, 2])
+def test_explicit_consecutive_targets_keep_their_own_thinking(tokenizer, turns):
+    renderer = get_renderer("kimi_k25_disable_thinking", tokenizer)
+    row = [
+        {"role": "user", "content": "U1", "weight": 0},
+        {**_assistant("FIRST_TRACE", "DRAFT"), "weight": 1},
+        {**_assistant("SECOND_TRACE", "REVISION"), "weight": 1},
+        {"role": "user", "content": "U2", "weight": 0},
+        {**_assistant("LAST_TRACE", "ANSWER"), "weight": 1},
+    ]
+    if turns == 1:
+        row = row[:3]
+    datums = render_messages_to_datums(row, renderer=renderer, train_on_what=TrainOnWhat.CUSTOMIZED)
+    trained = [
+        tokenizer.decode(token for token, weight in zip(datum.token_ids, datum.token_weights) if weight)
+        for datum in datums
+    ]
+    for trace in ("FIRST_TRACE", "SECOND_TRACE", "LAST_TRACE")[: turns + 1]:
+        assert "".join(trained).count(trace) == 1
+    assert "FIRST_TRACE" not in tokenizer.decode(datums[-1].token_ids)
+
+
+def test_all_messages_keeps_unanswered_user_turn(tokenizer):
+    renderer = get_renderer("kimi_k25_disable_thinking", tokenizer)
+    messages = [
+        {"role": "user", "content": "QUESTION_ONE"},
+        {"role": "assistant", "content": "ANSWER_ONE"},
+        {"role": "user", "content": "QUESTION_TWO"},
+    ]
+    examples = renderer.build_supervised_examples(messages, TrainOnWhat.ALL_MESSAGES)
+    assert "QUESTION_TWO" in _decode_trained(tokenizer, *examples[-1])
+
+
+@pytest.mark.parametrize("mode", [TrainOnWhat.ALL_ASSISTANT_MESSAGES, TrainOnWhat.CUSTOMIZED])
+def test_user_weight_respects_requested_training_mode(tokenizer, mode):
+    renderer = get_renderer("kimi_k25_disable_thinking", tokenizer)
+    row = [
+        {"role": "user", "content": "QUESTION_ONE", "weight": 1},
+        {"role": "assistant", "content": "ANSWER_ONE", "weight": 1},
+        {"role": "user", "content": "QUESTION_TWO", "weight": 1},
+        {"role": "assistant", "content": "ANSWER_TWO", "weight": 1},
+    ]
+    datums = render_messages_to_datums(row, renderer=renderer, train_on_what=mode)
+    assert len(datums) == 2
+    for datum, suffix in zip(datums, ("ONE", "TWO"), strict=True):
+        trained = tokenizer.decode(token for token, weight in zip(datum.token_ids, datum.token_weights) if weight)
+        assert f"ANSWER_{suffix}" in trained
+        assert (f"QUESTION_{suffix}" in trained) == (mode == TrainOnWhat.CUSTOMIZED)
+        if suffix == "TWO":
+            assert "QUESTION_ONE" not in trained and "ANSWER_ONE" not in trained
 
 
 @pytest.mark.parametrize(
