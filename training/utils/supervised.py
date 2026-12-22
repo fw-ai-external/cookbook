@@ -1523,7 +1523,16 @@ def _build_renderer_supervised_examples(
     train_on_what: TrainOnWhat,
     requested_train_on_what: TrainOnWhat,
 ) -> list[tuple[Any, Any]]:
-    if _requires_renderer_supervised_examples(renderer, messages, requested_train_on_what):
+    split = _requires_renderer_supervised_examples(renderer, messages, requested_train_on_what)
+    # Explicit targets may include multiple reasoning replies to a single user.
+    # A mask over a built-in mode must respect that mode's existing split.
+    if (
+        train_on_what == TrainOnWhat.CUSTOMIZED
+        and (split or requested_train_on_what == TrainOnWhat.CUSTOMIZED)
+        and callable(getattr(type(renderer), "build_weighted_supervised_examples", None))
+    ):
+        return list(renderer.build_weighted_supervised_examples(messages, requested_train_on_what))
+    if split:
         build_supervised_examples = getattr(renderer, "build_supervised_examples", None)
         if build_supervised_examples is None:
             raise TypeError(
