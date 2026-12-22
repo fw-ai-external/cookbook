@@ -141,13 +141,6 @@ class DeployConfig:
     exact shape config.  Recipes populate this from
     ``profile.deployment_shape`` which returns the versioned path.
     Required: the cookbook never creates deployments without a shape."""
-    hot_load_bucket_type: str = "FW_HOSTED"
-    hot_load_trainer_job: str | None = None
-    """Trainer job name whose hot-load bucket this deployment should use.
-    Format: accounts/{account}/rlorTrainerJobs/{job_id}.
-    When set, the deployment copies the trainer's bucket URL at creation."""
-    enable_hot_load: bool = True
-    """Whether to create a hot-load-capable deployment."""
     hot_load_transition_type: str | None = None
     """How the deployment transitions in-flight requests during a weight sync.
 

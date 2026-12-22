@@ -37,6 +37,7 @@ examples/             Task code + one recipe call; no loop logic
   tools/              Standalone checkpoint, promotion and trainer utilities
   archive/            Deprecated examples, kept importable; do not extend
 renderer/             Chat renderers
+tokenization/         Fast tokenizer builders and shared segment encoding
 datasets/             Lightweight dataset validation and image geometry checks
 tests/                Unit and smoke tests
 ```

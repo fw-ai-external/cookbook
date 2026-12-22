@@ -54,17 +54,33 @@ or promote a model.
 4. Publish once. For FILE, record the exact sampler snapshot returned and
    check the deployment reports that snapshot. For RDMA, record the version
    returned by `weight_sync()`. After publication, send a small sampling request through the rollout route before admitting the first group.
-5. When migrating a deployment-owned run, restore its durable checkpoint to
-   a trainer-first run and create the rollout deployment against that trainer.
-   Preserve the previous resources until the restored run publishes and samples.
 
 | Gateway or hotload symptom | What to check |
 |---|---|
-| `hotload flow mismatch` or `hot_load_bucket_url ... conflicts with hot_load_trainer_job` | The existing trainer or rollout uses the deployment-owned layout. Restore from its durable checkpoint and create a trainer-first pair. |
+| `hot_load_bucket_url conflicts with hot_load_trainer_job` | Omit the bucket URL override. Set `hot_load_trainer_job` to the full resource name of the trainer that publishes the snapshots. |
 | Snapshot not found or serving reports a different snapshot | Check that the deployment's trainer attachment matches the writer and its bucket. Wait for the rollout to finish reattaching before publishing again. |
 | `FILE fallback is not allowed` | Check trainer and rollout readiness and compare their RDMA capabilities. For a dedicated LoRA run, verify RDMA LoRA support on each replica. If the trainer RDMA endpoint returns 404 or 405, use a compatible trainer image. |
 | Replay references missing or a shared-store mismatch | Use the sampler associated with the trainer and recapture expired references. Follow the [R3 migration checks](training-api.md#migrate-inline-r3-to-shared-storage) if the client still returns inline routing matrices. |
 | Serving rejects a replay mask or score-centering capture | Use a validated shape pair that supports replay capture and your selected loss. |
+
+## Inflight sampling
+
+Tinker-style [inflight sampling](https://tinker-docs.thinkingmachines.ai/tinker/howto/inflight_sampling/)
+publishes weights without waiting for every replica to finish loading, so
+rollouts can start as soon as a replica reports the required weight version.
+Call `training_client.save_weights_and_get_sampling_client(kind="inflight")`
+on a serverless training run. It saves ephemeral sampler weights, publishes
+them non-blockingly to the run's shared inflight weights, and returns a
+sampling client with a monotonic `min_weight_version` and a fresh
+`cache_namespace`. Serving admits a request once its inflight addon reaches
+`min_weight_version`; until then it returns HTTP 425 Too Early. The same
+client keeps its prompt-cache namespace across weight updates, while distinct
+inflight clients never share KV. Ephemeral inflight checkpoints use random
+auto-generated names and are reclaimed by run checkpoint retention; explicit
+`save_weights_for_sampler` checkpoints are untouched. Dedicated deployments do not support `kind="inflight"`;
+use `kind="snapshot"` and hotload the deployment explicitly. See
+[SDK checkpoints](sdk-checkpoints.md#inflight-sampling) and leave region
+placement to the service or deployment.
 
 ## The knobs
 

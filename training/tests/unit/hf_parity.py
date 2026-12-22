@@ -163,6 +163,8 @@ _ERGO_RENDERERS = frozenset({"ergo", "ergo_disable_thinking"})
 def _hf_messages_with_reasoning_parts(messages: list[dict], *, renderer_name: str) -> list[dict]:
     """Map normalized thinking parts to a tokenizer's native HF input shape."""
     supports_reasoning_parts = _ERGO_RENDERERS | {
+        "qwen4",
+        "qwen4_vl",
         "beam",
         "inkling2",
         "inkling2_disable_thinking",
@@ -193,7 +195,11 @@ def _hf_messages_with_reasoning_parts(messages: list[dict], *, renderer_name: st
             normalized["reasoning_content"] = reasoning
         if renderer_name == "beam":
             normalized["content"] = "".join(part["text"] for part in content if part.get("type") == "text")
-        if renderer_name.startswith(("kimi_k3", "inkling2")) or renderer_name in _ERGO_RENDERERS:
+        if (
+            renderer_name.startswith(("kimi_k3", "inkling2"))
+            or renderer_name in {"qwen4", "qwen4_vl"}
+            or renderer_name in _ERGO_RENDERERS
+        ):
             # These templates consume reasoning from the top-level field,
             # not from structured thinking content parts.
             normalized["content"] = [

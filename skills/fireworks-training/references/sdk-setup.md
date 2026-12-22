@@ -39,7 +39,7 @@ uv pip install -e .
 python3 -m venv .venv && source .venv/bin/activate && pip install -e .
 ```
 
-The cookbook requires `fireworks-ai>=1.2.46,<2`. `--pre` is not required.
+The cookbook requires `fireworks-ai>=1.2.48,<2`. `--pre` is not required.
 The legacy `0.19.20` package does not contain `fireworks.training`; install the
 cookbook dependencies above to upgrade.
 Training requires Python 3.11+ (the setup examples use 3.12). The cookbook declares
@@ -153,7 +153,12 @@ python -m pytest tests/
 ## Upgrading the SDK
 
 The required SDK range is declared in `training/pyproject.toml`. For a PyPI
-installation, run `python -m pip install --upgrade fireworks-training-cookbook`.
+installation, run
+`python -m pip install --upgrade fireworks-training-cookbook fireworks-ai`.
+Naming `fireworks-ai` upgrades the SDK too, within the cookbook's range;
+`--upgrade` alone leaves an installed SDK that already fits the range as it is.
+Once per session the skills check this for you
+([SDK updates](skill-updates.md#sdk-updates)).
 For an editable source installation:
 
 ```bash

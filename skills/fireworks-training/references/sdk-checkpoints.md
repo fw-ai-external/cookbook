@@ -50,6 +50,43 @@ When the SDK creates a sampling session from a checkpoint, its default HTTP
 read timeout is 150 seconds so the server can wait for the checkpoint or
 return a not-found error.
 
+## Inflight sampling
+
+Tinker-style [inflight sampling](https://tinker-docs.thinkingmachines.ai/tinker/howto/inflight_sampling/)
+lets a training loop publish updated sampler weights and keep sampling without
+blocking on every serving replica finishing its load. Call:
+
+```python
+sampling_client = training_client.save_weights_and_get_sampling_client(
+    kind="inflight",
+)
+```
+
+- `kind="snapshot"` (the default) preserves pinned snapshot behavior:
+  `save_weights_for_sampler` followed by a sampling client pinned to that
+  checkpoint. Use it for evaluation or promotion identities.
+- `kind="inflight"` is serverless-only: it saves ephemeral sampler weights
+  under an auto-generated name and publishes them non-blockingly through the
+  session's `/api/v1/publish_inflight_weights` endpoint. Each call returns a
+  `FiretitanSamplingClient` with the next monotonic `min_weight_version`, a fresh
+  `cache_namespace`, and `inflight=True`. Every completion carries
+  `Fireworks-Min-Weight-Version` and `Fireworks-Inflight-Sampling: 1` and
+  composes `prompt_cache_isolation_key` from the namespace (or
+  `<namespace>:<caller-key>`), so one client reuses KV across turns and weight
+  updates while distinct inflight clients never share KV. Dedicated deployments
+  reject `kind="inflight"`; use `kind="snapshot"` there.
+- A request waits up to 90 seconds for its `min_weight_version` to load, then
+  fails with HTTP 425. The SDK always uses that 90-second default; direct HTTP
+  callers can shorten the wait with `Fireworks-Inflight-Wait-Timeout: <seconds>`
+  (0 through 90). Values outside that range are rejected with HTTP 400.
+- Ephemeral inflight checkpoints use random auto-generated names and are
+  reclaimed by checkpoint retention/GC rather than deleted synchronously on
+  publish; explicit `save_weights_for_sampler` calls are unaffected.
+- `save_weights_and_get_sampling_client_async` and
+  `save_weights_and_get_sampling_client_submit` provide async and future
+  variants. Do not hard-code a region; let the service or deployment resolve
+  placement.
+
 The trainer API rejects an existing non-DCP directory before distributed
 checkpoint loading, so a sampler/DCP type mismatch is returned as a
 request-level user error rather than a trainer-wide failure.
@@ -216,7 +253,9 @@ Filter on `promotable` before promoting, as with `list_checkpoints(job_id)`.
 
 This is an SDK-level detail, surfaced when you call `save_weights_for_sampler_ext` directly. For full-parameter training, only `base` sampler saves are promotable; `delta` saves are not. LoRA always saves the full adapter, so every LoRA sampler checkpoint is promotable. The SDK-managed sampler backend records the base-then-delta chain for recipe hotload; recipe-level `ckpt.save(promotable=True)` always saves `base`. Full-parameter recipe saves keep the resumable name `step-N` and export the promotable sampler as `step-N-base`, preserving any live hotload delta named `step-N`. Promotion by the original logical name, including `step-N-cal`, also accepts its full-parameter `-base` export in the current run. Initial FILE publication after full-parameter resume also uses `step-N-base`, so it preserves the previously published `step-N` delta. LoRA and RDMA publication are unchanged.
 
-`checkpoint_type="merged_base"` is a third, LoRA-only value. Instead of saving the standalone adapter, the trainer folds the active adapter into the base weights (`W <- W + scaling*(B@A)`), strips the adapter metadata, and exports a full base checkpoint that promotes as `INFERENCE_BASE` / `HF_BASE_MODEL`. The session must have a non-trivial adapter — either trained in this run, or loaded via `load_adapter` / the recipe `warm_start_from_adapter`; a fresh LoRA session has zero-delta weights, so the save fails with a user error instead of producing a checkpoint. A successful merged-base save is a full standalone checkpoint, so — like `base` — it never participates in the delta chain. Note this client-side adapter load is the supported path; control-plane `warmStartFrom` of a LoRA addon is **not** effective and is rejected for service-mode RLOR jobs.
+Serverless training does not support `checkpoint_type="merged_base"`. Omit `checkpoint_type` to save the LoRA adapter. To export a full model with the adapter merged, use a dedicated trainer.
+
+On a dedicated LoRA trainer, set `checkpoint_type="merged_base"` for a full export. Instead of saving the standalone adapter, the trainer folds the active adapter into the base weights (`W <- W + scaling*(B@A)`), strips the adapter metadata, and exports a full base checkpoint that promotes as `INFERENCE_BASE` / `HF_BASE_MODEL`. The session must have a non-trivial adapter — either trained in this run, or loaded via `load_adapter` / the recipe `warm_start_from_adapter`; a fresh LoRA session has zero-delta weights, so the save fails with a user error instead of producing a checkpoint. A successful merged-base save is a full standalone checkpoint, so — like `base` — it never participates in the delta chain. Note this client-side adapter load is the supported path; control-plane `warmStartFrom` of a LoRA addon is **not** effective and is rejected for service-mode RLOR jobs.
 
 For a merged-base save, optional `export_precision` selects the final checkpoint encoding: `source`, `bf16`, `nvfp4`, `mxfp8`, or `fp8_block128`. It defaults to `source`; callers do not provide the input precision. The trainer resolves the target from source metadata or the explicit override, then uses the same projection pipeline for both: dequantize, merge in BF16/FP32, encode the target, and stage it immediately. Dense models quantize MLP projections; MoE models quantize routed-expert projections. Packed source INT4 is regenerated with its original pack metadata. Promotion copies the resulting artifact without another precision conversion.
 
@@ -444,7 +483,7 @@ If `promote_checkpoint` returns `checkpoint "<name>" not found in GCS`:
 
 1. Call `FireworksClient.list_checkpoints(job_id)` (or run the `list_checkpoints.py` CLI wrapper) to see which rows the server will actually accept. See [`sdk-tools.md`](sdk-tools.md#listing-checkpoints-fireworksclientlist_checkpoints).
 2. Make sure your `output_model_id` passes `validate_output_model_id` and retry `promote_checkpoint.py` against one of those rows.
-3. If every promotable row still fails, **reach out to Fireworks support** — some recoveries (re-staging a sampler blob from surviving DCP state, looking up a pre-migration `PER_DEPLOYMENT` bucket) require server-side access.
+3. If every promotable row still fails, **reach out to Fireworks support** to check whether the sampler can be recovered from the saved training state.
 
 Use the row's full `name=` from `list_checkpoints` for promotion.
 

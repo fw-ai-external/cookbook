@@ -274,6 +274,12 @@ def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
     assert "cookbook/training/renderer/tito/__init__.py" in names
     assert "cookbook/training/renderer/tito/glm52.py" in names
     assert "cookbook/training/renderer/tito/registry.py" in names
+    assert {name for name in names if name.startswith("cookbook/training/tokenization/")} == {
+        "cookbook/training/tokenization/__init__.py",
+        "cookbook/training/tokenization/contracts.py",
+        "cookbook/training/tokenization/fingerprint.py",
+        "cookbook/training/tokenization/segmented.py",
+    }
     assert "cookbook/training/examples/harbor_rl/tito/sidecar.py" in names
     assert "cookbook/training/examples/harbor_rl/tito/_runtime_config.py" in names
     assert "cookbook/training/examples/harbor_rl/harnesses/exec.py" not in names

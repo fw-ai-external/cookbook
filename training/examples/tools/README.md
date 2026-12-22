@@ -8,7 +8,7 @@ Standalone utility scripts that complement the main cookbook recipes.
 | `migrate_managed_job.py` | Rerun a managed SFT, DPO or ORPO job on the Training API from its job name and your local copy of the data. See [Migrating a managed fine-tuning job](#migrating-a-managed-fine-tuning-job). |
 | `create_trainer_then_deployment.py` | Provision a trainer, block until it is ready, then create and wait for its linked hotload deployment. Supports opting the trainer out of reservations. |
 | `promote_checkpoint.py` | Promote a sampler checkpoint from the control plane checkpoint list to a deployable Fireworks model. |
-| `merge_lora_and_promote.py` | Merge a LoRA/PEFT adapter into its base (`checkpoint_type="merged_base"`) and promote the result as a full `HF_BASE_MODEL`. Provisions a short-lived LoRA trainer, loads `--adapter-model` (PEFT model resource) explicitly, saves the merged base, and promotes. |
+| `merge_lora_and_promote.py` | Merge a LoRA/PEFT adapter into its base (`checkpoint_type="merged_base"`) and promote the result as a full `HF_BASE_MODEL`. Serverless training does not support merged exports. This script provisions a short-lived dedicated LoRA trainer, loads `--adapter-model` (PEFT model resource) explicitly, saves the merged base, and promotes. |
 | `list_checkpoints.py` | List checkpoint rows known to the control plane for a trainer job. |
 | `reconnect_and_adjust_lr.py` | Reconnect to an existing trainer job and adjust the learning rate mid-run. |
 | `verify_logprobs.py` | Compare inference-time and training-time logprobs for a checkpoint. |

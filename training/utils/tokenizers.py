@@ -14,6 +14,7 @@ from fireworks.training.sdk.kimi.k2_identity import THINKING, COOKBOOK_THINKING_
 
 import transformers
 from training.tokenizer_compat import patch_duplicate_mistral_regex_kwarg
+from training.model_defaults import qwen4_tokenizer_revision
 from training.tokenizer_identity import (
     is_code_free_model_name,
     is_kimi_k3_k31_model_name,
@@ -348,7 +349,8 @@ def load_tokenizer(
     """Load a tokenizer with cookbook defaults.
 
     ``tokenizer_revision`` is optional; empty strings are treated as unset so
-    existing configs keep resolving HuggingFace ``main``. ``None`` preserves
+    existing configs resolve HuggingFace ``main`` except for pinned tokenizers
+    such as Qwen4. ``None`` preserves
     the legacy remote-code policy (enabled), while a reviewed tokenizer plan
     can explicitly enable or disable it. Recognized official DeepSeek V4/V4.1 data
     is one exception: it ships no remote code, so its policy always
@@ -366,6 +368,7 @@ def load_tokenizer(
     before allowing network access.
     """
     patch_duplicate_mistral_regex_kwarg()
+    tokenizer_revision = tokenizer_revision or qwen4_tokenizer_revision(tokenizer_model)
     local_base = base_model is not None and Path(base_model).is_dir()
     base_context = None if local_base else base_model
     if (

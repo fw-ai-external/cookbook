@@ -90,7 +90,7 @@ after `train_unembed` is `user_metadata` in Tinker, but Fireworks inserts
 | `sample(..., topk_sample_logprobs=..., target_prompt_logprobs=..., prompt_alt_tokens_k=..., prompt_logprobs_last_n=...)` | Newer arguments are absent from the native signature. |
 | `compute_logprobs(..., prompt_logprobs_last_n=...)` | Native signature accepts the prompt only. |
 | `service.close("success", detail=...).result()` | Native `service.close()` is synchronous and accepts neither argument. |
-| `save_weights_and_get_sampling_client()` | Combined operation is absent; use explicit publication below. |
+| `save_weights_and_get_sampling_client()` | Supported as `FiretitanTrainingClient.save_weights_and_get_sampling_client(name=None, retry_config=None, *, kind="snapshot", ttl_seconds=None)` (plus `_async` and `_submit` variants). `kind="snapshot"` returns a pinned sampler; `kind="inflight"` (serverless only) saves ephemeral weights, publishes non-blockingly to the shared inflight weights, and returns a sampler with a monotonic `min_weight_version`, a fresh per-save `cache_namespace`, and `inflight=True`. Dedicated deployments reject `kind="inflight"`. See `TINKER_COMPATIBILITY.md` and `fireworks-training/references/rl-hotload.md` / `sdk-checkpoints.md`. |
 | `copy_weights`, `save_weights_external`, console-URL helpers | Newer methods are absent; use supported Fireworks lifecycle/checkpoint operations. |
 | Tinker REST metadata, archive download, publication, deletion, TTL, project assignment | Do not pass these through. Use the documented Fireworks control plane where an equivalent exists. |
 

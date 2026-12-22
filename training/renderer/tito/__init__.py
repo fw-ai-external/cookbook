@@ -29,6 +29,7 @@ from training.renderer.tito.plugins import (
 from training.renderer.tito.qwen35 import Qwen35TITORenderer
 from training.renderer.tito.qwen36 import Qwen36TITORenderer
 from training.renderer.tito.qwen38 import Qwen38TITORenderer
+from training.renderer.tito.qwen4 import Qwen4TITORenderer
 from training.renderer.tito.registry import (
     build_sidecar_tito_renderer,
     get_tito_renderer_certification,
@@ -50,6 +51,7 @@ __all__ = [
     "Qwen35TITORenderer",
     "Qwen36TITORenderer",
     "Qwen38TITORenderer",
+    "Qwen4TITORenderer",
     "TITORendererCertification",
     "TITORendererExtension",
     "build_sidecar_tito_renderer",
