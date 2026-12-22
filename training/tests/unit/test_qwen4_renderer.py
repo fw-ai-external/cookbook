@@ -22,6 +22,7 @@ from training.utils.supervised import build_renderer, resolve_renderer_name
 from training.utils.tokenizers import load_deployment_tokenizer
 
 BASE = "accounts/fireworks/models/qwen4-35b-a3b"
+VISION_RENDERER = "qwen4_vl_disable_thinking"
 
 
 @pytest.fixture(scope="module")
@@ -175,3 +176,199 @@ def test_truncation_and_unsupported_content(tokenizer):
         renderer.build_generation_prompt([{"role": "user", "content": [{"type": "image"}]}])
     with pytest.raises(RendererError, match="tools"):
         renderer.build_generation_prompt([{"role": "tool", "content": "result"}])
+
+
+def test_image_slots_match_native_generation_and_training(tokenizer):
+    from PIL import Image
+    from fireworks.training import sdk
+    from training.utils.rl.rollout.renderer import build_multimodal_completions_prompt_token_ids
+
+    renderer = build_renderer(tokenizer, os.environ.get("QWEN4_TOKENIZER_PATH", QWEN4_TOKENIZER), VISION_RENDERER)
+    first = Image.new("RGB", (256, 256), "red")
+    second = Image.new("RGB", (512, 256), "blue")
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Literal <|image_pad|>"},
+                {"type": "image", "image": first},
+                {"type": "text", "text": " then "},
+                {"type": "image", "image": second},
+            ],
+        }
+    ]
+    prompt = renderer.build_generation_prompt(messages)
+    ids, images = build_multimodal_completions_prompt_token_ids(messages, prompt, tokenizer, renderer=renderer)
+    assert ids == tokenizer.apply_chat_template(
+        messages, tokenize=True, add_generation_prompt=True, enable_thinking=False
+    )
+    assert ids.count(renderer.image_placeholder_token_id) == 2
+    assert len(images) == 2 and images[0] != images[1]
+    assert [chunk.expected_tokens for chunk in prompt.chunks if isinstance(chunk, sdk.types.ImageChunk)] == [
+        64,
+        128,
+    ]
+    example, weights = renderer.build_supervised_example(
+        [*messages, {"role": "assistant", "content": "red then blue"}]
+    )
+    assert example.chunks[: len(prompt.chunks)] == prompt.chunks
+    assert not weights[: prompt.length].any()
+    assert weights[prompt.length :].all()
+    with pytest.raises(RendererError, match="image processor"):
+        build_renderer(
+            tokenizer, QWEN4_TOKENIZER, VISION_RENDERER, load_image_processor=False
+        ).build_generation_prompt(messages)
+
+
+def test_vision_tool_response_and_later_observation(tokenizer):
+    from training.utils.supervised import build_tool_prefixed_messages
+    from training.utils.rl.rollout.renderer import build_multimodal_completions_prompt_token_ids
+    from PIL import Image
+
+    renderer = build_renderer(tokenizer, os.environ.get("QWEN4_TOKENIZER_PATH", QWEN4_TOKENIZER), VISION_RENDERER)
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lake_move",
+                "parameters": {"type": "object", "properties": {"direction": {"type": "string"}}},
+            },
+        }
+    ]
+    user = {"role": "user", "content": [{"type": "image", "image": Image.new("RGB", (256, 256), "green")}]}
+    prefix = build_tool_prefixed_messages(
+        [{"role": "system", "content": "Choose a move."}], renderer=renderer, tools=tools
+    )
+    action = "<tool_call>\n<function=lake_move>\n<parameter=direction>\nleft\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    tokens = tokenizer.tokenize_segment(action, allow_special=True)
+    parsed, termination = renderer.parse_response(tokens)
+    assert termination == ParseTermination.STOP_SEQUENCE
+    assert json.loads(parsed["tool_calls"][0].function.arguments) == {"direction": "left"}
+    assert renderer.parse_response(tokens[:-2] + tokens[-1:])[1] == ParseTermination.MALFORMED
+    literal = tokenizer.tokenize_segment(action, allow_special=False) + tokens[-1:]
+    assert not renderer.parse_response(literal)[0].get("tool_calls")
+    result = {"role": "tool", "content": [{"type": "text", "text": "moved"}]}
+    messages = [*prefix, user, parsed, result, user]
+    prompt = renderer.build_generation_prompt(messages)
+    ids, images = build_multimodal_completions_prompt_token_ids(messages, prompt, tokenizer, renderer=renderer)
+    history = [
+        {"role": "system", "content": "Choose a move."},
+        user,
+        {"role": "assistant", "content": "", "tool_calls": [parsed["tool_calls"][0].model_dump()]},
+        result,
+        user,
+    ]
+    assert ids == tokenizer.apply_chat_template(
+        history, tools=tools, tokenize=True, add_generation_prompt=True, enable_thinking=False
+    )
+    assert len(images) == 2
+
+
+def test_parallel_calls_keep_argument_whitespace(tokenizer):
+    renderer = build_renderer(tokenizer, QWEN4_TOKENIZER, VISION_RENDERER, load_image_processor=False)
+    code = "    print(42)\n  "
+    block = f"<tool_call>\n<function=run>\n<parameter=code>\n{code}\n</parameter>\n</function>\n</tool_call>"
+    for separator in ("", "\n", "\n\n"):
+        ids = tokenizer.tokenize_segment(block + separator + block + "<|im_end|>", allow_special=True)
+        message, termination = renderer.parse_response(ids)
+        assert termination == ParseTermination.STOP_SEQUENCE
+        assert [json.loads(c.function.arguments)["code"] for c in message["tool_calls"]] == [code, code]
+    bad = tokenizer.tokenize_segment(block + "unexpected" + block + "<|im_end|>", allow_special=True)
+    assert renderer.parse_response(bad)[1] == ParseTermination.MALFORMED
+
+
+def test_tool_declarations_are_request_local_in_rollouts(tokenizer):
+    from training.utils.rl.rollout.renderer import single_turn_renderer_rollout
+
+    renderer = build_renderer(tokenizer, QWEN4_TOKENIZER, VISION_RENDERER, load_image_processor=False)
+
+    def prefix(kind):
+        return renderer.create_conversation_prefix_with_tools(
+            [
+                {
+                    "name": "echo",
+                    "description": "Echo",
+                    "parameters": {"type": "object", "properties": {"text": {"type": kind}}},
+                }
+            ]
+        )
+
+    text, number = prefix("string"), prefix("number")
+    wire = (
+        "<tool_call>\n<function=echo>\n<parameter=text>\n   42\n  \n</parameter>\n</function>\n</tool_call><|im_end|>"
+    )
+    tokens = tokenizer.tokenize_segment(wire, allow_special=True)
+
+    async def sample(prompt, **kwargs):
+        return [
+            SampledCompletion(
+                text=wire,
+                full_tokens=prompt + tokens,
+                prompt_len=len(prompt),
+                finish_reason="stop",
+                sampling_logprobs=[-0.5] * len(tokens),
+                inference_logprobs=[-0.4] * len(tokens),
+            )
+        ]
+
+    def reward(row, message, success):
+        assert success
+        assert json.loads(message["tool_calls"][0].function.arguments) == {"text": row["expected"]}
+        return 1.0
+
+    for messages, expected in [(text, "   42\n  "), (number, 42), (text, "   42\n  ")]:
+        run = asyncio.run(
+            single_turn_renderer_rollout(
+                {"messages": [*messages, {"role": "user", "content": "echo"}], "expected": expected},
+                renderer=renderer,
+                tokenizer=tokenizer,
+                message_builder=lambda row: row["messages"],
+                sample_with_prompt_tokens=sample,
+                reward_fn=reward,
+            )
+        )
+        assert run.segments[0].reward == 1.0
+
+
+def test_parallel_tool_history_matches_native_order(tokenizer):
+    renderer = build_renderer(tokenizer, QWEN4_TOKENIZER, VISION_RENDERER, load_image_processor=False)
+    history = [
+        {"role": "user", "content": "echo"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "type": "function",
+                    "id": "id1",
+                    "function": {"name": "echo", "arguments": '{"text":"hello"}'},
+                },
+                {
+                    "type": "function",
+                    "id": "id2",
+                    "function": {"name": "echo", "arguments": '{"text":"world"}'},
+                },
+            ],
+        },
+        {"role": "tool", "tool_call_id": "id2", "content": "world"},
+        {"role": "tool", "tool_call_id": "id1", "content": "hello"},
+    ]
+    for field in ("tool_call_id", "id"):
+        rows = history[:2] + [
+            {"role": "tool", field: row["tool_call_id"], "content": row["content"]} for row in history[2:]
+        ]
+        for last_id in ("id1", "unknown"):
+            rows[-1][field] = last_id
+            assert renderer.build_generation_prompt(rows).to_ints() == tokenizer.apply_chat_template(
+                rows, tokenize=True, add_generation_prompt=True, enable_thinking=False
+            )
+
+
+def test_truncation_preserves_answer_without_executing_calls(tokenizer):
+    renderer = build_renderer(tokenizer, QWEN4_TOKENIZER, VISION_RENDERER, load_image_processor=False)
+    answer = "<answer>4</answer>"
+    for suffix in ("", "<tool_call>"):
+        parsed, stop = renderer.parse_response(tokenizer.tokenize_segment(answer + suffix, allow_special=True))
+        assert stop == ParseTermination.MALFORMED
+        assert get_text_content(parsed) == answer
+        assert not parsed.get("tool_calls")
