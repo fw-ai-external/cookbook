@@ -75,6 +75,10 @@ sampling_client = training_client.save_weights_and_get_sampling_client(
   `<namespace>:<caller-key>`), so one client reuses KV across turns and weight
   updates while distinct inflight clients never share KV. Dedicated deployments
   reject `kind="inflight"`; use `kind="snapshot"` there.
+- A request waits up to 90 seconds for its `min_weight_version` to load, then
+  fails with HTTP 425. The SDK always uses that 90-second default; direct HTTP
+  callers can shorten the wait with `Fireworks-Inflight-Wait-Timeout: <seconds>`
+  (0 through 90). Values outside that range are rejected with HTTP 400.
 - Ephemeral inflight checkpoints use random auto-generated names and are
   reclaimed by checkpoint retention/GC rather than deleted synchronously on
   publish; explicit `save_weights_for_sampler` calls are unaffected.
