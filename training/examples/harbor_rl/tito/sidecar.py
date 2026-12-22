@@ -76,6 +76,11 @@ _SDK_RUNTIME_FILES = (
 )
 _COOKBOOK_RUNTIME_FILES = (
     "__init__.py",
+    # Ship encoding and certification only. Model builders run on the host.
+    "tokenization/__init__.py",
+    "tokenization/contracts.py",
+    "tokenization/fingerprint.py",
+    "tokenization/segmented.py",
     "examples/__init__.py",
     "examples/harbor_rl/__init__.py",
     "examples/harbor_rl/tito/__init__.py",

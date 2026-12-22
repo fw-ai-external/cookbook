@@ -1,10 +1,9 @@
-"""Qwen4 conversations using the model's native segmented tokenizer."""
+"""Qwen4 training with native or certified fast tokenization."""
 
 from __future__ import annotations
 
-import json
-import re
-from typing import Any, Protocol, runtime_checkable
+from functools import partial
+from typing import Any
 
 from fireworks.training import sdk
 
@@ -27,45 +26,47 @@ from training.renderer.reasoning_fields import (
     original_reasoning_content,
 )
 from training.renderer.tokenizer import Tokenizer
-from training.renderer.tito.shared import parse_xml_tool_argument
+from training.renderer.tito._qwen4 import Qwen4Chat
+from training.tokenization.contracts import QWEN4_CONTRACT_SHA256
+from training.tokenization.fingerprint import tokenizer_fingerprint
+from training.tokenization.segmented import SegmentedFastTokenizer
 
 
-@runtime_checkable
-class _SegmentedTokenizer(Protocol):
-    def tokenize_segment(self, text: str, *, allow_special: bool) -> list[int]: ...
+def _training_chat(tokenizer: Tokenizer, *, thinking: bool) -> Qwen4Chat:
+    if callable(getattr(tokenizer, "tokenize_segment", None)) and callable(
+        getattr(tokenizer, "apply_chat_template", None)
+    ):
+        return Qwen4Chat(
+            tokenizer,
+            thinking=thinking,
+            render_tokens=partial(tokenizer.apply_chat_template, tokenize=True, return_dict=False),
+        )
+    if not callable(getattr(getattr(tokenizer, "backend_tokenizer", None), "to_str", None)):
+        raise ValueError("Qwen4 requires tokenize_segment or its certified fast tokenizer.")
+    if tokenizer_fingerprint(tokenizer) != QWEN4_CONTRACT_SHA256:
+        raise ValueError("Qwen4 fast tokenizer does not match the certified vocabulary.")
+    return Qwen4Chat(SegmentedFastTokenizer(tokenizer), thinking=thinking)
 
 
 class Qwen4Renderer(Renderer):
     """Keep reasoning history and score only the answer following the closing think token."""
 
-    def __init__(self, tokenizer: Tokenizer) -> None:
+    _separate_system_turn_with_tools = True
+    _thinking = True
+
+    def __init__(self, tokenizer: Tokenizer, image_processor: Any = None) -> None:
         super().__init__(tokenizer)
-        if not isinstance(tokenizer, _SegmentedTokenizer):
-            raise RendererError("Qwen4 requires the native Qwen4 tokenizer with tokenize_segment.")
-        self._end = self._control("<|im_end|>")
-        self._eos = (self._end, self._control("<|endoftext|>"))
-        self._close = self._control("</think>")
-        self._tool = self._control("<tool_call>")
-        # The native default includes a reasoning-effort system message even
-        # when the caller supplies no system message.
-        self._preamble = self._template([], generate=False)
-
-    def _control(self, marker: str) -> int:
-        ids = self.tokenizer.tokenize_segment(marker, allow_special=True)
-        if len(ids) != 1:
-            raise RendererError(f"Expected one Qwen4 control token for {marker!r}.")
-        return ids[0]
-
-    def _template(self, messages: list[dict], *, generate: bool) -> list[int]:
-        # Rendering to a string first would let literal markers in user text
-        # become control IDs and would merge tokens across segment boundaries.
-        return self.tokenizer.apply_chat_template(
-            messages,
-            tokenize=True,
-            return_dict=False,
-            add_generation_prompt=generate,
-            preserve_thinking=True,
-        )
+        self.image_processor = image_processor
+        try:
+            self._chat = _training_chat(tokenizer, thinking=self._thinking)
+            self.image_placeholder_token_id = self._chat.control("<|image_pad|>")
+            self._vision_start = self._chat.control("<|vision_start|>")
+            self._vision_end = self._chat.control("<|vision_end|>")
+            self._newline = self._chat.control("\n")
+        except ValueError as exc:
+            raise RendererError(str(exc)) from exc
+        # The model inserts a reasoning-effort turn even without a system message.
+        self._preamble = self._chat.render([], generate=False)
 
     @property
     def has_extension_property(self) -> bool:
@@ -77,19 +78,15 @@ class Qwen4Renderer(Renderer):
         # BPE tokens spelling a literal marker inside the answer.
         return []
 
-    def create_conversation_prefix_with_tools(self, tools: list[ToolSpec], system_prompt: str = "") -> list[Message]:
-        if tools:
-            raise RendererError("The Qwen4 text renderer does not support tools.")
-        return [{"role": "system", "content": system_prompt}] if system_prompt else []
-
     def to_openai_message(self, message: Message) -> dict[str, Any]:
+        if message.get("response_format") is not None:
+            raise RendererError("Qwen4 does not support message-level response_format.")
         if (
-            message["role"] not in {"system", "developer", "user", "assistant"}
+            message["role"] not in {"system", "developer", "user", "assistant", "tool"}
             or message.get("tools")
-            or message.get("tool_calls")
             or message.get("unparsed_tool_calls")
         ):
-            raise RendererError("The Qwen4 text renderer does not support tools.")
+            raise RendererError("Unsupported Qwen4 role, tool declaration or unparsed tool call.")
         content = message.get("content")
         thoughts = []
         if isinstance(content, list):
@@ -114,116 +111,11 @@ class Qwen4Renderer(Renderer):
             if not present:
                 reasoning = "".join(thoughts)
             result["reasoning_content"] = reasoning
+        if calls := message.get("tool_calls"):
+            if message["role"] != "assistant":
+                raise RendererError("Only Qwen4 assistant turns can call tools.")
+            result["tool_calls"] = [call if isinstance(call, dict) else call.model_dump(mode="json") for call in calls]
         return result
-
-    def build_generation_prompt(
-        self,
-        messages: list[Message],
-        role: Role = "assistant",
-        prefill: str | None = None,
-    ) -> sdk.ModelInput:
-        if role != "assistant":
-            raise RendererError("Qwen4 generation requires the assistant role.")
-        ids = self._template([self.to_openai_message(m) for m in messages], generate=True)
-        if prefill:
-            ids.extend(self.tokenizer.tokenize_segment(prefill, allow_special=False))
-        return sdk.ModelInput(chunks=[sdk.EncodedTextChunk(tokens=ids)])
-
-    def render_message(self, message: Message, ctx: RenderContext) -> RenderedMessage:
-        # With preserved history, each turn has the same encoding alone and
-        # in context. Keep the system preamble once. The newline after EOS
-        # belongs to the next observation, never to the sampled action.
-        raw = self.to_openai_message(message)
-        ids = self._template([raw], generate=False)
-        role = "system" if raw["role"] == "developer" else raw["role"]
-        header = f"<|im_start|>{role}\n" + ("<think>" if role == "assistant" else "")
-        prefix = self._preamble + self.tokenizer.tokenize_segment(header, allow_special=True)
-        newline = [self._control("\n")]
-        if ids[: len(prefix)] != prefix or ids[-2:] != [self._end, *newline]:
-            raise RendererError("Unexpected Qwen4 turn boundaries.")
-        start = newline + prefix[len(self._preamble) :] if ctx.idx else prefix
-        return RenderedMessage(
-            header=sdk.EncodedTextChunk(tokens=start),
-            output=[sdk.EncodedTextChunk(tokens=ids[len(prefix) : -1])],
-        )
-
-    def parse_response(self, response: list[int]) -> tuple[Message, ParseTermination]:
-        # The prompt already contains the opening <think>. A truncated thought
-        # must never leak into the answer passed to a reward function.
-        end = next((i for i, token in enumerate(response) if token in self._eos), len(response))
-        body = response[:end]
-        closed = self._close in body
-        split = body.index(self._close) if closed else len(body)
-        message: Message = {"role": "assistant", "content": []}
-        if split:
-            message["content"].append({"type": "thinking", "thinking": self.tokenizer.decode(body[:split])})
-        answer = body[split + 1 :]
-        # Graders can ignore the termination status. Withhold the answer
-        # for malformed control sequences, including data after the first
-        # EOS. Ordinary BPE text that quotes these markers is unaffected.
-        if self._tool in answer or self._close in answer or end < len(response) - 1:
-            return message, ParseTermination.MALFORMED
-        if answer:
-            message["content"].append({"type": "text", "text": self.tokenizer.decode(answer)})
-        if closed and end == len(response) - 1:
-            return message, ParseTermination.STOP_SEQUENCE
-        return message, ParseTermination.MALFORMED
-
-
-def _factory(tokenizer: Tokenizer, image_processor: Any = None) -> Qwen4Renderer:
-    return Qwen4Renderer(tokenizer)
-
-
-register_renderer("qwen4", _factory)
-
-
-def _parse_function(body: str, tools: list[dict]) -> ToolCall | None:
-    """Strip just the protocol's framing newlines. Whitespace inside values is data."""
-    match = re.fullmatch(r"\r?\n<function=([^>\r\n]+)>\r?\n(.*?)</function>\r?\n", body, re.DOTALL)
-    if not match:
-        return None
-    name, parameters = match.groups()
-    args = {}
-    pos = 0
-    while pos < len(parameters):
-        item = _PARAMETER.match(parameters, pos)
-        if not item:
-            return None
-        key, value = item.groups()
-        if key in args:
-            return None
-        args[key] = parse_xml_tool_argument(value, parameter_name=key, tool_name=name, tools=tools)
-        pos = item.end()
-    return ToolCall(function=ToolCall.FunctionBody(name=name, arguments=json.dumps(args)))
-
-
-_PARAMETER = re.compile(r"<parameter=([^>\r\n]+)>\r?\n(.*?)\r?\n</parameter>\r?\n", re.DOTALL)
-
-
-class Qwen4VLRenderer(Qwen4Renderer):
-    """Opt-in image and tool turns with the canonical empty reasoning prefill."""
-
-    _preserves_explicit_empty_system_with_tools = True
-
-    def __init__(self, tokenizer: Tokenizer, image_processor: Any = None) -> None:
-        super().__init__(tokenizer)
-        self.image_processor = image_processor
-        self.image_placeholder_token_id = self._control("<|image_pad|>")
-        self._tool_end = self._control("</tool_call>")
-        self._think = self._control("<think>")
-        self._vision_start = self._control("<|vision_start|>")
-        self._vision_end = self._control("<|vision_end|>")
-
-    def _template(self, messages: list[dict], *, generate: bool, tools=None) -> list[int]:
-        return self.tokenizer.apply_chat_template(
-            messages,
-            tools=tools,
-            tokenize=True,
-            return_dict=False,
-            add_generation_prompt=generate,
-            preserve_thinking=True,
-            enable_thinking=False,
-        )
 
     def create_conversation_prefix_with_tools(self, tools: list[ToolSpec], system_prompt: str = "") -> list[Message]:
         # Qwen4 places declarations in its synthetic effort turn, before the
@@ -257,17 +149,21 @@ class Qwen4VLRenderer(Qwen4Renderer):
         if tools := message.get("tools"):
             if ctx.idx or message["role"] != "system" or message["content"]:
                 raise RendererError("Qwen4 tool declarations require a leading tools prefix.")
-            ids = self._template([], generate=False, tools=tools)
+            ids = self._chat.render([], generate=False, tools=tools)
             return RenderedMessage(header=sdk.EncodedTextChunk(tokens=ids[:-1]), output=[])
         role = message["role"]
-        content = message["content"]
+        content = message.get("content")
         images = []
         if isinstance(content, list):
             for part in content:
                 if isinstance(part, dict) and part.get("type") == "image":
-                    if role != "user" or "image" not in part:
+                    if "image" not in part:
+                        raise RendererError("Qwen4 requires image data alongside text and reasoning.")
+                    if role != "user":
                         raise RendererError("Qwen4 images require a user turn and image data.")
                     images.append(part["image"])
+        if role != "assistant" and (message.get("tool_calls") or message.get("unparsed_tool_calls")):
+            raise RendererError("Only Qwen4 assistant turns can call tools.")
         if images:
             if any(part.get("type") not in ("image", "text") for part in content if isinstance(part, dict)):
                 raise RendererError("Unsupported Qwen4 image content.")
@@ -286,19 +182,15 @@ class Qwen4VLRenderer(Qwen4Renderer):
                 raise RendererError("Qwen4 tool results must be text.")
             raw = {"role": "tool", "content": content}
         else:
-            raw = super().to_openai_message({**message, "tool_calls": []})
-        if calls := message.get("tool_calls"):
-            if role != "assistant":
-                raise RendererError("Only Qwen4 assistant turns can call tools.")
-            raw["tool_calls"] = [call if isinstance(call, dict) else call.model_dump(mode="json") for call in calls]
-        ids = self._template([raw], generate=False)
+            raw = self.to_openai_message(message)
+        ids = self._chat.render([raw], generate=False)
         role = "system" if role == "developer" else role
         header = f"<|im_start|>{role}\n" + ("<think>" if role == "assistant" else "")
-        prefix = self._preamble + self.tokenizer.tokenize_segment(header, allow_special=True)
-        newline = [self._control("\n")]
-        if role == "assistant" and ids[len(prefix) : len(prefix) + 1] == [self._close]:
-            prefix.append(self._close)
-        if ids[: len(prefix)] != prefix or ids[-2:] != [self._end, *newline]:
+        prefix = self._preamble + self._chat.segments.tokenize_segment(header, allow_special=True)
+        newline = [self._newline]
+        if not self._thinking and role == "assistant" and ids[len(prefix) : len(prefix) + 1] == [self._chat.close]:
+            prefix.append(self._chat.close)
+        if ids[: len(prefix)] != prefix or ids[-2:] != [self._chat.end, *newline]:
             raise RendererError("Unexpected Qwen4 turn boundaries.")
         start = newline + prefix[len(self._preamble) :] if ctx.idx else prefix
         return RenderedMessage(
@@ -323,6 +215,21 @@ class Qwen4VLRenderer(Qwen4Renderer):
             if current["role"] != "tool":
                 i += 1
                 continue
+            # Image tools attach each observation in a user turn immediately
+            # after its result. Keep that pair in place between parallel calls.
+            if i == 0:
+                raise RendererError("Qwen4 tools require a preceding assistant turn.")
+            previous = ordered[i - 1]
+            if previous["role"] != "assistant":
+                parts = previous.get("content")
+                if not (
+                    i >= 2
+                    and ordered[i - 2]["role"] == "tool"
+                    and previous["role"] == "user"
+                    and isinstance(parts, list)
+                    and any(isinstance(p, dict) and p.get("type") == "image" for p in parts)
+                ):
+                    raise RendererError("Qwen4 tools require a preceding assistant turn.")
             start = i
             while i < len(ordered) and ordered[i]["role"] == "tool":
                 i += 1
@@ -337,65 +244,83 @@ class Qwen4VLRenderer(Qwen4Renderer):
     def build_supervised_example(
         self, messages: list[Message], train_on_what: TrainOnWhat = TrainOnWhat.LAST_ASSISTANT_MESSAGE
     ):
-        return super().build_supervised_example(self._ordered(messages), train_on_what)
+        example, weights = super().build_supervised_example(self._ordered(messages), train_on_what)
+        # Image patches are context, even when the surrounding user text is trainable.
+        offset = 0
+        for chunk in example.chunks:
+            if isinstance(chunk, sdk.types.ImageChunk):
+                weights[offset : offset + chunk.length] = 0
+            offset += chunk.length
+        return example, weights
 
     def build_generation_prompt(
         self, messages: list[Message], role: Role = "assistant", prefill: str | None = None
     ) -> sdk.ModelInput:
         if role != "assistant":
             raise RendererError("Qwen4 generation requires the assistant role.")
-        prompt = Renderer.build_generation_prompt(self, self._ordered(messages), role)
+        # Keep the single native encode for text histories. Encoding the
+        # synthetic effort turn separately for every message is expensive.
+        if all(
+            m["role"] != "tool" and not m.get("tools") and not isinstance(m.get("content"), list) for m in messages
+        ):
+            ids = self._chat.render([self.to_openai_message(m) for m in messages], generate=True)
+            if prefill:
+                ids.extend(self._chat.segments.tokenize_segment(prefill, allow_special=False))
+            return sdk.ModelInput.from_ints(ids)
+        prompt = super().build_generation_prompt(self._ordered(messages), role)
         if prefill:
             prompt.chunks.append(
-                sdk.EncodedTextChunk(tokens=self.tokenizer.tokenize_segment(prefill, allow_special=False))
+                sdk.EncodedTextChunk(tokens=self._chat.segments.tokenize_segment(prefill, allow_special=False))
             )
         return prompt
 
     def parse_response(self, response: list[int]) -> tuple[Message, ParseTermination]:
-        return self.parse_response_with_messages(response, [])
+        return self._parse_response(response, None)
 
     def parse_response_with_messages(
         self, response: list[int], messages: list[Message]
     ) -> tuple[Message, ParseTermination]:
-        # Both think markers were prefilled. Only real control IDs open calls.
-        malformed = (Message(role="assistant", content=[]), ParseTermination.MALFORMED)
+        return self._parse_response(response, messages)
+
+    def _parse_response(self, response: list[int], messages: list[Message] | None) -> tuple[Message, ParseTermination]:
+        reasoning = []
         if not response:
-            return malformed
-        terminated = response[-1] in self._eos
-        body = response[:-1] if terminated else response
-        if any(token in (*self._eos, self._close, self._think) for token in body):
-            return malformed
-        index = body.index(self._tool) if self._tool in body else len(body)
-        if self._tool_end in body[:index]:
-            return malformed
-        result = Message(role="assistant", content=self.tokenizer.decode(body[:index]))
-        if not terminated:
-            # Keep visible answer text for graders, never execute truncated calls.
-            return result, ParseTermination.MALFORMED
-        # The tool schema belongs to this conversation. A shared renderer
-        # may be processing other requests with different parameter types.
-        specs = messages[0].get("tools") if messages and messages[0].get("role") == "system" else None
-        tools = [spec if "function" in spec else {"function": spec} for spec in specs or []]
-        calls = []
-        while index < len(body):
-            if body[index] != self._tool or self._tool_end not in body[index + 1 :]:
-                return malformed
-            end = body.index(self._tool_end, index + 1)
-            if self._tool in body[index + 1 : end]:
-                return malformed
-            call = _parse_function(self.tokenizer.decode(body[index + 1 : end]), tools)
-            if call is None:
-                return malformed
-            calls.append(call)
-            index = end + 1
-            if index < len(body) and body[index] != self._tool:
-                next_call = body.index(self._tool, index) if self._tool in body[index:] else len(body)
-                if self.tokenizer.decode(body[index:next_call]).strip():
-                    return malformed
-                index = next_call
-        if calls:
-            result["tool_calls"] = calls
+            return Message(role="assistant", content=[]), ParseTermination.MALFORMED
+        try:
+            parsed = self._chat.split_reasoning(response)
+            if parsed.reasoning:
+                reasoning.append({"type": "thinking", "thinking": parsed.reasoning})
+            answer, tool_ids = self._chat.split_answer(parsed)
+            if self._thinking:
+                parts = [*reasoning, {"type": "text", "text": answer}] if answer else reasoning
+                result = Message(role="assistant", content=parts)
+            else:
+                result = Message(role="assistant", content=answer)
+            if not parsed.terminated or parsed.reasoning_open:
+                # Graders can see partial text. Never execute an incomplete action.
+                return result, ParseTermination.MALFORMED
+            if tool_ids:
+                # Standalone historical decoding has no schema. Contextual decoding
+                # only admits functions declared on this request.
+                specs = messages[0].get("tools") if messages and messages[0].get("role") == "system" else None
+                functions = self._chat.parse_calls(
+                    tool_ids, None if messages is None else (specs or []), allow_crlf=True
+                )
+                result["tool_calls"] = [ToolCall(function=ToolCall.FunctionBody(**fn)) for fn in functions]
+        except sdk.TITOParseError:
+            return Message(role="assistant", content=reasoning), ParseTermination.MALFORMED
         return result, ParseTermination.STOP_SEQUENCE
 
 
-register_renderer("qwen4_vl_disable_thinking", Qwen4VLRenderer)
+class Qwen4DisableThinkingRenderer(Qwen4Renderer):
+    """Image and tool turns with the canonical empty reasoning prefill."""
+
+    _thinking = False
+
+
+# Preserve the original public class name for callers constructing it directly.
+Qwen4VLRenderer = Qwen4DisableThinkingRenderer
+
+register_renderer("qwen4", Qwen4Renderer)
+register_renderer("qwen4_vl", Qwen4Renderer)
+register_renderer("qwen4_vl_disable_thinking", Qwen4DisableThinkingRenderer)

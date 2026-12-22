@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fireworks-training-cookbook"
 # Promotion owns this version; published metadata is synchronized back to staging.
-version = "2026.12.22.1"
+version = "2026.12.18.1"
 description = "Training recipes and utilities for the Fireworks Training API"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -128,7 +128,9 @@ packages = [
     "training.renderer.tito._vendored.deepseek_v4",
     "training.renderer.tito._vendored.deepseek_v41",
     "training.renderer.tito._vendored.kimi_k31",
+    "training.renderer.tito._vendored.qwen4",
     "training.tito",
+    "training.tokenization",
     "training.utils",
     "training.utils.distillation",
     "training.utils.rl",
@@ -144,6 +146,7 @@ packages = [
 "training.renderer.tito._vendored.deepseek_v4" = ["LICENSE", "PROVENANCE.md"]
 "training.renderer.tito._vendored.deepseek_v41" = ["LICENSE", "PROVENANCE.md"]
 "training.renderer.tito._vendored.kimi_k31" = ["LICENSE", "PROVENANCE.md"]
+"training.renderer.tito._vendored.qwen4" = ["LICENSE", "PROVENANCE.md"]
 "training.examples.sft" = ["text2sql_dataset.jsonl", "food_reasoning.jsonl", "data/support_triage_train.jsonl"]
 "training.examples.skill_to_weights" = [
     "skills/*/SKILL.md",

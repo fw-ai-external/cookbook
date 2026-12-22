@@ -95,7 +95,9 @@ def get_qwen_info() -> dict[str, ModelAttributes]:
     return {
         "Qwen3-VL-30B-A3B-Instruct": ModelAttributes(org, "3", "30B-A3B", True, _QWEN3_VL_INSTRUCT, is_vl=True),
         "Qwen3-VL-235B-A22B-Instruct": ModelAttributes(org, "3", "235B-A22B", True, _QWEN3_VL_INSTRUCT, is_vl=True),
-        "Qwen4-35B-A3B": ModelAttributes(org, "4", "35B-A3B", True, ("qwen4",)),
+        "Qwen4-35B-A3B": ModelAttributes(
+            org, "4", "35B-A3B", True, ("qwen4", "qwen4_vl", "qwen4_vl_disable_thinking"), is_vl=True
+        ),
         "Qwen3-8B-Base": ModelAttributes(org, "3", "8B", False, _ROLE_COLON),
         "Qwen3-30B-A3B-Base": ModelAttributes(org, "3", "30B-A3B", False, _ROLE_COLON),
         "Qwen3-8B": ModelAttributes(org, "3", "8B", True, _QWEN3),

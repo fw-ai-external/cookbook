@@ -60,7 +60,7 @@ def get_image_processor(
 
         return Inkling2ImageTokenCounter.from_pretrained(model_name)
 
-    if renderer_name == "qwen4_vl_disable_thinking":
+    if renderer_name in {"qwen4_vl", "qwen4_vl_disable_thinking"}:
         # Count patches from the same checkpoint as the native tokenizer.
         # CPU-only rollout clients do not need torchvision or checkpoint Python.
         from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil

@@ -11,11 +11,14 @@ touches a renderer's chat template, stop semantics, or weight masking. Always
 pair it with [renderer verification](renderer-verification.md), which is the
 validation half of the loop.
 
-For Qwen4-35B-A3B text RL, install the `qwen4` cookbook extra and use
-`Qwen/Qwen4-35B-A3B` as the deployment tokenizer. Its Python chat encoder
-requires segmented tokenization. Use the [Qwen4 renderer](../../../training/renderer/README.md#qwen4-text-rl)
-with its pinned tokenizer revision and compare IDs before decoding. Literal
-marker text and control tokens can decode to identical strings.
+For Qwen4-35B-A3B, [build the fast tokenizer](../../../training/renderer/README.md#qwen4-text-rl)
+and use it for training and TITO. Set the renderer explicitly to `qwen4`
+for text. Existing recipes using the native Python tokenizer still require
+the `qwen4` extra. Compare token IDs before decoding because literal markers
+and control tokens can decode to identical strings.
+For image prompts use `qwen4_vl` for reasoning or `qwen4_vl_disable_thinking`
+for an empty reasoning prefill. Each mode supports function tools. For text
+and tool calls in the SDK sidecar, see [TITO](rl-agentic.md).
 
 ## 1. Contract — four methods
 
@@ -133,7 +136,7 @@ not be selected by the history-mode enum.
   `kimi_k31_<low|high|max>` pin a tier and `kimi_k31_disable_thinking`
   drops the think channel. Dataset tool-call `arguments` strings reach the
   encoder byte-for-byte for this renderer. The fast-tokenizer bundle from
-  `training.utils.kimi_k31_tokenizer` works with both the Cookbook renderer
+  `training.tokenization.kimi_k31` works with both the Cookbook renderer
   and TITO. Saving/reloading a native bundle preserves its K3 or K3.1 chat
   profile. Both profiles share vocabulary/image special-token IDs, but use
   distinct pinned chat encoders; do not substitute one encoder for the other.

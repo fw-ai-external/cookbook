@@ -1,7 +1,8 @@
 """Verify that the built cookbook artifact imports with published dependencies.
 
 Run this script from outside the checkout after ``pip install .``. It discovers
-the base modules shipped from ``training.dataset_utils``, ``training.recipes``, and
+the base modules shipped from ``training.dataset_utils``, ``training.recipes``,
+``training.tokenization``, and
 ``training.utils`` in the checkout, then imports them from the installed wheel.
 No credentials, network, or GPU are required.
 """
@@ -44,12 +45,14 @@ def main() -> None:
     modules = [
         "training.renderer._vendored.kimi_k3.encoding_k3",
         "training.renderer.tito._vendored.kimi_k31.encoding_k3",
+        "training.renderer.tito.qwen4",
+        "training.renderer.tito._vendored.qwen4.encoding_qwen4",
         "training.renderer._kimi_native_encoding",
         "fireworks.training.sdk.kimi.k3",
         "training.renderer.tito.deepseek_v41",
         "training.renderer.tito._vendored.deepseek_v41.encoding",
     ]
-    for package_name in ("dataset_utils", "recipes", "utils"):
+    for package_name in ("dataset_utils", "recipes", "tokenization", "utils"):
         modules.extend(_checkout_modules(CHECKOUT_PACKAGE / package_name))
 
     for module_name in modules:
@@ -75,6 +78,9 @@ def main() -> None:
         "renderer/_vendored/kimi_k3/PROVENANCE.md",
         "renderer/tito/_vendored/kimi_k31/LICENSE",
         "renderer/tito/_vendored/kimi_k31/PROVENANCE.md",
+        "renderer/tito/_vendored/qwen4/LICENSE",
+        "renderer/tito/_vendored/qwen4/PROVENANCE.md",
+        "renderer/tito/_vendored/qwen4/encoding_qwen4.py",
         "renderer/tito/_vendored/deepseek_v41/LICENSE",
         "renderer/tito/_vendored/deepseek_v41/PROVENANCE.md",
         "renderer/tito/_vendored/deepseek_v41/encoding.py",

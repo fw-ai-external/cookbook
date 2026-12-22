@@ -11,7 +11,7 @@ from fireworks.training.sdk.sampling import SampledCompletion
 from training.model_defaults import QWEN4_REVISION, QWEN4_TOKENIZER
 from training.recipes.rl_loop import single_turn_rollout_fn
 from training.renderer._tokenizer_utils import _get_hf_tokenizer
-from training.renderer.base import ParseTermination, get_text_content
+from training.renderer.base import ParseTermination, TrainOnWhat, get_text_content
 from training.renderer.errors import RendererError
 from training.renderer.qwen4 import Qwen4Renderer
 from training.renderer.tokenizer import get_tokenizer
@@ -58,9 +58,20 @@ def test_exact_renderer_defaults_and_overrides(tmp_path):
         resolve_renderer_name(str(local))
 
 
-def test_requires_native_tokenization():
+def test_requires_segmented_tokenization():
     with pytest.raises(RendererError, match="tokenize_segment"):
         Qwen4Renderer(SimpleNamespace())
+    with pytest.raises(RendererError, match="one Qwen4 control"):
+        Qwen4Renderer(SimpleNamespace(tokenize_segment=lambda *_a, **_kw: [1, 2], apply_chat_template=lambda: []))
+
+
+@pytest.mark.parametrize("suffix", ["</think>", "</tool_call>", "<tool_call>invalid</tool_call>"])
+def test_invalid_action_keeps_valid_reasoning(tokenizer, suffix):
+    ids = tokenizer.tokenize_segment("plan</think>" + suffix + "<|im_end|>", allow_special=True)
+    parsed, stop = Qwen4Renderer(tokenizer).parse_response(ids)
+    assert stop == ParseTermination.MALFORMED
+    assert parsed["content"] == [{"type": "thinking", "thinking": "plan"}]
+    assert not parsed.get("tool_calls")
 
 
 @pytest.mark.parametrize(
@@ -178,12 +189,54 @@ def test_truncation_and_unsupported_content(tokenizer):
         renderer.build_generation_prompt([{"role": "tool", "content": "result"}])
 
 
-def test_image_slots_match_native_generation_and_training(tokenizer):
+@pytest.mark.parametrize("renderer_name", ["qwen4_vl", VISION_RENDERER])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        TrainOnWhat.ALL_USER_AND_SYSTEM_MESSAGES,
+        TrainOnWhat.ALL_MESSAGES,
+        TrainOnWhat.ALL_TOKENS,
+        TrainOnWhat.CUSTOMIZED,
+    ],
+)
+def test_trainable_user_images_are_context_only(tokenizer, renderer_name, mode):
+    from PIL import Image
+    from fireworks.training import sdk
+    from training.renderer.supervised import datum_from_model_input_weights
+
+    renderer = build_renderer(tokenizer, os.environ.get("QWEN4_TOKENIZER_PATH", QWEN4_TOKENIZER), renderer_name)
+    parts = [
+        {"type": "text", "text": "first"},
+        {"type": "image", "image": Image.new("RGB", (256, 256))},
+        {"type": "text", "text": "second"},
+        {"type": "image", "image": Image.new("RGB", (512, 256))},
+        {"type": "text", "text": "compare"},
+    ]
+    user = {"role": "user", "content": parts}
+    if mode == TrainOnWhat.CUSTOMIZED:
+        user["trainable"] = True
+    example, weights = renderer.build_supervised_example([user], mode)
+    shifted = datum_from_model_input_weights(example, weights).loss_fn_inputs["weights"].data
+    offset = 0
+    lengths = []
+    for chunk in example.chunks:
+        end = offset + chunk.length
+        if isinstance(chunk, sdk.types.ImageChunk):
+            lengths.append(chunk.length)
+            assert not weights[offset:end].any()
+            assert not any(shifted[offset - 1 : end - 1])
+            assert weights[offset - 1] and weights[end]
+        offset = end
+    assert lengths == [64, 128]
+
+
+@pytest.mark.parametrize("renderer_name", ["qwen4_vl", VISION_RENDERER])
+def test_image_slots_match_native_generation_and_training(tokenizer, renderer_name):
     from PIL import Image
     from fireworks.training import sdk
     from training.utils.rl.rollout.renderer import build_multimodal_completions_prompt_token_ids
 
-    renderer = build_renderer(tokenizer, os.environ.get("QWEN4_TOKENIZER_PATH", QWEN4_TOKENIZER), VISION_RENDERER)
+    renderer = build_renderer(tokenizer, os.environ.get("QWEN4_TOKENIZER_PATH", QWEN4_TOKENIZER), renderer_name)
     first = Image.new("RGB", (256, 256), "red")
     second = Image.new("RGB", (512, 256), "blue")
     messages = [
@@ -200,7 +253,7 @@ def test_image_slots_match_native_generation_and_training(tokenizer):
     prompt = renderer.build_generation_prompt(messages)
     ids, images = build_multimodal_completions_prompt_token_ids(messages, prompt, tokenizer, renderer=renderer)
     assert ids == tokenizer.apply_chat_template(
-        messages, tokenize=True, add_generation_prompt=True, enable_thinking=False
+        messages, tokenize=True, add_generation_prompt=True, enable_thinking=renderer_name == "qwen4_vl"
     )
     assert ids.count(renderer.image_placeholder_token_id) == 2
     assert len(images) == 2 and images[0] != images[1]
@@ -215,9 +268,9 @@ def test_image_slots_match_native_generation_and_training(tokenizer):
     assert not weights[: prompt.length].any()
     assert weights[prompt.length :].all()
     with pytest.raises(RendererError, match="image processor"):
-        build_renderer(
-            tokenizer, QWEN4_TOKENIZER, VISION_RENDERER, load_image_processor=False
-        ).build_generation_prompt(messages)
+        build_renderer(tokenizer, QWEN4_TOKENIZER, renderer_name, load_image_processor=False).build_generation_prompt(
+            messages
+        )
 
 
 def test_vision_tool_response_and_later_observation(tokenizer):
@@ -262,6 +315,26 @@ def test_vision_tool_response_and_later_observation(tokenizer):
         history, tools=tools, tokenize=True, add_generation_prompt=True, enable_thinking=False
     )
     assert len(images) == 2
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_tool_framing_preserves_literal_carriage_returns(tokenizer, newline):
+    renderer = build_renderer(tokenizer, QWEN4_TOKENIZER, VISION_RENDERER, load_image_processor=False)
+    text = "first\r\nsecond\r"
+    action = newline.join(
+        [
+            "<tool_call>",
+            "<function=echo>",
+            "<parameter=text>",
+            text,
+            "</parameter>",
+            "</function>",
+            "</tool_call><|im_end|>",
+        ]
+    )
+    parsed, stop = renderer.parse_response(tokenizer.tokenize_segment(action, allow_special=True))
+    assert stop == ParseTermination.STOP_SEQUENCE
+    assert json.loads(parsed["tool_calls"][0].function.arguments) == {"text": text}
 
 
 def test_parallel_calls_keep_argument_whitespace(tokenizer):
@@ -372,3 +445,143 @@ def test_truncation_preserves_answer_without_executing_calls(tokenizer):
         assert stop == ParseTermination.MALFORMED
         assert get_text_content(parsed) == answer
         assert not parsed.get("tool_calls")
+
+
+@pytest.mark.parametrize("renderer_name", ["qwen4", "qwen4_vl"])
+def test_thinking_tool_roundtrip_and_loss_boundary(tokenizer, renderer_name: str) -> None:
+    renderer = build_renderer(tokenizer, QWEN4_TOKENIZER, renderer_name, load_image_processor=False)
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "echo", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}}},
+        }
+    ]
+    user = {"role": "user", "content": "Copy the code."}
+    messages = [*renderer.create_conversation_prefix_with_tools(tools), user]
+    prompt = renderer.build_generation_prompt(messages)
+    assert prompt.to_ints() == tokenizer.apply_chat_template(
+        [user], tools=tools, tokenize=True, add_generation_prompt=True
+    )
+    call = {"type": "function", "function": {"name": "echo", "arguments": '{"text":"007"}'}}
+    assistant = {"role": "assistant", "content": "", "reasoning_content": "Keep leading zeros.", "tool_calls": [call]}
+    native = tokenizer.apply_chat_template(
+        [user, assistant], tools=tools, tokenize=True, preserve_thinking=True, add_generation_prompt=False
+    )
+    action = native[prompt.length : -1]
+    parsed, stop = renderer.parse_response_with_messages(action, messages)
+    assert stop == ParseTermination.STOP_SEQUENCE
+    assert parsed["content"] == [{"type": "thinking", "thinking": "Keep leading zeros."}]
+    assert json.loads(parsed["tool_calls"][0].function.arguments) == {"text": "007"}
+    model_input, weights = renderer.build_supervised_example([*messages, parsed])
+    assert model_input.to_ints() == native[:-1]
+    assert not weights[: prompt.length].any()
+    assert weights[prompt.length :].all()
+    result = {"role": "tool", "content": "007"}
+    assert renderer.build_generation_prompt([*messages, parsed, result]).to_ints() == tokenizer.apply_chat_template(
+        [user, assistant, result], tools=tools, tokenize=True, preserve_thinking=True, add_generation_prompt=True
+    )
+    for truncated in (action[:-1], action[:-2] + action[-1:], action + action[-1:]):
+        partial, stop = renderer.parse_response_with_messages(truncated, messages)
+        assert stop == ParseTermination.MALFORMED
+        assert not partial.get("tool_calls")
+
+
+def test_thinking_literal_tool_markup_and_empty_reasoning(tokenizer) -> None:
+    renderer = Qwen4Renderer(tokenizer)
+    literal = "Literal <tool_call> and </think>."
+    response = tokenizer.tokenize_segment("</think>", allow_special=True)
+    response += tokenizer.tokenize_segment(literal, allow_special=False)
+    response += tokenizer.tokenize_segment("<|im_end|>", allow_special=True)
+    parsed, stop = renderer.parse_response(response)
+    assert stop == ParseTermination.STOP_SEQUENCE
+    assert get_text_content(parsed) == literal
+    assert not parsed.get("tool_calls")
+    user = {"role": "user", "content": "test"}
+    prompt = renderer.build_generation_prompt([user])
+    example, weights = renderer.build_supervised_example([user, parsed])
+    assert example.to_ints() == prompt.to_ints() + response
+    assert weights[prompt.length :].all()
+
+
+def test_qwen4_tool_schema_and_unexpected_controls(tokenizer) -> None:
+    renderer = Qwen4Renderer(tokenizer)
+    spec = {"name": "echo", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}}}
+    prefix = renderer.create_conversation_prefix_with_tools([spec])
+    user = {"role": "user", "content": "Repeat the label."}
+    assert renderer.build_generation_prompt([*prefix, user]).to_ints() == tokenizer.apply_chat_template(
+        [user], tools=[{"type": "function", "function": spec}], tokenize=True, add_generation_prompt=True
+    )
+    for value in ("", "007", "<|image_pad|>"):
+        wire = f"</think><tool_call>\n<function=echo>\n<parameter=text>\n{value}\n</parameter>\n</function>\n</tool_call><|im_end|>"
+        ids = tokenizer.tokenize_segment(wire, allow_special=True)
+        parsed, term = renderer.parse_response_with_messages(ids, [*prefix, user])
+        if value == "<|image_pad|>":
+            assert term == ParseTermination.MALFORMED and not parsed.get("tool_calls")
+        else:
+            assert term == ParseTermination.STOP_SEQUENCE
+            assert json.loads(parsed["tool_calls"][0].function.arguments) == {"text": value}
+            assert renderer.parse_response(ids)[1] == ParseTermination.STOP_SEQUENCE
+        assert renderer.parse_response_with_messages(ids, [user])[1] == ParseTermination.MALFORMED
+        assert renderer.parse_response_with_messages(ids, [])[1] == ParseTermination.MALFORMED
+
+
+@pytest.mark.parametrize("mode", ["qwen4", "qwen4_vl", "qwen4_vl_disable_thinking"])
+def test_qwen4_preserves_multipart_system_with_tools(tokenizer, mode):
+    from training.utils.supervised import build_tool_prefixed_messages
+
+    renderer = build_renderer(tokenizer, os.environ.get("QWEN4_TOKENIZER_PATH", QWEN4_TOKENIZER), mode)
+    tools = [{"type": "function", "function": {"name": "move", "parameters": {"type": "object"}}}]
+    messages = [
+        {"role": "system", "content": [{"type": "text", "text": "Fire"}, {"type": "text", "text": "works"}]},
+        {"role": "user", "content": "Move left."},
+    ]
+    assembled = build_tool_prefixed_messages(messages, renderer=renderer, tools=tools)
+    assert renderer.build_generation_prompt(assembled).to_ints() == tokenizer.apply_chat_template(
+        messages, tools=tools, tokenize=True, add_generation_prompt=True, enable_thinking=mode != VISION_RENDERER
+    )
+
+
+def test_qwen4_rejects_unsupported_system_response_format_with_tools(tokenizer):
+    from training.utils.supervised import build_tool_prefixed_messages
+
+    renderer = build_renderer(tokenizer, QWEN4_TOKENIZER, "qwen4", load_image_processor=False)
+    messages = build_tool_prefixed_messages(
+        [
+            {"role": "system", "content": "Reply in JSON", "response_format": {"type": "json_object"}},
+            {"role": "user", "content": "Move left."},
+        ],
+        renderer=renderer,
+        tools=[{"type": "function", "function": {"name": "move", "parameters": {"type": "object"}}}],
+    )
+    with pytest.raises(RendererError, match="response_format"):
+        renderer.build_generation_prompt(messages)
+    with pytest.raises(RendererError, match="response_format"):
+        renderer.build_supervised_example(messages)
+
+
+@pytest.mark.parametrize("mode", ["qwen4_vl", VISION_RENDERER])
+def test_parallel_tool_images_between_results(tokenizer, mode):
+    from PIL import Image
+
+    from training.utils.rl.rollout.renderer import build_multimodal_completions_prompt_token_ids
+
+    renderer = build_renderer(tokenizer, os.environ.get("QWEN4_TOKENIZER_PATH", QWEN4_TOKENIZER), mode)
+    calls = [
+        {"id": name, "type": "function", "function": {"name": name, "arguments": "{}"}} for name in ("crop", "rotate")
+    ]
+    history = [
+        {"role": "user", "content": "Crop and rotate."},
+        {"role": "assistant", "content": "", "tool_calls": calls},
+    ]
+    for op, color in zip(("crop", "rotate"), ("red", "blue"), strict=True):
+        history.append({"role": "tool", "tool_call_id": op, "content": [{"type": "text", "text": "ok"}]})
+        parts = [{"type": "image", "image": Image.new("RGB", (256, 256), color)}, {"type": "text", "text": op}]
+        history.append({"role": "user", "content": parts})
+    prompt = renderer.build_generation_prompt(history)
+    ids, images = build_multimodal_completions_prompt_token_ids(history, prompt, tokenizer, renderer=renderer)
+    assert len(images) == 2
+    assert ids == tokenizer.apply_chat_template(
+        history, tokenize=True, add_generation_prompt=True, enable_thinking=mode != VISION_RENDERER
+    )
+    with pytest.raises(RendererError, match="preceding assistant"):
+        renderer.build_generation_prompt(history[3:])
