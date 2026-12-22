@@ -11,6 +11,7 @@ import os
 from functools import cache, cached_property
 from typing import TYPE_CHECKING, Any, TypeAlias
 
+from training.model_defaults import qwen4_tokenizer_revision
 from training.tokenizer_identity import is_code_free_model_name, requires_code_free_tokenizer_loading
 from PIL import Image
 
@@ -58,6 +59,13 @@ def get_image_processor(
         from training.renderer.inkling2 import Inkling2ImageTokenCounter
 
         return Inkling2ImageTokenCounter.from_pretrained(model_name)
+
+    if renderer_name == "qwen4_vl_disable_thinking":
+        # Count patches from the same checkpoint as the native tokenizer.
+        # CPU-only rollout clients do not need torchvision or checkpoint Python.
+        from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil
+
+        return Qwen2VLImageProcessorPil.from_pretrained(model_name, revision=qwen4_tokenizer_revision(model_name))
 
     from transformers.models.auto.image_processing_auto import AutoImageProcessor
 

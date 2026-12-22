@@ -880,6 +880,8 @@ def _parse_completion(renderer: Any, messages: Any, tokens: List[int]) -> tuple[
     request reports the rendered mode through ``thinking_mode_of``; the parser
     needs it to attribute a completion truncated before any channel boundary.
     """
+    if callable(getattr(type(renderer), "parse_response_with_messages", None)):
+        return renderer.parse_response_with_messages(tokens, messages)
     thinking_mode_of = getattr(renderer, "thinking_mode_of", None)
     thinking = thinking_mode_of(messages) if callable(thinking_mode_of) else None
     if thinking is None:

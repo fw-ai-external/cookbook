@@ -75,6 +75,7 @@ _BASELINE_CUSTOM_RENDERERS = (
     "muse_spark_high",
     "muse_spark_xhigh",
     "qwen4",
+    "qwen4_vl_disable_thinking",
     "qwen2_5",
     "qwen3",
     "qwen3_disable_thinking",

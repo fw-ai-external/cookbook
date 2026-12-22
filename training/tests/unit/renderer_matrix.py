@@ -476,6 +476,18 @@ RENDERER_MATRIX: list[RendererCase] = [
         observation_equals_generation=True,
         local_fixture_env="QWEN4_TOKENIZER_PATH",
     ),
+    RendererCase(
+        renderer="qwen4_vl_disable_thinking",
+        tokenizer_model=QWEN4_TOKENIZER,
+        tokenizer_revision=QWEN4_REVISION,
+        tokenizer_trust_remote_code=True,
+        hf_kwargs={"enable_thinking": False},
+        supports_tools=True,
+        has_extension_property=True,
+        supervised_hf_parity=True,
+        observation_equals_generation=True,
+        local_fixture_env="QWEN4_TOKENIZER_PATH",
+    ),
     # -- Kimi K2.x ---------------------------------------------------------
     # K2.5 is INTERLEAVED-only. K2.6 exposes INTERLEAVED/PRESERVED, and K2.7
     # Code is PRESERVED-only. Preserve variants satisfy the extension property; all
@@ -780,6 +792,7 @@ REQUIRED_RENDERERS: frozenset[str] = frozenset(
         "qwen3_8_disable_thinking_interleaved",
         "qwen3_8_preserved",
         "qwen4",
+        "qwen4_vl_disable_thinking",
         "kimi_k25_interleaved",
         "kimi_k26_interleaved",
         "kimi_k26_preserve_thinking",
