@@ -63,6 +63,7 @@ from training.utils.rl.rollout.tito import materialize_tito_trajectory
 from training.utils.termination import run_in_thread
 
 if TYPE_CHECKING:
+    from training.examples.harbor_rl.tito.backend import HarborTrialBackend
     from training.utils.rl.rollout.setup import RolloutSetup
 
 logger = logging.getLogger(__name__)
@@ -286,11 +287,18 @@ class HarborSettings:
     terminal_failure_reward: float | None = None
     """Optional reward for an agent limit reached without a verifier verdict."""
     tool_timeout_seconds: int = DEFAULT_HARNESS_TOOL_TIMEOUT_SECONDS
+    backend: HarborTrialBackend | None = None
+    """Optional registered E2B backend for tasks without isolated-v2 pins."""
 
     def __post_init__(self) -> None:
         validate_harbor_environment(self.environment)
         if self.e2b_template_manifest is not None and self.environment != "e2b":
             raise ValueError("e2b_template_manifest requires the E2B environment")
+        if self.backend is not None:
+            if self.environment != "e2b":
+                raise ValueError("a registered backend requires the E2B environment")
+            if self.e2b_template_manifest is not None:
+                raise ValueError("a registered backend cannot use an isolated-v2 manifest")
         if not self.reward_key:
             raise ValueError("Harbor reward_key must not be empty")
         if self.rollout_retries < 0:
@@ -374,20 +382,30 @@ class HarborRollout:
             task_config = task_config_from_row(sample_prompt)
             task_name = task_name_from_row(sample_prompt)
             pin = None
+            backend_plan = None
             if self._settings.environment == "e2b":
-                pin = prepared_e2b_template(sample_prompt)
-                if self._e2b_manifest is not None:
-                    if pin is not None:
-                        raise ValueError("E2B accepts one prepared template source")
-                    pin = self._e2b_manifest.get(task_name)
-                    if pin is None:
-                        raise ValueError(
-                            f"E2B template manifest has no entry for task {task_name}"
+                if self._settings.backend is not None:
+                    if prepared_e2b_template(sample_prompt) is not None:
+                        raise UserConfigError(
+                            "a registered backend cannot use an isolated-v2 task pin"
                         )
-                if pin is None:
-                    raise UserConfigError("Harbor E2B requires a prepared isolated template")
-                await self._verify_e2b_task_inputs(task_config, pin)
-                await self._verify_e2b_pin(pin)
+                    backend_plan = await self._settings.backend.prepare_task(
+                        sample_prompt, task_config
+                    )
+                else:
+                    pin = prepared_e2b_template(sample_prompt)
+                    if self._e2b_manifest is not None:
+                        if pin is not None:
+                            raise ValueError("E2B accepts one prepared template source")
+                        pin = self._e2b_manifest.get(task_name)
+                        if pin is None:
+                            raise ValueError(
+                                f"E2B template manifest has no entry for task {task_name}"
+                            )
+                    if pin is None:
+                        raise UserConfigError("Harbor E2B requires a prepared isolated template")
+                    await self._verify_e2b_task_inputs(task_config, pin)
+                    await self._verify_e2b_pin(pin)
             group_id = f"{self._run_prefix}:{task_name}:{epoch}:{cursor_index}"
             prompt_hash = hashlib.sha256(
                 task_initial_instruction(task_config).encode("utf-8")
@@ -403,6 +421,7 @@ class HarborRollout:
                     reward_only=reward_only,
                     prompt_hash=prompt_hash,
                     e2b_template=pin,
+                    backend_plan=backend_plan,
                 ),
                 task_name=task_name,
                 retries=self._settings.rollout_retries,
@@ -442,6 +461,7 @@ class HarborRollout:
         reward_only: bool,
         prompt_hash: str,
         e2b_template: E2BTemplateRecord | None = None,
+        backend_plan: Any = None,
     ) -> RolloutRun | None:
         harness = self._harness
         settings = self._settings
@@ -503,6 +523,10 @@ class HarborRollout:
                 materializer=materializer,
                 require_trajectory_artifact=not reward_only,
                 **({"_e2b_template": e2b_template} if e2b_template is not None else {}),
+                **(
+                    {"_backend": settings.backend, "_backend_plan": backend_plan}
+                    if settings.backend is not None else {}
+                ),
                 **harness.trial_kwargs,
             )
         rollout = outcome.rollout

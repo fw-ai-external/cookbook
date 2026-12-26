@@ -69,6 +69,7 @@ from training.utils.termination import run_in_thread
 
 if TYPE_CHECKING:
     from fireworks.training.sdk import TITOTrajectoryArtifact
+    from training.examples.harbor_rl.tito.backend import HarborTrialBackend
     from training.examples.harbor_rl.sandboxes.e2b.templates import E2BTemplateRecord
     from training.examples.harbor_rl.sandboxes.e2b.tito import E2BTitoStage
     from training.utils.rl.rollout import RolloutRun
@@ -445,6 +446,8 @@ def _build_trial_config(
     agent_extra_kwargs: Mapping[str, Any] | None = None,
     docker_stage: DockerTitoStage | None = None,
     e2b_stage: E2BTitoStage | None = None,
+    backend: HarborTrialBackend | None = None,
+    backend_plan: Any = None,
 ) -> Any:
     """Merge a native TrialConfig template with Fireworks-owned runtime fields."""
 
@@ -458,7 +461,13 @@ def _build_trial_config(
     if environment.get("import_path"):
         raise ValueError("custom Harbor environment import_path is not supported")
     environment.update(type=None, delete=True, force_build=False)
-    if docker_stage is not None and harbor_environment == "docker":
+    if backend is not None and e2b_stage is not None and harbor_environment == "e2b":
+        backend.configure_environment(
+            environment, stage=e2b_stage, task_config=task_config, plan=backend_plan
+        )
+        if not environment.get("import_path"):
+            raise UserConfigError("registered E2B backend did not set an environment import_path")
+    elif docker_stage is not None and harbor_environment == "docker":
         environment.update(
             import_path=docker_stage.environment_import_path,
             extra_docker_compose=[docker_stage.overlay],
@@ -507,7 +516,8 @@ def _build_trial_config(
         agent=agent,
         environment=environment,
     )
-    return harbor.TrialConfig.model_validate(document)
+    config = harbor.TrialConfig.model_validate(document)
+    return backend.configure_trial(config, plan=backend_plan) if backend is not None else config
 
 
 def _timing_bracket_seconds(timing: Any) -> float | None:
@@ -757,6 +767,8 @@ async def run_harbor_trial(
     require_trajectory_artifact: bool = True,
     retain_compact_artifact: bool | None = None,
     _e2b_template: E2BTemplateRecord | None = None,
+    _backend: HarborTrialBackend | None = None,
+    _backend_plan: Any = None,
 ) -> HarborTrialOutcome:
     """Run one TITO-backed agent through Harbor's native Trial lifecycle.
 
@@ -771,7 +783,11 @@ async def run_harbor_trial(
     from training.examples.harbor_rl.tito._ingress import require_harbor_request_policy
 
     validate_harbor_environment(harbor_environment)
-    if harbor_environment == "e2b" and _e2b_template is None:
+    if _backend is not None and harbor_environment != "e2b":
+        raise UserConfigError("a registered backend requires the E2B environment")
+    if _backend is not None and _e2b_template is not None:
+        raise UserConfigError("a registered backend cannot use an isolated-v2 template")
+    if harbor_environment == "e2b" and _e2b_template is None and _backend is None:
         raise UserConfigError("Harbor E2B requires a prepared isolated template")
     if harbor_environment == "docker" and _e2b_template is not None:
         raise UserConfigError("An E2B template requires the E2B environment")
@@ -805,32 +821,49 @@ async def run_harbor_trial(
     retain_compact_artifact = temp_dir is None and retain_compact_artifact is not False
     async with AsyncExitStack() as receipt_scope:
         receipt_scope.enter_context(cleanup)
-        # lazy: Compose validation is needed only when executing a Harbor trial.
-        from training.examples.harbor_rl.sandboxes.docker.compose_policy import (
-            has_local_dockerfile,
-            read_isolated_task_services,
-        )
-
         task_path = _task_local_path(task_config)
         if task_path is None:
             raise UserConfigError("Isolated Harbor requires a resolved local task")
-        environment_dir = task_path / "environment"
-        prebuilt_image = _task_prebuilt_image(task_config)
-        separate_verifier = validate_docker_tito_task(
-            _task_document(task_config),
-            template,
-            prebuilt_image=prebuilt_image,
-            has_dockerfile=has_local_dockerfile(environment_dir),
-            has_prepared_verifier=(
-                _e2b_template is not None and _e2b_template.verifier_template is not None
-            ),
-        )
-        task_services = read_isolated_task_services(environment_dir)
         spec = json.loads(sidecar_launch_spec)
         bundle_path = Path(sidecar_bundle_path)
         docker_stage = None
         e2b_stage = None
-        if _e2b_template is None:
+        if _backend is not None:
+            artifacts = Path(receipt_scope.enter_context(
+                tempfile.TemporaryDirectory(prefix="harbor-e2b-tito-")
+            ))
+            e2b_stage = _backend.create_stage(
+                bundle=bundle_path,
+                task_config=task_config,
+                template=template,
+                launch_spec=spec,
+                artifacts=artifacts,
+                plan=_backend_plan,
+            )
+            if e2b_stage.artifacts != artifacts:
+                raise ValueError("registered E2B stage must use the assigned artifact directory")
+            isolated_stage = e2b_stage
+        else:
+            # The built-in isolated runtime validates Docker and prepared E2B
+            # tasks here. Registered backends validate their own task format.
+            from training.examples.harbor_rl.sandboxes.docker.compose_policy import (
+                has_local_dockerfile,
+                read_isolated_task_services,
+            )
+
+            environment_dir = task_path / "environment"
+            prebuilt_image = _task_prebuilt_image(task_config)
+            separate_verifier = validate_docker_tito_task(
+                _task_document(task_config),
+                template,
+                prebuilt_image=prebuilt_image,
+                has_dockerfile=has_local_dockerfile(environment_dir),
+                has_prepared_verifier=(
+                    _e2b_template is not None and _e2b_template.verifier_template is not None
+                ),
+            )
+            task_services = read_isolated_task_services(environment_dir)
+        if _backend is None and _e2b_template is None:
             runtime_image = await run_in_thread(prepare_docker_tito_image)
             docker_stage = receipt_scope.enter_context(
                 stage_docker_tito(
@@ -842,7 +875,7 @@ async def run_harbor_trial(
                 )
             )
             isolated_stage = docker_stage
-        else:
+        elif _backend is None:
             # lazy: Docker-only installations do not need e2b.
             from training.examples.harbor_rl.sandboxes.e2b.tito import E2BTitoStage
 
@@ -893,6 +926,8 @@ async def run_harbor_trial(
             agent_extra_kwargs=agent_extra_kwargs,
             docker_stage=docker_stage,
             e2b_stage=e2b_stage,
+            backend=_backend,
+            backend_plan=_backend_plan,
         )
         result = None
         trial_path = trial_root / config.trial_name
