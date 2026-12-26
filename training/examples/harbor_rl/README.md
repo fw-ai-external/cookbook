@@ -33,6 +33,15 @@ renderers, artifacts) are in
 training controls in
 [`rl-async.md`](/skills/fireworks-training/references/rl-async.md).
 
+For an E2B task whose isolated TITO interpreter uses musl, build the native
+TITO extension from the same `fireworks-ai` source version as the runner. Give
+`TITOSidecarSettings` both `musl_native_extension` and `musl_libgcc` paths.
+The extension must have `$ORIGIN` in its RUNPATH so it loads the bundled
+`libgcc_s.so.1` beside it. The sidecar bundle hashes both files and selects
+the musl extension before importing the SDK; glibc runtimes keep the SDK wheel's
+extension. Store the built libraries outside this repository with their source
+version and SHA-256 recorded by the calling recipe.
+
 Runners also own task-image preparation. Dataset inspectors return source
 identity and content; they do not select an installer or pin an agent version.
 For example, a `train.py` can assemble DeepSWE and Pi before loading rows:

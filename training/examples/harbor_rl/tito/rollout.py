@@ -353,7 +353,11 @@ class HarborRollout:
         self._trial_start_lock = asyncio.Lock()
         self._next_trial_start = 0.0
         self._sidecar_bundle = build_sidecar_bundle(
-            setup, settings.tito.bundle_root, renderer_name=settings.tito.renderer_name
+            setup,
+            settings.tito.bundle_root,
+            renderer_name=settings.tito.renderer_name,
+            musl_native_extension=settings.tito.musl_native_extension,
+            musl_libgcc=settings.tito.musl_libgcc,
         )
         logger.info(
             "Harbor harness=%s environment=%s TITO renderer=%s prompt_mode=%s tokenizer=%s bundle_sha256=%s",

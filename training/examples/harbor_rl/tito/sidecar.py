@@ -9,6 +9,8 @@ import json
 import os
 import shutil
 import signal
+import sys
+import sysconfig
 import tempfile
 import zipfile
 from contextlib import suppress
@@ -45,7 +47,10 @@ SIDECAR_FAILED_PATH = f"{SIDECAR_LOG_ROOT}/FAILED"
 SIDECAR_STDOUT_PATH = f"{SIDECAR_LOG_ROOT}/sidecar.stdout"
 SIDECAR_STDERR_PATH = f"{SIDECAR_LOG_ROOT}/sidecar.stderr"
 
-_BUNDLE_VERSION = 7
+_BUNDLE_VERSION = 8
+_MUSL_NATIVE_NAME = "_native_musl.abi3.so"
+_MUSL_GCC_NAME = "libgcc_s.so.1"
+_DEFAULT_NATIVE_NAME = "_native.abi3.so"
 # E2B can exhibit multi-minute startup outliers while the sidecar process is
 # still alive. Keep readiness bounded by the wider agent-setup timeout, but do
 # not kill a healthy process at the old two-minute bound observed under
@@ -98,6 +103,10 @@ class TITOSidecarSettings:
     max_masked_tokens: int = 1024
     on_other_mismatch: str = "new_segment"
     keepalive_seconds: float = 5.0
+    musl_native_extension: Path | None = None
+    """Optional SDK-compatible musl extension for isolated Alpine runtimes."""
+    musl_libgcc: Path | None = None
+    """The extension's musl libgcc dependency, loaded from its RUNPATH."""
 
     def __post_init__(self) -> None:
         if not self.renderer_name:
@@ -207,7 +216,11 @@ def _sdk_runtime_files(sdk_source: Path) -> tuple[str, ...]:
 
 
 def _copy_sdk_runtime(
-    sdk_source: Path, destination: Path, runtime_files: tuple[str, ...]
+    sdk_source: Path,
+    destination: Path,
+    runtime_files: tuple[str, ...],
+    musl_native: bytes | None = None,
+    musl_libgcc: bytes | None = None,
 ) -> None:
     """Copy only the lightweight training SDK needed by the sidecar."""
     sdk_target = destination / "fireworks" / "training" / "sdk"
@@ -215,6 +228,10 @@ def _copy_sdk_runtime(
     for name in runtime_files:
         shutil.copy2(sdk_source / name, sdk_target / name)
     _copy_source_tree(sdk_source / "tito", sdk_target / "tito")
+    if musl_native is not None:
+        assert musl_libgcc is not None
+        (sdk_target / "tito" / _MUSL_NATIVE_NAME).write_bytes(musl_native)
+        (sdk_target / "tito" / _MUSL_GCC_NAME).write_bytes(musl_libgcc)
     for package_root in (
         destination / "fireworks",
         destination / "fireworks" / "training",
@@ -300,10 +317,33 @@ def _write_deterministic_zip(source: Path, destination: Path) -> None:
             archive.writestr(info, path.read_bytes())
 
 
-def build_sidecar_bundle(setup: RolloutSetup, bundle_root: Path, *, renderer_name: str = "") -> TITOSidecarBundle:
+def build_sidecar_bundle(
+    setup: RolloutSetup,
+    bundle_root: Path,
+    *,
+    renderer_name: str = "",
+    musl_native_extension: Path | None = None,
+    musl_libgcc: Path | None = None,
+) -> TITOSidecarBundle:
     """Create one content-addressed source/tokenizer bundle shared by trials."""
     sdk_source, training_source = _source_roots()
     runtime_files = _sdk_runtime_files(sdk_source)
+    if (musl_native_extension is None) != (musl_libgcc is None):
+        raise ValueError("musl TITO extension and libgcc must be supplied together")
+    musl_native = None
+    musl_gcc_bytes = None
+    if musl_native_extension is not None:
+        assert musl_libgcc is not None
+        musl_source = Path(musl_native_extension).expanduser().resolve(strict=True)
+        gcc_source = Path(musl_libgcc).expanduser().resolve(strict=True)
+        if not musl_source.is_file() or not gcc_source.is_file():
+            raise ValueError("musl TITO extension and libgcc must be regular files")
+        musl_native = musl_source.read_bytes()
+        musl_gcc_bytes = gcc_source.read_bytes()
+        if not musl_native.startswith(b"\x7fELF") or not musl_gcc_bytes.startswith(
+            b"\x7fELF"
+        ):
+            raise ValueError("musl TITO extension and libgcc must be ELF shared libraries")
     digest = hashlib.sha256()
     digest.update(f"tito-sidecar-bundle-v{_BUNDLE_VERSION}\0".encode())
     for name in runtime_files:
@@ -315,6 +355,16 @@ def build_sidecar_bundle(setup: RolloutSetup, bundle_root: Path, *, renderer_nam
         sdk_source / "tito",
         "python-sdk/fireworks/training/sdk/tito",
     )
+    if musl_native is not None:
+        assert musl_gcc_bytes is not None
+        digest.update(
+            f"python-sdk/fireworks/training/sdk/tito/{_MUSL_NATIVE_NAME}\0".encode()
+        )
+        digest.update(musl_native)
+        digest.update(
+            f"python-sdk/fireworks/training/sdk/tito/{_MUSL_GCC_NAME}\0".encode()
+        )
+        digest.update(musl_gcc_bytes)
     _update_tree_hash(digest, training_source / "tito", "cookbook/training/tito")
     _update_tree_hash(
         digest,
@@ -382,7 +432,9 @@ def build_sidecar_bundle(setup: RolloutSetup, bundle_root: Path, *, renderer_nam
     os.close(descriptor)
     temporary_archive = Path(raw_archive_path)
     try:
-        _copy_sdk_runtime(sdk_source, temporary / "python-sdk", runtime_files)
+        _copy_sdk_runtime(
+            sdk_source, temporary / "python-sdk", runtime_files, musl_native, musl_gcc_bytes
+        )
         _copy_cookbook_runtime(training_source, temporary / "cookbook")
         plugin_entry_points = _copy_plugin_runtime(extensions, temporary / "plugins")
         tokenizer_dir = temporary / "tokenizer"
@@ -398,6 +450,10 @@ def build_sidecar_bundle(setup: RolloutSetup, bundle_root: Path, *, renderer_nam
             "model": setup.model,
             "tito_plugin_entry_points": plugin_entry_points,
         }
+        if musl_native is not None:
+            assert musl_gcc_bytes is not None
+            manifest["musl_native_sha256"] = hashlib.sha256(musl_native).hexdigest()
+            manifest["musl_libgcc_sha256"] = hashlib.sha256(musl_gcc_bytes).hexdigest()
         (temporary / "manifest.json").write_text(
             json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8"
         )
@@ -569,6 +625,52 @@ def _sidecar_listener() -> tuple[str, int]:
     return str(bind_address), bind_port
 
 
+def _python_uses_musl() -> bool:
+    """Choose the native extension for the running interpreter, not its image."""
+    host = str(sysconfig.get_config_var("HOST_GNU_TYPE") or "")
+    multiarch = str(sysconfig.get_config_var("MULTIARCH") or "")
+    if "musl" in (host + multiarch).lower():
+        return True
+    if "gnu" in (host + multiarch).lower():
+        return False
+    if "musl" in str(Path(sys.executable).resolve()).lower():
+        return True
+    from ctypes import CDLL
+
+    try:
+        CDLL(None).gnu_get_libc_version
+    except AttributeError:
+        return True
+    return False
+
+
+def _select_native_extension(bundle_manifest: Mapping[str, Any]) -> None:
+    expected_native = bundle_manifest.get("musl_native_sha256")
+    expected_gcc = bundle_manifest.get("musl_libgcc_sha256")
+    if expected_native is None and expected_gcc is None:
+        return
+    for expected in (expected_native, expected_gcc):
+        if not isinstance(expected, str) or len(expected) != 64 or any(
+            character not in "0123456789abcdef" for character in expected
+        ):
+            raise ValueError("invalid bundled musl TITO library digest")
+    directory = Path(SIDECAR_BUNDLE_ROOT) / "python-sdk/fireworks/training/sdk/tito"
+    source = directory / _MUSL_NATIVE_NAME
+    payload = source.read_bytes()
+    gcc = (directory / _MUSL_GCC_NAME).read_bytes()
+    if (
+        hashlib.sha256(payload).hexdigest() != expected_native
+        or hashlib.sha256(gcc).hexdigest() != expected_gcc
+    ):
+        raise ValueError("bundled musl TITO extension digest mismatch")
+    if not _python_uses_musl():
+        return
+    target = directory / _DEFAULT_NATIVE_NAME
+    staged = directory / f"{_DEFAULT_NATIVE_NAME}.tmp"
+    staged.write_bytes(payload)
+    staged.replace(target)
+
+
 async def serve(
     spec_path: Path,
     *,
@@ -578,6 +680,12 @@ async def serve(
     # Validate the spec before importing the SDK or reading the bundle.
     spec = _load_launch_spec(spec_path)
     bind_address, port = _sidecar_listener()
+    bundle_manifest = json.loads(
+        (Path(SIDECAR_BUNDLE_ROOT) / "manifest.json").read_text(encoding="utf-8")
+    )
+    if bundle_manifest.get("sha256") != spec.get("bundle_digest"):
+        raise ValueError("sidecar bundle digest does not match launch spec")
+    _select_native_extension(bundle_manifest)
 
     from fireworks.training.sdk import (
         DeploymentSampler,
@@ -593,11 +701,6 @@ async def serve(
     from training.renderer.tito.registry import _load_sidecar_tito_runtime
 
     require_harbor_request_policy()
-    bundle_manifest = json.loads(
-        (Path(SIDECAR_BUNDLE_ROOT) / "manifest.json").read_text(encoding="utf-8")
-    )
-    if bundle_manifest.get("sha256") != spec.get("bundle_digest"):
-        raise ValueError("sidecar bundle digest does not match launch spec")
     plugin_entry_points = bundle_manifest.get("tito_plugin_entry_points") or ()
     _register_bundled_tito_plugins(plugin_entry_points)
     renderer_name = str(spec["renderer_name"])
