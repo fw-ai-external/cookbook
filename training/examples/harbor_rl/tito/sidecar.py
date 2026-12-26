@@ -198,8 +198,9 @@ def _copy_source_tree(source: Path, destination: Path) -> None:
 
 def _sdk_runtime_files(sdk_source: Path) -> tuple[str, ...]:
     # Package the dependencies of the installed SDK. SDK 1.2.44 imports
-    # concurrency.py, while newer SDKs omit it.
-    optional = ("routing.py", "_api_key_file.py", "concurrency.py")
+    # concurrency.py, while newer SDKs omit it. SDK 1.2.49's sampler imports
+    # _constants.py, which was absent in earlier supported SDKs.
+    optional = ("routing.py", "_api_key_file.py", "concurrency.py", "_constants.py")
     return _SDK_RUNTIME_FILES + tuple(
         name for name in optional if (sdk_source / name).is_file()
     )

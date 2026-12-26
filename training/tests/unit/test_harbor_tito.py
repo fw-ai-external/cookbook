@@ -261,6 +261,28 @@ def _bundle_env(extracted: Path) -> dict[str, str]:
     }
 
 
+def test_extracted_bundle_imports_serve_dependencies(tmp_path: Path) -> None:
+    """Catch missing SDK modules before a live sidecar exits at startup."""
+    bundle = sidecar_runtime.build_sidecar_bundle(
+        _bundle_setup(tmp_path), tmp_path / "bundles"
+    )
+    extracted = _extract_bundle(bundle, tmp_path / "extracted")
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from fireworks.training.sdk import "
+                "DeploymentSampler, TITOLocalDebugConfig, "
+                "TITOLocalDebugSink, TITOFailureTraceConfig"
+            ),
+        ],
+        check=True,
+        cwd=extracted,
+        env=_bundle_env(extracted),
+    )
+
+
 def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
     setup = _bundle_setup(tmp_path)
     first = sidecar_runtime.build_sidecar_bundle(setup, tmp_path / "bundles")
@@ -280,6 +302,9 @@ def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
     assert "tokenizer/chat_template.jinja" in names
     assert not any("model_formats/" in name for name in names)
     assert "python-sdk/fireworks/training/sdk/tito/_sidecar.py" in names
+    sdk_source, _ = sidecar_runtime._source_roots()
+    if (sdk_source / "_constants.py").is_file():
+        assert "python-sdk/fireworks/training/sdk/_constants.py" in names
     assert any(name.endswith("/tito/_native.abi3.so") for name in names)
     with zipfile.ZipFile(first.path) as archive:
         assert all(
@@ -303,6 +328,8 @@ def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
             "-c",
             (
                 "from fireworks.training.sdk import "
+                "DeploymentSampler, TITOLocalDebugConfig, "
+                "TITOLocalDebugSink, TITOFailureTraceConfig, "
                 "TITOSidecar, TrajectoryDriftPolicy; "
                 "from training.renderer.tito import "
                 "build_sidecar_tito_renderer; "
