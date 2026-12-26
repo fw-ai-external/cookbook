@@ -56,6 +56,7 @@ from training.utils import (
     NO_VALID_PREFERENCE_PAIRS_MESSAGE,
     DatasetError,
     ReconnectableClient,
+    RenderedPreferencePair,
     TrainerConfig,
     WandBConfig,
     build_renderer_from_resolved_name,
@@ -219,6 +220,25 @@ def _compute_legacy_orpo_lr(
         return peak_lr - (peak_lr - min_lr) * decay_step / decay_total
 
     raise ValueError(f"Unknown lr_schedule: {schedule!r}. Use 'constant', 'cosine', or 'linear'.")
+
+
+def _orpo_response_start(pair: RenderedPreferencePair) -> int:
+    """Keep shared answer tokens in the SFT loss and both response averages."""
+    start = pair.response_start
+    chosen = pair.chosen_datum.loss_fn_inputs.get("weights")
+    rejected = pair.rejected_datum.loss_fn_inputs.get("weights")
+    if chosen is None or rejected is None:
+        return start  # Plain text has no renderer-provided prompt boundary.
+
+    # Weight i labels token i + 1. Walk back from the first difference
+    # until either renderer mask marks a prompt token.
+    left, right = chosen.data, rejected.data
+    i = start - 1
+    if not 0 <= i < min(len(left), len(right)) or left[i] <= 0 or right[i] <= 0:
+        return start
+    while i > 0 and left[i - 1] > 0 and right[i - 1] > 0:
+        i -= 1
+    return i + 1
 
 
 def _shuffled_pair_cache(
@@ -386,7 +406,7 @@ def main(
                 {
                     "chosen_tokens": pair.chosen_tokens,
                     "rejected_tokens": pair.rejected_tokens,
-                    "response_start": pair.response_start,
+                    "response_start": _orpo_response_start(pair),
                     "chosen_datum": pair.chosen_datum,
                     "rejected_datum": pair.rejected_datum,
                 }
