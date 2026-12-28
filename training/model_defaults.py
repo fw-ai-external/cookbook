@@ -84,6 +84,7 @@ TOKENIZER_MODELS: dict[str, str] = {
     "accounts/fireworks/models/mixtral-8x7b": "mistralai/Mixtral-8x7B-v0.1",
     "accounts/fireworks/models/mixtral-8x7b-instruct": "mistralai/Mixtral-8x7B-Instruct-v0.1",
     "accounts/fireworks/models/mixtral-8x7b-instruct-hf": "mistralai/Mixtral-8x7B-Instruct-v0.1",
+    "accounts/fireworks/models/muse-glimmer-1p5-30b": "meta-models/Muse-Glimmer-1.5-30B",
     "accounts/fireworks/models/muse-glimmer-30b": "meta-models/Muse-Glimmer-30B",
     "accounts/fireworks/models/muse-spark-open-nvfp4": "meta-models/Muse-Spark-1.2-816B-A42B-NVFP4-open",
     "accounts/fireworks/models/nemotron-3-super-120b-a12b-bf16": "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16",

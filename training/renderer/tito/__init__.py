@@ -19,6 +19,7 @@ from training.renderer.tito.glm53 import GLM53TITORenderer
 from training.renderer.tito.glm53_flash import GLM53FlashTITORenderer
 from training.renderer.tito.kimi_k31 import KimiK31TITORenderer
 from training.renderer.tito.muse_glimmer import MuseGlimmerTITORenderer
+from training.renderer.tito.muse_glimmer_1p5 import MuseGlimmer1p5TITORenderer
 from training.renderer.tito.muse_spark import MuseSparkTITORenderer
 from training.renderer.tito.plugins import (
     TITORendererExtension,
@@ -47,6 +48,7 @@ __all__ = [
     "GLM53FlashTITORenderer",
     "KimiK31TITORenderer",
     "MuseGlimmerTITORenderer",
+    "MuseGlimmer1p5TITORenderer",
     "MuseSparkTITORenderer",
     "Qwen35TITORenderer",
     "Qwen36TITORenderer",

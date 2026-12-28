@@ -157,6 +157,8 @@ _KIMI_K31_UNSUPPORTED_SCENARIOS = frozenset({"developer_first", "developer_midco
 _GLM_FLASH_REVISION = "690b705278a3a58e538fcb37c2ca8b5f9511213c"
 _MUSE_GLIMMER_TOKENIZER = "meta-models/Muse-Glimmer-30B"
 _MUSE_GLIMMER_REVISION = "a4e59da52a7bc87ae7251dd5545c0dd437c44b68"
+_MUSE_GLIMMER_1P5_TOKENIZER = "meta-models/Muse-Glimmer-1.5-30B"
+_MUSE_GLIMMER_1P5_REVISION = "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa"
 _NEMOTRON35_TOKENIZER = "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16"
 _NEMOTRON35_REVISION = "fb0ee0bc6b3f70342afd8d84cb80dbadbaa8a1fe"
 _QWEN38_UNSUPPORTED_SCENARIOS = frozenset(
@@ -260,6 +262,29 @@ RENDERER_MATRIX: list[RendererCase] = [
         has_extension_property=False,
         supervised_hf_parity=True,
         observation_equals_generation=True,
+    ),
+    *(
+        RendererCase(
+            renderer=name,
+            tokenizer_model=_MUSE_GLIMMER_1P5_TOKENIZER,
+            tokenizer_revision=_MUSE_GLIMMER_1P5_REVISION,
+            tokenizer_trust_remote_code=False,
+            local_fixture_env="MUSE_GLIMMER_1P5_TOKENIZER_PATH",
+            hf_kwargs={"reasoning_effort": effort},
+            supports_thinking=True,
+            supports_tools=True,
+            has_extension_property=False,
+            supervised_hf_parity=True,
+            observation_equals_generation=True,
+            nonterminal_scenarios=frozenset({"reasoning_only"}),
+        )
+        for name, effort in (
+            ("muse_glimmer_1p5", "xhigh"),
+            ("muse_glimmer_1p5_low", "low"),
+            ("muse_glimmer_1p5_medium", "medium"),
+            ("muse_glimmer_1p5_high", "high"),
+            ("muse_glimmer_1p5_xhigh", "xhigh"),
+        )
     ),
     # -- GLM 5.x -----------------------------------------------------------
     # GLM strips historical <think> unconditionally (no extension property)

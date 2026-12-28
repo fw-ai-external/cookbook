@@ -41,6 +41,7 @@ from training.renderer.tito.muse_glimmer import (
     MUSE_GLIMMER_RENDERER_NAME,
     MuseGlimmerTITORenderer,
 )
+from training.renderer.tito.muse_glimmer_1p5 import muse_glimmer_1p5_certifications
 from training.renderer.tito.muse_spark import muse_spark_certifications
 from training.renderer.tito.qwen35 import (
     QWEN35_RENDERER_NAME,
@@ -154,6 +155,7 @@ _TITO_RENDERER_CERTIFICATIONS = (
         tokenizer_fingerprint=("2fec80a849b8cb52120e297e001ce675c0ee1b0de067aed449d7f1e756b04e3a"),
         renderer_factory=_build_muse_glimmer_tito_renderer,
     ),
+    *muse_glimmer_1p5_certifications(),
     *muse_spark_certifications(),
     *qwen4_certifications(),
     TITORendererCertification(

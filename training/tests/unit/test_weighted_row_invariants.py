@@ -132,6 +132,11 @@ _UNCOVERED_RENDERERS = {
         "for the same reason"
     ),
     "deepseek_v4_disable_thinking": "shares the deepseek_v4 tokenizer, so it skips for that reason too",
+    "muse_glimmer_1p5": "gated checkpoint tokenizer; dedicated unit & HF parity tests cover the contract",
+    "muse_glimmer_1p5_low": "same gated tokenizer and class as muse_glimmer_1p5, with the low effort pin",
+    "muse_glimmer_1p5_medium": "same gated tokenizer and class as muse_glimmer_1p5, with the medium effort pin",
+    "muse_glimmer_1p5_high": "same gated tokenizer and class as muse_glimmer_1p5, with the high effort pin",
+    "muse_glimmer_1p5_xhigh": "same gated tokenizer and class as muse_glimmer_1p5, with the xhigh effort pin",
     "muse_spark": "gated open checkpoint tokenizer; private renderer QA covers the contract",
     "muse_spark_low": "same gated tokenizer and class as muse_spark, with the low effort pin",
     "muse_spark_medium": "same gated tokenizer and class as muse_spark, with the medium effort pin",

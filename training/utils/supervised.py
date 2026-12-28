@@ -184,7 +184,15 @@ def build_tool_prefixed_messages(
     prefix_builder = _tool_prefix_builder(renderer)
     if prefix_builder is None:
         return normalized_messages
-    tool_specs = [t["function"] for t in tools if isinstance(t, Mapping) and isinstance(t.get("function"), Mapping)]
+    if getattr(renderer, "_accepts_raw_tool_declarations", False):
+        tool_specs = [
+            t
+            for t in tools
+            if isinstance(t, Mapping)
+            and (t.get("type") == "namespace" or isinstance(t.get("function"), Mapping))
+        ]
+    else:
+        tool_specs = [t["function"] for t in tools if isinstance(t, Mapping) and isinstance(t.get("function"), Mapping)]
     if not tool_specs:
         return normalized_messages
     system_prompt = ""

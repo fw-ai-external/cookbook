@@ -117,6 +117,20 @@ HF_EXPECTED_DIVERGENCES: dict[tuple[str, str], str] = {
     ("kimi_k27_code_preserved", "multipart_user_text"): "renderer diverges from apply_chat_template for this scenario",
     ("minimax_m2", "consecutive_system"): "the MiniMax-M2 template demotes a second/mid-conversation system message to a 'user' turn, while the renderer keeps it as a system turn.",
     ("minimax_m2", "developer_first"): "developer role not remapped: the renderer emits a 'developer' header while the MiniMax-M2 template renders it as a 'user' turn.",
+    **{
+        (name, "multipart_thinking_text"): (
+            "The renderer preserves structured thinking content parts into to=self<|message|>...<|eom|> "
+            "for normalized datasets and parse_response round-trips, whereas the HF chat_template.jinja "
+            "only reads top-level reasoning_content/reasoning fields and drops thinking content parts."
+        )
+        for name in (
+            "muse_glimmer_1p5",
+            "muse_glimmer_1p5_low",
+            "muse_glimmer_1p5_medium",
+            "muse_glimmer_1p5_high",
+            "muse_glimmer_1p5_xhigh",
+        )
+    },
     ("minimax_m2", "developer_midconversation"): "developer role not remapped: the renderer emits a 'developer' header while the MiniMax-M2 template renders it as a 'user' turn.",
     ("minimax_m2", "developer_with_tools"): "developer role not remapped: the renderer emits a 'developer' header while the MiniMax-M2 template renders it as a 'user' turn.",
     ("minimax_m2", "leading_newline_user"): "leading/whitespace-only content merges with the MiniMax-M2 user-header newline differently than the renderer, which keeps the newlines split.",

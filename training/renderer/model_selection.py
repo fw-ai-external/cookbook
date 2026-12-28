@@ -94,6 +94,7 @@ _EXACT_GROUPS = {
         accounts/fireworks/models/nemotron-3p5-super-vl
     """,
     "muse_glimmer": "meta-models/muse-glimmer-30b accounts/fireworks/models/muse_glimmer-30b",
+    "muse_glimmer_1p5": "meta-models/muse-glimmer-1.5-30b accounts/fireworks/models/muse-glimmer-1p5-30b",
     "muse_spark": "meta-models/muse-spark-1.2-816b-a42b-nvfp4-open",
     "glm_moe_dsa": "amd/glm-5.2-mxfp4",
     "mistral": """
