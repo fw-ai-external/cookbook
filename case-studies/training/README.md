@@ -1,6 +1,6 @@
 # Open Weight Room: training case studies
 
-Small adapters can change how a model behaves. These studies show the training methods, the recorded outcomes, and the tradeoffs behind seven examples. Start with a notebook, inspect its evidence, then adapt the method to your own task.
+Small adapters can change how a model behaves. These studies show the training methods, the recorded outcomes, and the tradeoffs behind eight examples. Start with a notebook, inspect its evidence, then adapt the method to your own task.
 
 | Study | Behavior | Method |
 |---|---|---|
@@ -10,6 +10,7 @@ Small adapters can change how a model behaves. These studies show the training m
 | [Anti-slop](dpo_antislop/README.md) | See what preference optimization learns, and what a detector score misses. | Direct preference optimization and RL follow-up |
 | [Taste](ui_design/README.md) | Compare visual design and functionality across a base model, a skill prompt, SFT and RL. | Recorded comparison with training source |
 | [Ask Before Acting](rl_ask_before_acting/README.md) | Train a simulated agent to ask when an action needs clarification. | Reinforcement learning |
+| [RAG distillation](sft_rag_distill_qwen36/README.md) · [Read notebook](sft_rag_distill_qwen36/rag_distill_walkthrough.ipynb) | Answer faithfully from English and Japanese documents in clean Japanese, on Qwen3.6-35B-A3B. | Supervised fine-tuning on filtered teacher answers |
 | [Skill to weights](../../training/examples/skill_to_weights/README.md) | Move a skill file from the prompt into the weights (SFT or on-policy distillation), then promote and load onto SMI. | Supervised fine-tuning and on-policy distillation |
 
 ## Install

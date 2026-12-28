@@ -35,6 +35,7 @@ packages = [
     "fireworks_training_case_studies.sft_caveman",
     "fireworks_training_case_studies.sft_humanizer",
     "fireworks_training_case_studies.sft_humanizer.walkthrough",
+    "fireworks_training_case_studies.sft_rag_distill_qwen36",
     "fireworks_training_case_studies.ui_design",
 ]
 
