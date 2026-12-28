@@ -29,6 +29,7 @@ SOURCES = {
     "GLM-5": ("c183ef8c61faee82855eca1ed9bb3a9a7ce3b0b2", "glm5_release"),
     "GLM-5.3": ("ba32f8c19c8738e2c57c71798c601d477a7bf844", "glm53"),
     "GLM-5.3-Flash": ("46a050bec13002ad29ee795c16e61cf4fa3c4a9c", "glm53_flash"),
+    "GLM-5.4": ("e123c583d8cea643b7fec941d9b4b925a4ca4c2b", "glm54"),
 }
 
 

@@ -89,6 +89,14 @@ HF_EXPECTED_DIVERGENCES: dict[tuple[str, str], str] = {
     ("glm53_flash_high", "tool_result_pending_answer"): "renderer/template rejects this input: 'str object' has no attribute 'items'",
     ("glm53_flash_max", "empty_system_with_tools"): _GLM_EMPTY_SYSTEM_TOOLS_DIVERGENCE,
     ("glm53_flash_max", "tool_result_pending_answer"): "renderer/template rejects this input: 'str object' has no attribute 'items'",
+    **{
+        (renderer, scenario): reason
+        for renderer in ("glm54", "glm54_preserve_thinking", "glm54_interleaved", "glm54_low", "glm54_high", "glm54_max")
+        for scenario, reason in (
+            ("empty_system_with_tools", _GLM_EMPTY_SYSTEM_TOOLS_DIVERGENCE),
+            ("tool_result_pending_answer", "renderer/template rejects this input: 'str object' has no attribute 'items'"),
+        )
+    },
     ("inkling2", "empty_system_with_tools"): "build_tool_prefixed_messages folds an explicit empty system message into system_prompt='', so Inkling 2 omits the empty system message block the HF template emits after tools.",
     ("inkling2", "literal_control_text"): "Inkling 2 encodes marker spellings inside payloads as ordinary text, like the publisher's tml-renderers and the serving formatter, so user text cannot forge a block; HF's tokenizer turns them into special tokens.",
     ("inkling2_disable_thinking", "empty_system_with_tools"): "build_tool_prefixed_messages folds an explicit empty system message into system_prompt='', so Inkling 2 omits the empty system message block the HF template emits after tools.",

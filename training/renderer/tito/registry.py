@@ -36,6 +36,7 @@ from training.renderer.tito.plugins import (
 from training.renderer.tito.glm52 import GLM52_RENDERER_NAME, GLM52TITORenderer
 from training.renderer.tito.glm53 import GLM53_RENDERER_NAME, GLM53TITORenderer
 from training.renderer.tito.glm53_flash import glm53_flash_certifications
+from training.renderer.tito.glm54 import glm54_certifications
 from training.renderer.tito.kimi_k31 import kimi_k31_certifications
 from training.renderer.tito.muse_glimmer import (
     MUSE_GLIMMER_RENDERER_NAME,
@@ -127,6 +128,7 @@ _TITO_RENDERER_CERTIFICATIONS = (
         packaged_contract=True,
     ),
     *glm53_flash_certifications(),
+    *glm54_certifications(),
     TITORendererCertification(
         certification_id="deepseek-v4-flash-0731@7872f01b-full-history-v1",
         renderer_names=frozenset({DEEPSEEK_V4_RENDERER_NAME}),

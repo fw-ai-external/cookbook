@@ -16,6 +16,9 @@ GLM53_FLASH_TOKENIZER_FINGERPRINT = "3ca8f70498142219fa2bf835e20440c32a58d63624a
 
 
 class GLM53FlashTITORenderer(GLM52TITORenderer):
+    model_label = "GLM-5.3 Flash"
+    default_renderer_name = GLM53_FLASH_RENDERER_NAME
+
     def __init__(
         self,
         tokenizer: Any,
@@ -25,7 +28,7 @@ class GLM53FlashTITORenderer(GLM52TITORenderer):
     ) -> None:
         if reasoning_effort not in REASONING_EFFORTS:
             raise ValueError(
-                "GLM-5.3 Flash reasoning_effort must be one of "
+                f"{self.model_label} reasoning_effort must be one of "
                 + ", ".join(REASONING_EFFORTS)
                 + f"; got {reasoning_effort!r}"
             )
@@ -33,7 +36,7 @@ class GLM53FlashTITORenderer(GLM52TITORenderer):
         self.renderer_id = (
             next(iter(certification.renderer_names))
             if len(certification.renderer_names) == 1
-            else GLM53_FLASH_RENDERER_NAME
+            else self.default_renderer_name
         )
 
     def prepare_incremental_prompt(self, *args: Any, **kwargs: Any) -> None:
@@ -56,7 +59,7 @@ class GLM53FlashTITORenderer(GLM52TITORenderer):
         messages = wire.get("messages", ()) if wire is not None else request.messages
         for message in messages:
             if message.get("role") not in {"system", "user", "assistant", "tool"}:
-                raise TITOError("tito_invalid_request", 400, "unsupported GLM-5.3 Flash role")
+                raise TITOError("tito_invalid_request", 400, f"unsupported {self.model_label} role")
             content = message.get("content")
             if content is None or isinstance(content, str):
                 continue
@@ -66,7 +69,7 @@ class GLM53FlashTITORenderer(GLM52TITORenderer):
                     for part in content
                 ):
                     continue
-            raise TITOError("tito_invalid_request", 400, "GLM-5.3 Flash TITO supports text only")
+            raise TITOError("tito_invalid_request", 400, f"{self.model_label} TITO supports text only")
 
 
 def _build_renderer(reasoning_effort: str):

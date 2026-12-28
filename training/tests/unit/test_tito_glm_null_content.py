@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from fireworks.training.sdk import TITOChatRequest
-from training.renderer.tito import GLM52TITORenderer, GLM53TITORenderer, TITORendererCertification
+from training.renderer.tito import GLM52TITORenderer, GLM53TITORenderer, GLM54TITORenderer, TITORendererCertification
 from training.renderer.tito.shared import _tokenizer_fingerprint
 from training.renderer.tito import (
     build_sidecar_tito_renderer,
@@ -22,13 +22,18 @@ from training.renderer.tito import (
     params=[
         ("zai-org/GLM-5.2", "b4734de4facf877f85769a911abafc5283eab3d9", "glm_moe_dsa_preserve_thinking"),
         ("zai-org/GLM-5.3", "935644c05e76fc198714f4cca449fd8b970ff6d7", "glm53_preserve_thinking"),
+        ("zai-org/GLM-5.4", "e123c583d8cea643b7fec941d9b4b925a4ca4c2b", "glm54_preserve_thinking"),
     ],
 )
 def glm(request: pytest.FixtureRequest) -> tuple[Any, GLM52TITORenderer]:
     transformers = pytest.importorskip("transformers")
     model, revision, name = request.param
     tokenizer = transformers.TokenizersBackend.from_pretrained(model, revision=revision)
-    renderer_type = GLM52TITORenderer if name == "glm_moe_dsa_preserve_thinking" else GLM53TITORenderer
+    renderer_type = {
+        "glm_moe_dsa_preserve_thinking": GLM52TITORenderer,
+        "glm53_preserve_thinking": GLM53TITORenderer,
+        "glm54_preserve_thinking": GLM54TITORenderer,
+    }[name]
     # Exercise the pinned template primitive, not production registry admission.
     certification = TITORendererCertification(
         certification_id=f"test:{model}@{revision}",

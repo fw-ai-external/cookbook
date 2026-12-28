@@ -73,10 +73,11 @@ subagent that can be trained as an independent trajectory.
 Select a renderer/tokenizer pair from `training/renderer/tito/registry.py`.
 Each entry pins the renderer implementation and tokenizer/template fingerprint.
 The lightweight sidecar supports `glm_moe_dsa_preserve_thinking` (GLM-5.2),
-`glm53_preserve_thinking` (GLM-5.3), `qwen3_8` (Qwen3.8-27B), and
-`muse_glimmer` (Muse Glimmer 30B), and `muse_spark` (Muse Spark 1.2 open,
-xhigh effort; `muse_spark_<low|medium|high|xhigh>` pin other efforts, text
-only). Use `full_history` for GLM-5.3, Muse Glimmer, and Muse Spark.
+`glm53_preserve_thinking` (GLM-5.3), `glm54_preserve_thinking` (GLM-5.4),
+`qwen3_8` (Qwen3.8-27B), `muse_glimmer` (Muse Glimmer 30B), and `muse_spark`
+(Muse Spark 1.2 open, xhigh effort; `muse_spark_<low|medium|high|xhigh>` pin
+other efforts, text only). Use `full_history` for GLM-5.3, GLM-5.4, Muse
+Glimmer, and Muse Spark.
 Interleaved GLM history remains uncertified.
 The following additional text/function-tool pairs also use `full_history`:
 
@@ -86,6 +87,7 @@ The following additional text/function-tool pairs also use `full_history`:
 | `deepseek-v4-pro-0813` | `deepseek_v4_pro_0813` | `deepseek-ai/DeepSeek-V4-Pro-0813@72e1d3230f6c080a530b0a1d46f8eb4602340597` |
 | `deepseek-v4p1-flash` | `deepseek_v41_flash` | `deepseek-ai/DeepSeek-V4.1-Flash@2cba9e42aa026125f3ed06c6d98c1db82f7ca027` |
 | `glm-5p3-flash` | `glm53_flash_preserve_thinking` | `zai-org/GLM-5.3-Flash@690b705278a3a58e538fcb37c2ca8b5f9511213c` |
+| `glm-5p4` | `glm54_preserve_thinking` (and `_low`, `_high`, `_max`) | `zai-org/GLM-5.4@e123c583d8cea643b7fec941d9b4b925a4ca4c2b` |
 | `qwen4-35b-a3b` | `qwen4`, `qwen4_vl` (high), `qwen4_vl_disable_thinking` (off) | `Qwen/Qwen4-35B-A3B@c93e56b88723044caa5fb44d752795e41f7a0cc8` |
 | `kimi-k3p1-pro` | `kimi_k31` | `moonshotai/Kimi-K3.1-Pro@d9e99b0792a5e93b78ea9bea62a68167e36ddd9e` |
 
@@ -95,7 +97,7 @@ with `python -m training.tokenization.qwen4 ./qwen4-fast` and pass
 text and function tools only. Use the
 [regular multimodal renderer](renderer.md) for images.
 
-Use the matching renderer for the exact model. These DeepSeek, GLM Flash,
+Use the matching renderer for the exact model. These DeepSeek, GLM,
 and Kimi pairs support text and function tools. Check tool calls, tool results,
 multi-turn history, and token alignment on your deployment before training.
 The [renderer verification guide](renderer-verification.md) covers these

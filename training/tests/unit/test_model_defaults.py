@@ -19,6 +19,7 @@ QWEN = "accounts/fireworks/models/qwen3-8b"
 @pytest.mark.parametrize(
     ("model", "tokenizer"),
     [
+        ("glm-5p4", "zai-org/GLM-5.4"),
         ("gemma-4-31b-it", "google/gemma-4-31B-it"),
         ("llama-v3p3-70b-instruct", "meta-llama/Llama-3.3-70B-Instruct"),
         ("gpt-oss-120b", "openai/gpt-oss-120b"),

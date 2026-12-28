@@ -20,6 +20,13 @@ For image prompts use `qwen4_vl` for reasoning or `qwen4_vl_disable_thinking`
 for an empty reasoning prefill. Each mode supports function tools. For text
 and tool calls in the SDK sidecar, see [TITO](rl-agentic.md).
 
+For GLM-5.4, use `glm54` with `zai-org/GLM-5.4` (or `glm54_low`,
+`glm54_high`, `glm54_max` to pin reasoning effort). The renderer preserves
+reasoning history by default and accepts still images in user and tool
+messages. Image training requires a vision-enabled trainer. For text and
+function tools in the SDK sidecar, use `glm54_preserve_thinking` (or
+`glm54_preserve_thinking_<low|high|max>`) in `full_history` mode.
+
 ## 1. Contract — four methods
 
 | Method | What it returns | When it's called |
