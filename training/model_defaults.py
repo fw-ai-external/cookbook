@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+GLM54_TOKENIZER = "zai-org/GLM-5.4"
+GLM54_REVISION = "e123c583d8cea643b7fec941d9b4b925a4ca4c2b"
+
 # The official Qwen4 tokenizer ships its chat encoder as Python. Use the
 # revision checked by renderer QA unless the caller supplies a revision.
 QWEN4_TOKENIZER = "Qwen/Qwen4-35B-A3B"
@@ -47,6 +50,7 @@ TOKENIZER_MODELS: dict[str, str] = {
     "accounts/fireworks/models/glm-5p2-mxfp4": "amd/GLM-5.2-MXFP4",
     "accounts/fireworks/models/glm-5p3": "zai-org/GLM-5.3",
     "accounts/fireworks/models/glm-5p3-flash": "zai-org/GLM-5.3-Flash",
+    "accounts/fireworks/models/glm-5p4": "zai-org/GLM-5.4",
     "accounts/fireworks/models/gpt-oss-120b": "openai/gpt-oss-120b",
     "accounts/fireworks/models/gpt-oss-20b": "openai/gpt-oss-20b",
     "accounts/fireworks/models/kimi-k2-thinking": "moonshotai/Kimi-K2-Thinking",

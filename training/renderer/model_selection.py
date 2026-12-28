@@ -34,6 +34,7 @@ _LEGACY_FAMILY_DEFAULTS = {
     "glm5.2": "glm_moe_dsa",
     "glm5.3": "glm53",
     "glm5.3-flash": "glm53_flash",
+    "glm5.4": "glm54",
     "qwen3.5": "qwen3_5",
     "qwen3.6": "qwen3_6",
     "qwen3.8": "qwen3_8",
@@ -57,6 +58,7 @@ _EXACT_GROUPS = {
     "glm5_release": "zai-org/glm-5 zai-org/glm-5-fp8 accounts/fireworks/models/glm-5",
     "glm53": "zai-org/glm-5.3-bf16",
     "glm53_flash": "zai-org/glm-5.3-flash-bf16",
+    "glm54": "zai-org/glm-5.4-bf16 zai-org/glm-5.4-fp8",
     "deepseek_v41": """
         deepseek-ai/deepseek-v4.1-flash deepseek-ai/deepseek-v4.1-flash-1017
         deepseek-ai/deepseek-v4.1-flash-1214

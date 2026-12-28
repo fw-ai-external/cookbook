@@ -216,6 +216,31 @@ _CAPABILITIES: tuple[ThinkingTraceModelCapability, ...] = (
         ),
     ),
     ThinkingTraceModelCapability(
+        canonical_family="glm5.4",
+        aliases=frozenset(
+            {
+                "zai-org/glm-5.4",
+                "zai-org/glm-5.4-bf16",
+                "zai-org/glm-5.4-fp8",
+                "accounts/fireworks/models/glm-5p4",
+            }
+        ),
+        plans=(
+            _plan(
+                ThinkingTraceHistoryMode.PRESERVED,
+                "glm54_preserve_thinking",
+                is_default=True,
+                unrolls_multi_turn=False,
+            ),
+            _plan(
+                ThinkingTraceHistoryMode.INTERLEAVED,
+                "glm54_interleaved",
+                is_default=False,
+                unrolls_multi_turn=True,
+            ),
+        ),
+    ),
+    ThinkingTraceModelCapability(
         canonical_family="qwen3.5",
         aliases=frozenset(
             {

@@ -273,6 +273,7 @@ def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
         archive.extractall(extracted)
     assert "cookbook/training/renderer/tito/__init__.py" in names
     assert "cookbook/training/renderer/tito/glm52.py" in names
+    assert "cookbook/training/renderer/tito/glm54.py" in names
     assert "cookbook/training/renderer/tito/registry.py" in names
     assert {name for name in names if name.startswith("cookbook/training/tokenization/")} == {
         "cookbook/training/tokenization/__init__.py",
@@ -2899,6 +2900,8 @@ def test_fixed_eval_uses_the_same_rollout_with_optional_reward_only(reward_only)
 def test_harbor_defaults_to_certified_qwen_tokenizer_revision():
     from training.examples.harbor_rl.tito import resolve_tokenizer_revision
 
+    assert resolve_tokenizer_revision("zai-org/GLM-5.4") == "e123c583d8cea643b7fec941d9b4b925a4ca4c2b"
+    assert resolve_tokenizer_revision("zai-org/GLM-5.4", "override") == "override"
     assert resolve_tokenizer_revision("Qwen/Qwen3.8-27B") == "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
     assert resolve_tokenizer_revision("Qwen/Qwen3.8-27B", "override") == "override"
     assert resolve_tokenizer_revision("another-model") is None

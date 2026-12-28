@@ -1638,6 +1638,10 @@ def test_resolve_renderer_name_prefers_glm5_variants_for_glm_5_family() -> None:
         resolve_renderer_name("custom/glm-5p3-finetune")
     assert resolve_renderer_name("zai-org/GLM-5.3-Flash") == "glm53_flash"
     assert resolve_renderer_name("accounts/fireworks/models/glm-5p3-flash") == "glm53_flash"
+    assert resolve_renderer_name("zai-org/GLM-5.4") == "glm54"
+    assert resolve_renderer_name("zai-org/GLM-5.4-BF16") == "glm54"
+    assert resolve_renderer_name("zai-org/GLM-5.4-FP8") == "glm54"
+    assert resolve_renderer_name("accounts/fireworks/models/glm-5p4") == "glm54"
 
 
 @pytest.mark.parametrize(
@@ -1661,6 +1665,12 @@ def test_resolve_renderer_name_prefers_glm5_variants_for_glm_5_family() -> None:
         ("glm53_flash", True),
         ("glm53_flash_interleaved", True),
         ("glm53_flash_preserve_thinking", True),
+        ("glm54", True),
+        ("glm54_interleaved", True),
+        ("glm54_preserve_thinking", True),
+        ("glm54_low", True),
+        ("glm54_high", True),
+        ("glm54_max", True),
         ("glm_moe_dsa", False),
         ("deepseek_v4", False),
         ("deepseek_v41", True),
@@ -1689,6 +1699,12 @@ def test_renderer_supports_images_matches_renderer_capability(
         ("glm53_flash", True),
         ("glm53_flash_interleaved", True),
         ("glm53_flash_preserve_thinking", True),
+        ("glm54", True),
+        ("glm54_interleaved", True),
+        ("glm54_preserve_thinking", True),
+        ("glm54_low", True),
+        ("glm54_high", True),
+        ("glm54_max", True),
         ("deepseek_v4", False),
         ("deepseek_v41", False),
     ],

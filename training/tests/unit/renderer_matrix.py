@@ -44,7 +44,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
-from training.model_defaults import QWEN4_REVISION, QWEN4_TOKENIZER
+from training.model_defaults import GLM54_REVISION, GLM54_TOKENIZER, QWEN4_REVISION, QWEN4_TOKENIZER
 
 
 @dataclass(frozen=True)
@@ -341,6 +341,40 @@ RENDERER_MATRIX: list[RendererCase] = [
         # GLM training adds a synthetic terminal role stop.
         supervised_hf_parity=False,
         observation_equals_generation=False,
+    ),
+    *(
+        RendererCase(
+            renderer=name,
+            tokenizer_model=GLM54_TOKENIZER,
+            tokenizer_revision=GLM54_REVISION,
+            tokenizer_trust_remote_code=False,
+            hf_kwargs={"clear_thinking": clear_thinking},
+            supports_thinking=True,
+            supports_tools=True,
+            has_extension_property=not clear_thinking,
+            # GLM adds a terminal role stop to supervised examples.
+            supervised_hf_parity=False,
+        )
+        for name, clear_thinking in (
+            ("glm54", False),
+            ("glm54_preserve_thinking", False),
+            ("glm54_interleaved", True),
+        )
+    ),
+    *(
+        RendererCase(
+            renderer=f"glm54_{effort}",
+            tokenizer_model=GLM54_TOKENIZER,
+            tokenizer_revision=GLM54_REVISION,
+            tokenizer_trust_remote_code=False,
+            hf_kwargs={"reasoning_effort": effort},
+            supports_thinking=True,
+            supports_tools=True,
+            has_extension_property=True,
+            # GLM adds a terminal role stop to supervised examples.
+            supervised_hf_parity=False,
+        )
+        for effort in ("low", "high", "max")
     ),
     # Effort-pinned GLM-5.3-Flash names: the HF reference gets the same
     # reasoning_effort, so the leading "Reasoning Effort: <tier>" line must match.
@@ -820,6 +854,12 @@ REQUIRED_RENDERERS: frozenset[str] = frozenset(
         "inkling2_disable_thinking",
         "glm5_interleaved",
         "glm_moe_dsa_interleaved",
+        "glm54",
+        "glm54_preserve_thinking",
+        "glm54_interleaved",
+        "glm54_low",
+        "glm54_high",
+        "glm54_max",
         "qwen2_5",
         "qwen3",
         "qwen3_disable_thinking",

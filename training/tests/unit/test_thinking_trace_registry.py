@@ -76,6 +76,27 @@ class _StringTokenizer:
             [False, True],
         ),
         (
+            "accounts/fireworks/models/glm-5p4",
+            "glm5.4",
+            ["preserved", "interleaved"],
+            "glm54_preserve_thinking",
+            [False, True],
+        ),
+        (
+            "zai-org/GLM-5.4-BF16",
+            "glm5.4",
+            ["preserved", "interleaved"],
+            "glm54_preserve_thinking",
+            [False, True],
+        ),
+        (
+            "zai-org/GLM-5.4-FP8",
+            "glm5.4",
+            ["preserved", "interleaved"],
+            "glm54_preserve_thinking",
+            [False, True],
+        ),
+        (
             "Qwen/Qwen3.5-35B-A3B",
             "qwen3.5",
             ["interleaved"],

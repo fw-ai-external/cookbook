@@ -59,6 +59,8 @@ _GLM52_MODEL = "zai-org/GLM-5.2"
 _GLM52_REVISION = "b4734de4facf877f85769a911abafc5283eab3d9"
 _GLM53_MODEL = "zai-org/GLM-5.3"
 _GLM53_REVISION = "935644c05e76fc198714f4cca449fd8b970ff6d7"
+_GLM54_MODEL = "zai-org/GLM-5.4"
+_GLM54_REVISION = "e123c583d8cea643b7fec941d9b4b925a4ca4c2b"
 _QWEN35_MODEL = "Qwen/Qwen3.5-35B-A3B"
 _QWEN35_REVISION = "59d61f3ce65a6d9863b86d2e96597125219dc754"
 _QWEN36_MODEL = "Qwen/Qwen3.6-27B"
@@ -152,6 +154,31 @@ _CASES: list[_Case] = [
         tokenizer_model=_GLM53_MODEL,
         messages=_MULTI_TURN_MSGS,
         tokenizer_revision=_GLM53_REVISION,
+    ),
+    _Case(
+        case_id="glm54-single-turn",
+        renderer="glm54",
+        tokenizer_model=_GLM54_MODEL,
+        messages=_SHORT_MSGS,
+        tokenizer_revision=_GLM54_REVISION,
+        tokenizer_trust_remote_code=False,
+    ),
+    _Case(
+        case_id="glm54-multi-turn",
+        renderer="glm54",
+        tokenizer_model=_GLM54_MODEL,
+        messages=_MULTI_TURN_MSGS,
+        tokenizer_revision=_GLM54_REVISION,
+        tokenizer_trust_remote_code=False,
+    ),
+    _Case(
+        case_id="glm54-low-effort",
+        renderer="glm54_low",
+        tokenizer_model=_GLM54_MODEL,
+        messages=_SHORT_MSGS,
+        tokenizer_revision=_GLM54_REVISION,
+        tokenizer_trust_remote_code=False,
+        apply_chat_template_kwargs={"reasoning_effort": "low"},
     ),
     _Case(
         case_id="qwen3-thinking-single-turn",

@@ -1,10 +1,11 @@
-"""Verify GLM-5.3 and GLM-5.3-Flash against pinned HF templates."""
+"""Verify the GLM-5.3, GLM-5.3-Flash, and GLM-5.4 renderer contracts."""
 
 from __future__ import annotations
 
 import json
 import os
 import pickle
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,22 +13,28 @@ import pytest
 import training.renderer.glm5  # noqa: F401 - registers glm53
 import transformers
 from fireworks.training import sdk
+from huggingface_hub import hf_hub_download
 from PIL import Image
-from training.renderer import RendererError, get_renderer
+from training.model_defaults import GLM54_REVISION, GLM54_TOKENIZER
+from training.renderer import Renderer, RendererError, get_renderer
 from training.renderer.base import TrainOnWhat
 from training.renderer.glm5 import Glm53FlashImageTokenCounter, GLM53Renderer
 from training.renderer.glm53_flash_effort import GLM53_FLASH_EFFORT_RENDERERS, load_image_token_counter
+from training.renderer.glm54 import GLM54_EFFORT_RENDERERS
 from training.renderer.plugins import renderer_image_processor_loader
 from training.tests.unit.renderer_multimodal_contract import MultimodalRendererContractTests
 from training.utils.rl.rollout.renderer import (
     build_multimodal_completions_prompt_token_ids,
 )
 from training.utils.supervised import (
+    build_datum_from_model_input_and_weights,
+    build_renderer,
     build_tool_prefixed_messages,
     normalize_messages,
     renderer_supports_images,
     renderer_supports_tool_images,
 )
+from training.utils.tokenizers import load_tokenizer
 
 _TOKENIZER = "zai-org/GLM-5.3"
 _TOKENIZER_REVISION = "935644c05e76fc198714f4cca449fd8b970ff6d7"
@@ -116,11 +123,27 @@ def flash_renderer(flash_tokenizer: Any) -> Any:
     return get_renderer("glm53_flash", flash_tokenizer)
 
 
-@pytest.fixture(scope="module")
-def image_renderer(flash_tokenizer: Any) -> Any:
-    return get_renderer(
+@pytest.fixture(scope="module", params=["glm53_flash", "glm54"])
+def image_renderer(request: pytest.FixtureRequest) -> tuple[Any, Renderer]:
+    if request.param == "glm54":
+        override = os.environ.get("GLM54_TOKENIZER_PATH")
+        try:
+            if override:
+                source = override
+                tokenizer = load_tokenizer(override, trust_remote_code=False)
+            else:
+                config = hf_hub_download(GLM54_TOKENIZER, "processor_config.json", revision=GLM54_REVISION)
+                source = str(Path(config).parent)
+                tokenizer = load_tokenizer(GLM54_TOKENIZER, GLM54_REVISION, trust_remote_code=False)
+        except Exception:  # noqa: BLE001 - network/auth/cache availability
+            pytest.skip(f"GLM-5.4 tokenizer or processor config not available: {GLM54_TOKENIZER!r}@{GLM54_REVISION}")
+        renderer = build_renderer(tokenizer, source, "glm54_preserve_thinking")
+        return tokenizer, renderer
+
+    tokenizer = request.getfixturevalue("flash_tokenizer")
+    return tokenizer, get_renderer(
         "glm53_flash",
-        flash_tokenizer,
+        tokenizer,
         image_processor=Glm53FlashImageTokenCounter(),
     )
 
@@ -255,10 +278,10 @@ def test_registered_glm53_flash_renderer(flash_tokenizer, flash_renderer):
     assert flash_renderer._end_of_image_token_id == int(flash_tokenizer.convert_tokens_to_ids("<|end_of_image|>"))
 
 
-def test_glm53_flash_token_in_rl_uses_native_image_placeholder(
-    flash_tokenizer: Any,
-    image_renderer: Any,
+def test_glm_token_in_rl_uses_native_image_placeholder(
+    image_renderer: tuple[Any, Renderer],
 ) -> None:
+    tokenizer, renderer = image_renderer
     messages = [
         {
             "role": "user",
@@ -268,20 +291,21 @@ def test_glm53_flash_token_in_rl_uses_native_image_placeholder(
             ],
         }
     ]
-    model_input = image_renderer.build_generation_prompt(normalize_messages(messages))
+    model_input = renderer.build_generation_prompt(normalize_messages(messages))
     prompt_token_ids, images = build_multimodal_completions_prompt_token_ids(
         messages,
         model_input,
-        flash_tokenizer,
-        renderer=image_renderer,
+        tokenizer,
+        renderer=renderer,
     )
 
-    assert prompt_token_ids.count(image_renderer.image_placeholder_token_id) == 1
-    image_pos = prompt_token_ids.index(image_renderer.image_placeholder_token_id)
-    assert prompt_token_ids[image_pos - 1] == int(flash_tokenizer.convert_tokens_to_ids("<|begin_of_image|>"))
-    assert prompt_token_ids[image_pos + 1] == int(flash_tokenizer.convert_tokens_to_ids("<|end_of_image|>"))
+    placeholder_id = int(tokenizer.convert_tokens_to_ids("<|image|>"))
+    assert prompt_token_ids.count(placeholder_id) == 1
+    image_pos = prompt_token_ids.index(placeholder_id)
+    assert prompt_token_ids[image_pos - 1] == int(tokenizer.convert_tokens_to_ids("<|begin_of_image|>"))
+    assert prompt_token_ids[image_pos + 1] == int(tokenizer.convert_tokens_to_ids("<|end_of_image|>"))
     assert prompt_token_ids == _hf_tokens(
-        flash_tokenizer,
+        tokenizer,
         messages,
         add_generation_prompt=True,
     )
@@ -397,9 +421,9 @@ def test_image_token_counter_loads_nested_processor_config(tmp_path: Any) -> Non
 
 
 def test_generation_prompt_preserves_interleaved_images_with_hf_parity(
-    flash_tokenizer: Any,
-    image_renderer: Any,
+    image_renderer: tuple[Any, Renderer],
 ) -> None:
+    tokenizer, renderer = image_renderer
     first = Image.new("RGB", (224, 224), "red")
     second = Image.new("RGB", (128, 64), "blue")
     messages = [
@@ -415,20 +439,20 @@ def test_generation_prompt_preserves_interleaved_images_with_hf_parity(
         }
     ]
 
-    model_input = _generation_input(image_renderer, messages)
+    model_input = _generation_input(renderer, messages)
     image_chunks = [chunk for chunk in model_input.chunks if isinstance(chunk, sdk.types.ImageChunk)]
     assert [chunk.expected_tokens for chunk in image_chunks] == [64, 18]
-    assert _expand_image_chunks(flash_tokenizer, model_input) == _expand_hf_image_tokens(
-        flash_tokenizer,
-        _hf_tokens(flash_tokenizer, messages, add_generation_prompt=True),
+    assert _expand_image_chunks(tokenizer, model_input) == _expand_hf_image_tokens(
+        tokenizer,
+        _hf_tokens(tokenizer, messages, add_generation_prompt=True),
         [64, 18],
     )
 
 
 def test_tool_image_preserves_hf_wrapper_and_is_context_only(
-    flash_tokenizer: Any,
-    image_renderer: Any,
+    image_renderer: tuple[Any, Renderer],
 ) -> None:
+    tokenizer, renderer = image_renderer
     image = Image.new("RGB", (224, 224), "green")
     messages = [
         {"role": "user", "content": "inspect"},
@@ -455,7 +479,7 @@ def test_tool_image_preserves_hf_wrapper_and_is_context_only(
         {"role": "assistant", "content": "done"},
     ]
 
-    model_input, weights = image_renderer.build_supervised_example(
+    model_input, weights = renderer.build_supervised_example(
         normalize_messages(messages),
         train_on_what=TrainOnWhat.ALL_TOKENS,
     )
@@ -470,13 +494,18 @@ def test_tool_image_preserves_hf_wrapper_and_is_context_only(
         cursor += chunk.length
     assert cursor == len(weights)
 
-    ours = _expand_image_chunks(flash_tokenizer, model_input)
-    assert ours[-1] == flash_tokenizer.convert_tokens_to_ids("<|user|>")
+    ours = _expand_image_chunks(tokenizer, model_input)
+    assert ours[-1] == tokenizer.convert_tokens_to_ids("<|user|>")
     assert ours[:-1] == _expand_hf_image_tokens(
-        flash_tokenizer,
-        _hf_tokens(flash_tokenizer, messages, add_generation_prompt=False),
+        tokenizer,
+        _hf_tokens(tokenizer, messages, add_generation_prompt=False),
         [64],
     )
+    datum = build_datum_from_model_input_and_weights(model_input, weights.tolist()).datum
+    target_tokens = datum.loss_fn_inputs["target_tokens"].data
+    assert len(target_tokens) == datum.model_input.length == len(ours) - 1
+    image_target_start = ours.index(tokenizer.convert_tokens_to_ids("<|image|>")) - 1
+    assert target_tokens[image_target_start : image_target_start + 64] == [0] * 64
 
 
 def test_image_content_requires_processor(
@@ -689,12 +718,33 @@ def test_effort_pinned_flash_names_match_hf_and_survive_pickle(flash_tokenizer: 
     assert restored._initial_prompt_text == f"<|system|>Reasoning Effort: {tier}"
 
 
-@pytest.mark.parametrize("name", GLM53_FLASH_EFFORT_RENDERERS)
-def test_effort_names_register_the_flash_image_loader(name: str) -> None:
+@pytest.mark.parametrize("name", (*GLM53_FLASH_EFFORT_RENDERERS, "glm54", "glm54_preserve_thinking", "glm54_interleaved", *GLM54_EFFORT_RENDERERS))
+def test_glm_names_register_the_flash_image_loader(name: str) -> None:
     # Supervised builds and pickle restore both consult this loader.
     assert renderer_image_processor_loader(name) is load_image_token_counter
     assert renderer_supports_images(name)
     assert renderer_supports_tool_images(name)
+
+
+@pytest.mark.parametrize(("effort", "tier"), [("low", "Low"), ("high", "High"), ("max", "Max")])
+def test_effort_pinned_glm54_names_match_hf_and_survive_pickle(effort: str, tier: str) -> None:
+    tokenizer = _load_tokenizer(GLM54_TOKENIZER, GLM54_REVISION, path_env="GLM54_TOKENIZER_PATH")
+    if tokenizer is None:
+        pytest.skip(f"GLM-5.4 tokenizer not available: {GLM54_TOKENIZER!r}@{GLM54_REVISION}")
+    messages = [
+        {"role": "system", "content": "Put the final answer in \\boxed{}."},
+        {"role": "user", "content": "What is 2 + 3?"},
+    ]
+    renderer = get_renderer(f"glm54_{effort}", tokenizer)
+    ours = _generation_tokens(renderer, messages)
+    assert ours == _hf_tokens(tokenizer, messages, add_generation_prompt=True, reasoning_effort=effort)
+    assert f"<|system|>Reasoning Effort: {tier}" in tokenizer.decode(ours)
+
+    restored = pickle.loads(pickle.dumps(renderer))
+    assert restored._renderer_name == f"glm54_{effort}"
+    assert restored._initial_prompt_text == f"<|system|>Reasoning Effort: {tier}"
+    if effort == "max":
+        assert ours == _generation_tokens(get_renderer("glm54", tokenizer), messages)
 
 
 def test_effort_name_restores_its_image_processor_through_the_loader(flash_tokenizer: Any, monkeypatch: Any) -> None:
@@ -719,19 +769,32 @@ def test_flash_max_name_matches_the_default(flash_tokenizer: Any, flash_renderer
 
 
 class TestGlm53FlashMultimodalContracts(MultimodalRendererContractTests):
-    cases = [SimpleNamespace(renderer="glm53_flash")]
+    cases = [
+        SimpleNamespace(
+            renderer="glm53_flash",
+            model=_FLASH_TOKENIZER,
+            revision=_FLASH_TOKENIZER_REVISION,
+            path_env="GLM53_FLASH_TOKENIZER_PATH",
+        ),
+        SimpleNamespace(
+            renderer="glm54",
+            model=GLM54_TOKENIZER,
+            revision=GLM54_REVISION,
+            path_env="GLM54_TOKENIZER_PATH",
+        ),
+    ]
     image_fixtures = [((224, 224), 64), ((128, 64), 18), ((14, 14), 16)]
 
     def load_image_renderer(self, case):
-        tokenizer = _load_tokenizer(_FLASH_TOKENIZER, _FLASH_TOKENIZER_REVISION, path_env="GLM53_FLASH_TOKENIZER_PATH")
+        tokenizer = _load_tokenizer(case.model, case.revision, path_env=case.path_env)
         try:
             config, _ = transformers.PretrainedConfig.get_config_dict(
-                _FLASH_TOKENIZER, revision=_FLASH_TOKENIZER_REVISION
+                case.model, revision=case.revision
             )
         except OSError:
             tokenizer = None
         if tokenizer is None:
-            pytest.skip("GLM-5.3-Flash tokenizer or config not available")
+            pytest.skip(f"{case.model} tokenizer or config not available")
         renderer = get_renderer(case.renderer, tokenizer, image_processor=Glm53FlashImageTokenCounter())
         # FireTitan synthesizes no BOI/EOI when the renderer writes the checkpoint's own boundary IDs.
         boundaries = (renderer._begin_of_image_token_id, renderer._end_of_image_token_id)
