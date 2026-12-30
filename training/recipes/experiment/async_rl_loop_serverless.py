@@ -67,6 +67,7 @@ from training.utils.rl.async_rl import (
     RolloutRow,
     TrainingGroup,
 )
+from training.utils.rl.async_rl.case_trace import CaseTrace
 from training.utils.rl.async_rl.selection import _validate_selector
 from training.utils.rl.heldout import RolloutEvaluationFn, evaluation_rollout_fn
 from training.utils.rl.heldout import run_evaluation as evaluate_rollouts
@@ -511,6 +512,7 @@ async def main(
     evaluation_interval: int = 1,
     rows: list[dict[str, Any]] | None = None,
     progress_fn: ProgressFn | None = None,
+    case_trace_path: str | None = None,
 ) -> dict[str, Any]:
     """Train with shared async scheduling and serverless weight publication.
 
@@ -527,6 +529,10 @@ async def main(
     ``evaluation_rollout_finished`` and ``evaluation_finished`` run beside the
     steps; ``checkpoint_saving`` precedes each DCP save. A failing
     ``progress_fn`` is disabled with one warning and never stops training.
+
+    Set ``case_trace_path`` to a fresh local JSONL path to associate published
+    steps with input row IDs. Use opaque row IDs. Exclusions and unresolved
+    attempts are recorded separately. Evaluation is outside this trace.
 
     The returned ``accepted_groups`` includes the groups accepted during this run plus
     an estimate for prior steps (step offset times configured groups per step).
@@ -565,6 +571,9 @@ async def main(
             rows = list(rows)
         if not rows:
             raise ValueError("serverless async RL dataset is empty")
+        trace = CaseTrace(case_trace_path, rows) if case_trace_path is not None else None
+        if trace is not None:
+            stack.callback(trace.close)
         manifest_path = fileio.join(cfg.log_path, DATALOADER_BASE_NAME)
         saved_state = None
         if cfg.init_from_checkpoint:
@@ -655,15 +664,28 @@ async def main(
                         "evaluation": False,
                     }
                     try:
-                        return await call_rollout_fn(rollout_fn, sample_prompt, context, context_names)
+                        if trace is None:
+                            return await call_rollout_fn(rollout_fn, sample_prompt, context, context_names)
+                        draw = trace.begin(sample_prompt["id"], cursor_index, epoch, sample_index)
+                        try:
+                            run = await call_rollout_fn(rollout_fn, sample_prompt, context, context_names)
+                        except Exception:
+                            draw["result"] = "error"
+                            raise
+                        return trace.finish(draw, run)
                     finally:
                         notify("rollout_finished")
+
+                def commit_row(reason: str, cursor=index):
+                    row_loader.mark_resolved(cursor)
+                    if trace is not None:
+                        trace.resolve(cursor, reason)
 
                 yield RolloutRow(
                     row_id=index,
                     run_factory=run_one_rollout,
                     row_meta={"row_id": row.get("id")},
-                    on_committed=lambda _reason, index=index: row_loader.mark_resolved(index),
+                    on_committed=commit_row,
                 )
 
         def train_group(groups: list[TrainingGroup], owner: asyncio.Task) -> SubmittedGroup:
@@ -840,6 +862,8 @@ async def main(
                                 groups_ready += len(groups)
                                 notify("groups_ready", step=batch.batch_id, count=groups_ready)
                                 coordinator.raise_if_failed(batch)
+                                if trace is not None:
+                                    trace.submitting(batch.batch_id, groups)
                                 await retain_submission(
                                     submissions,
                                     coordinator.run_blocking(
@@ -856,6 +880,8 @@ async def main(
                             results = await drain_groups(submissions)
                         add_batch_diagnostics(submissions, results, policy_loss, objective)
                         coordinator.raise_if_failed(batch)
+                        if trace is not None:
+                            staged = trace.stage(batch.batch_id, submissions)
                         optimizer = await coordinator.run_blocking(
                             "optimizer",
                             optimizer_step,
@@ -898,6 +924,8 @@ async def main(
                             # each trial launches, not the live sampler.
                             rollout_setup.model = sampler.model
                         published = coordinator.publish(batch)
+                        if trace is not None:
+                            trace.publish(batch.batch_id, published.trained_against_version, staged)
                         step_metrics = telemetry.finish_step(
                             batch=batch,
                             trained_against_version=(published.trained_against_version),
@@ -952,6 +980,8 @@ async def main(
             )
 
         steps, final_stats, final_snapshot, periodic_checkpoints = await run_training()
+        if trace is not None:
+            trace.check_complete()
         resolved_rows = int(final_stats["resolved_rows"])
         final_checkpoint = None
         final_cursor = row_loader.snapshot()
