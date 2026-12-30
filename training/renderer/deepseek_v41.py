@@ -6,7 +6,7 @@ import copy
 import io
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +40,32 @@ from training.renderer.reasoning_fields import (
 from training.renderer.tokenizer import Tokenizer
 
 _SYSTEM_SP = "<｜System｜>"
-_REASONING_EFFORT = "Reasoning Effort: 75 " "(range 1-100, the higher the value, the more thorough the reasoning)\n\n"
+_REASONING_EFFORT_TEMPLATE = (
+    "Reasoning Effort: {budget} (range 1-100, the higher the value, the more thorough the reasoning)\n\n"
+)
+DEEPSEEK_V41_REASONING_EFFORTS: dict[str, int] = {
+    "low": 50,
+    "high": 75,
+    "max": 100,
+}
+DEFAULT_REASONING_EFFORT = "high"
+DEEPSEEK_V41_EFFORT_RENDERERS = tuple(f"deepseek_v41_{effort}" for effort in DEEPSEEK_V41_REASONING_EFFORTS)
 _THINKING_START = "_deepseek_v41_thinking_start"
 _IMAGE_PLACEHOLDER = "<｜deepseek_image｜>"
+
+
+def _resolve_reasoning_effort(reasoning_effort: str | int | None) -> int:
+    if reasoning_effort is None:
+        return DEEPSEEK_V41_REASONING_EFFORTS[DEFAULT_REASONING_EFFORT]
+    if isinstance(reasoning_effort, str):
+        if reasoning_effort in DEEPSEEK_V41_REASONING_EFFORTS:
+            return DEEPSEEK_V41_REASONING_EFFORTS[reasoning_effort]
+    elif type(reasoning_effort) is int and 1 <= reasoning_effort <= 100:
+        return reasoning_effort
+    raise ValueError(
+        "Invalid reasoning_effort for deepseek_v41: "
+        f"{reasoning_effort!r}; expected int in [1, 100] or one of {list(DEEPSEEK_V41_REASONING_EFFORTS)}"
+    )
 
 
 def _without_image_placeholder(text: str) -> str:
@@ -185,9 +208,12 @@ class DeepseekV41Renderer(DeepseekV4Renderer):
         tokenizer: Tokenizer,
         *,
         image_processor: Any | None = None,
+        reasoning_effort: str | int | None = None,
     ) -> None:
         super().__init__(tokenizer)
         self.image_processor = image_processor
+        self.reasoning_effort_budget = _resolve_reasoning_effort(reasoning_effort)
+        self._reasoning_effort_prefix = _REASONING_EFFORT_TEMPLATE.format(budget=self.reasoning_effort_budget)
 
     @property
     def image_placeholder_token_id(self) -> int:
@@ -256,7 +282,7 @@ class DeepseekV41Renderer(DeepseekV4Renderer):
         return role == "user" or (role == "system" and ctx.idx > 1)
 
     def _assistant_header_str(self, message: Message, ctx: RenderContext) -> str:
-        prefix = _SYSTEM_SP + _REASONING_EFFORT if ctx.idx == 0 else ""
+        prefix = _SYSTEM_SP + self._reasoning_effort_prefix if ctx.idx == 0 else ""
         return prefix + super()._assistant_header_str(message, ctx)
 
     def render_message(
@@ -266,7 +292,7 @@ class DeepseekV41Renderer(DeepseekV4Renderer):
     ) -> RenderedMessage:
         role = message["role"]
         if role == "system":
-            prefix = _SYSTEM_SP + (_REASONING_EFFORT if ctx.idx == 0 else "")
+            prefix = _SYSTEM_SP + (self._reasoning_effort_prefix if ctx.idx == 0 else "")
             blocks = _user_blocks(message.get("content"))
             if any(block["type"] != "text" for block in blocks):
                 raise ValueError("DeepSeek V4.1 system messages support text only")
@@ -275,12 +301,22 @@ class DeepseekV41Renderer(DeepseekV4Renderer):
                 body += "\n\n" + self._render_tools_section(list(message["tools"]))
             if message.get("response_format"):
                 body += "\n\n" + _RESPONSE_FORMAT_TEMPLATE.format(schema=_to_json(message["response_format"]))
+            header_tokens = self._encode(prefix)
+            if ctx.idx == 0 and body.startswith("\n"):
+                # The V4.1 tokenizer can extend the final effort token with
+                # leading newlines. Keep that token in the header, but leave
+                # separately encoded whitespace in the trainable body.
+                joined = self._encode(prefix + body)
+                boundary = len(header_tokens)
+                header_tokens, body_tokens = joined[:boundary], joined[boundary:]
+            else:
+                body_tokens = self._encode(body)
             return RenderedMessage(
-                header=sdk.types.EncodedTextChunk(tokens=self._encode(prefix)),
-                output=[sdk.types.EncodedTextChunk(tokens=self._encode(body))],
+                header=sdk.types.EncodedTextChunk(tokens=header_tokens),
+                output=[sdk.types.EncodedTextChunk(tokens=body_tokens)],
             )
         if role == "user":
-            prefix = (_SYSTEM_SP + _REASONING_EFFORT if ctx.idx == 0 else "") + self._user_sp
+            prefix = (_SYSTEM_SP + self._reasoning_effort_prefix if ctx.idx == 0 else "") + self._user_sp
             # Encode each run between images as one string: BPE merges across
             # block separators (".\n\n", ">\n\n") must match the publisher prompt.
             output: list[sdk.types.ModelInputChunk] = []
@@ -354,4 +390,22 @@ def _deepseek_v41_factory(
     return DeepseekV41Renderer(tokenizer, image_processor=image_processor)
 
 
+def _deepseek_v41_effort_factory(
+    effort: str,
+) -> Callable[[Tokenizer, Any], DeepseekV41Renderer]:
+    def factory(
+        tokenizer: Tokenizer,
+        image_processor: Any = None,
+    ) -> DeepseekV41Renderer:
+        return DeepseekV41Renderer(
+            tokenizer,
+            image_processor=image_processor,
+            reasoning_effort=effort,
+        )
+
+    return factory
+
+
 register_renderer("deepseek_v41", _deepseek_v41_factory)
+for _effort, _name in zip(DEEPSEEK_V41_REASONING_EFFORTS, DEEPSEEK_V41_EFFORT_RENDERERS):
+    register_renderer(_name, _deepseek_v41_effort_factory(_effort))

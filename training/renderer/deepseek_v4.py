@@ -78,6 +78,7 @@ from training.renderer import register_renderer
 from training.renderer._disaggregate_mixin import DisaggregateMultiTurnMixin
 from training.renderer.base import (
     Message,
+    ParseTermination,
     RenderContext,
     RenderedMessage,
     Renderer,
@@ -646,23 +647,37 @@ class DeepseekV4Renderer(DisaggregateMultiTurnMixin, Renderer):
             f"are intentionally out of scope; preprocess them upstream."
         )
 
-    def parse_response(self, response: list[int]) -> tuple[Message, bool]:
+    def parse_response(
+        self,
+        response: list[int],
+        *,
+        prefill: str | None = None,
+    ) -> tuple[Message, ParseTermination]:
         """Decode ``response`` and split into reasoning / content / tool_calls.
 
         Mirrors ``encoding_dsv4.parse_message_from_completion_text`` enough
         to roundtrip the rendered output, but stays forgiving for partial
-        completions: returns ``ok=False`` when the EOS hasn't shown up yet.
+        completions: returns ``ParseTermination.MALFORMED`` when EOS is absent,
+        thinking mode never closes ``</think>`` (unless ``prefill`` already
+        closed it), or strict tool-call parsing records ``unparsed_tool_calls``.
+        Unclosed thinking stays in the reasoning channel. Callers that
+        prefill the closing tag must pass it via ``prefill``.
         """
         text = self.tokenizer.decode(response)
         eos_idx = text.find(self._eos_text)
-        ok = eos_idx >= 0
-        if ok:
+        has_eos = eos_idx >= 0
+        if has_eos:
             text = text[:eos_idx]
 
         reasoning = ""
-        if self.thinking_mode == "thinking" and self._think_close in text:
-            head, _, text = text.partition(self._think_close)
-            reasoning = head.removeprefix(self._think_open).strip("\n")
+        missing_think_close = False
+        prefill_closed_think = prefill is not None and self._think_close in prefill
+        if self.thinking_mode == "thinking" and not prefill_closed_think:
+            if self._think_close in text:
+                head, _, text = text.partition(self._think_close)
+                reasoning = head.removeprefix(self._think_open).strip("\n")
+            else:
+                missing_think_close = True
 
         tool_calls: list[ToolCall] = []
         unparsed: list[UnparsedToolCall] = []
@@ -701,7 +716,7 @@ class DeepseekV4Renderer(DisaggregateMultiTurnMixin, Renderer):
                         )
                     )
                     continue
-                duplicate_parameter = False
+                invalid_parameter = False
                 for param in parameters:
                     key, is_str, value = param.group(1), param.group(2), param.group(3)
                     if key in args and self._strict_tool_parsing:
@@ -711,10 +726,25 @@ class DeepseekV4Renderer(DisaggregateMultiTurnMixin, Renderer):
                                 error=f"Duplicate tool parameter: {key}",
                             )
                         )
-                        duplicate_parameter = True
+                        invalid_parameter = True
                         break
-                    args[key] = value if is_str == "true" else _parse_value(value)
-                if duplicate_parameter:
+                    if is_str == "true":
+                        args[key] = value
+                    elif self._strict_tool_parsing:
+                        try:
+                            args[key] = json.loads(value)
+                        except json.JSONDecodeError:
+                            unparsed.append(
+                                UnparsedToolCall(
+                                    raw_text=invoke.group(0),
+                                    error=f"Invalid JSON tool parameter: {key}",
+                                )
+                            )
+                            invalid_parameter = True
+                            break
+                    else:
+                        args[key] = _parse_value(value)
+                if invalid_parameter:
                     continue
                 tool_calls.append(
                     ToolCall(
@@ -743,6 +773,11 @@ class DeepseekV4Renderer(DisaggregateMultiTurnMixin, Renderer):
         else:
             content = text
 
+        # Some consumers extract answer text even on malformed responses.
+        if missing_think_close:
+            reasoning = content.removeprefix(self._think_open)
+            content = ""
+
         structured_content: str | list[ThinkingPart | TextPart] = content
         if reasoning:
             structured_content = [ThinkingPart(type="thinking", thinking=reasoning)]
@@ -754,7 +789,12 @@ class DeepseekV4Renderer(DisaggregateMultiTurnMixin, Renderer):
             message["tool_calls"] = tool_calls
         if unparsed:
             message["unparsed_tool_calls"] = unparsed
-        return message, ok
+        termination = (
+            ParseTermination.STOP_SEQUENCE
+            if has_eos and not missing_think_close and not unparsed
+            else ParseTermination.MALFORMED
+        )
+        return message, termination
 
     def to_openai_message(self, message: Message) -> dict[str, Any]:
         """Convert structured reasoning to DeepSeek's OpenAI-compatible shape."""

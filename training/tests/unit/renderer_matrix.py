@@ -155,6 +155,9 @@ _KIMI_K31_TOKENIZER_REVISION = "d9e99b0792a5e93b78ea9bea62a68167e36ddd9e"
 _KIMI_K31_UNSUPPORTED_SCENARIOS = frozenset({"developer_first", "developer_midconversation", "developer_with_tools"})
 # A name without digits, so the PR secret scan reads it as an identifier.
 _GLM_FLASH_REVISION = "690b705278a3a58e538fcb37c2ca8b5f9511213c"
+_DEEPSEEK_FLASH_TOKENIZER = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+# A name without digits, so the PR secret scan reads it as an identifier.
+_DEEPSEEK_FLASH_REVISION = "1589ebaad349c28fa53ee02584ff0b48c1728522"
 _MUSE_GLIMMER_TOKENIZER = "meta-models/Muse-Glimmer-30B"
 _MUSE_GLIMMER_REVISION = "a4e59da52a7bc87ae7251dd5545c0dd437c44b68"
 _MUSE_GLIMMER_1P5_TOKENIZER = "meta-models/Muse-Glimmer-1.5-30B"
@@ -799,6 +802,69 @@ RENDERER_MATRIX: list[RendererCase] = [
         supervised_hf_parity=False,
         observation_equals_generation=False,
     ),
+    RendererCase(
+        renderer="deepseek_v4_disable_thinking",
+        tokenizer_model="deepseek-ai/DeepSeek-V4-Flash",
+        tokenizer_trust_remote_code=True,
+        supports_thinking=False,
+        supports_tools=True,
+        has_extension_property=True,
+        has_hf_chat_template=False,
+        supervised_hf_parity=False,
+        observation_equals_generation=False,
+    ),
+    RendererCase(
+        renderer="deepseek_v41",
+        tokenizer_model=_DEEPSEEK_FLASH_TOKENIZER,
+        tokenizer_revision=_DEEPSEEK_FLASH_REVISION,
+        tokenizer_trust_remote_code=False,
+        hf_kwargs={"thinking_mode": "thinking", "reasoning_effort": "high"},
+        supports_thinking=True,
+        supports_tools=True,
+        has_extension_property=False,
+        has_hf_chat_template=True,
+        supervised_hf_parity=False,
+        observation_equals_generation=False,
+    ),
+    RendererCase(
+        renderer="deepseek_v41_low",
+        tokenizer_model=_DEEPSEEK_FLASH_TOKENIZER,
+        tokenizer_revision=_DEEPSEEK_FLASH_REVISION,
+        tokenizer_trust_remote_code=False,
+        hf_kwargs={"thinking_mode": "thinking", "reasoning_effort": "low"},
+        supports_thinking=True,
+        supports_tools=True,
+        has_extension_property=False,
+        has_hf_chat_template=True,
+        supervised_hf_parity=False,
+        observation_equals_generation=False,
+    ),
+    RendererCase(
+        renderer="deepseek_v41_high",
+        tokenizer_model=_DEEPSEEK_FLASH_TOKENIZER,
+        tokenizer_revision=_DEEPSEEK_FLASH_REVISION,
+        tokenizer_trust_remote_code=False,
+        hf_kwargs={"thinking_mode": "thinking", "reasoning_effort": "high"},
+        supports_thinking=True,
+        supports_tools=True,
+        has_extension_property=False,
+        has_hf_chat_template=True,
+        supervised_hf_parity=False,
+        observation_equals_generation=False,
+    ),
+    RendererCase(
+        renderer="deepseek_v41_max",
+        tokenizer_model=_DEEPSEEK_FLASH_TOKENIZER,
+        tokenizer_revision=_DEEPSEEK_FLASH_REVISION,
+        tokenizer_trust_remote_code=False,
+        hf_kwargs={"thinking_mode": "thinking", "reasoning_effort": "max"},
+        supports_thinking=True,
+        supports_tools=True,
+        has_extension_property=False,
+        has_hf_chat_template=True,
+        supervised_hf_parity=False,
+        observation_equals_generation=False,
+    ),
     # -- Mistral / Ministral ----------------------------------------------
     # NOTE: main's ``training/renderer/__init__.py`` does not import
     # ``mistral.py``, so the "mistral" renderer is not registered on main and
@@ -910,8 +976,6 @@ REQUIRED_RENDERERS: frozenset[str] = frozenset(
 UNMATRIXED_RENDERERS: frozenset[str] = frozenset(
     {
         # DeepSeek
-        "deepseek_v41",
-        "deepseek_v4_disable_thinking",
         "deepseekv3",
         "deepseekv3_disable_thinking",
         "deepseekv3_thinking",

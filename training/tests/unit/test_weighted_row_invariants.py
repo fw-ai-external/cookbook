@@ -112,7 +112,6 @@ _EXTRA_TOKENIZERS = {
     "kimi_k31_low": "moonshotai/Kimi-K3.1-Pro",
     "kimi_k31_high": "moonshotai/Kimi-K3.1-Pro",
     "kimi_k31_max": "moonshotai/Kimi-K3.1-Pro",
-    "deepseek_v41": "deepseek-ai/DeepSeek-V4.1-Flash",
 }
 
 _TOKENIZER_FOR_RENDERER = {**_MATRIX_TOKENIZERS, **_EXTRA_TOKENIZERS}

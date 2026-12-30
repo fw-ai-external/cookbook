@@ -58,7 +58,21 @@ _QWEN3_EMPTY_SYSTEM_TOOLS_DIVERGENCE = (
     "'\\n\\n\\n# Tools'."
 )
 
+_DEEPSEEK_V41_UNSUPPORTED_DEVELOPER = (
+    "DeepseekV4Renderer raises ValueError on the 'developer' role (unsupported); "
+    "there is no rendered output to byte-compare against the template."
+)
+
 HF_EXPECTED_DIVERGENCES: dict[tuple[str, str], str] = {
+    **{
+        (renderer, scenario): reason
+        for renderer in ("deepseek_v41", "deepseek_v41_low", "deepseek_v41_high", "deepseek_v41_max")
+        for scenario, reason in (
+            ("developer_first", _DEEPSEEK_V41_UNSUPPORTED_DEVELOPER),
+            ("developer_midconversation", _DEEPSEEK_V41_UNSUPPORTED_DEVELOPER),
+            ("developer_with_tools", _DEEPSEEK_V41_UNSUPPORTED_DEVELOPER),
+        )
+    },
     ("gemma4", "developer_with_tools"): "build_tool_prefixed_messages leaves a leading developer turn unfolded, so Gemma 4 emits tool declarations in an empty system turn ahead of the developer turn instead of after it like HF.",
     ("gemma4_thinking", "developer_with_tools"): "build_tool_prefixed_messages leaves a leading developer turn unfolded, so Gemma 4 emits tool declarations in an empty system turn ahead of the developer turn instead of after it like HF.",
     ("glm5_interleaved", "developer_first"): "GLM5 renderer raises ValueError on the 'developer' role (unsupported); there is no rendered output to byte-compare against the template.",

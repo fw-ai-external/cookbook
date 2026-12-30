@@ -10,8 +10,10 @@ from pathlib import Path
 import pytest
 from fireworks.training import sdk
 from PIL import Image
-from training.renderer.base import TrainOnWhat
+from training.renderer import get_renderer
+from training.renderer.base import ParseTermination, TrainOnWhat
 from training.renderer.deepseek_v41 import (
+    DEEPSEEK_V41_REASONING_EFFORTS,
     DeepseekV41ImageTokenCounter,
     DeepseekV41Renderer,
 )
@@ -41,7 +43,13 @@ class _Tokenizer:
 class _MergingTokenizer(_Tokenizer):
     """Merges separator suffixes into one token, as the real BPE vocabulary does."""
 
-    _MERGES = {".\n\n": 0x110001, ">\n\n": 0x110002}
+    _MERGES = {
+        ")\n\n\n\n": 0x110003,
+        ")\n\n\n": 0x110004,
+        ")\n\n": 0x110005,
+        ".\n\n": 0x110001,
+        ">\n\n": 0x110002,
+    }
 
     def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
         del add_special_tokens
@@ -375,6 +383,15 @@ def test_images_are_ordered_counted_and_zero_loss() -> None:
     [
         [
             {
+                "role": "system",
+                "content": "",
+                "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}],
+            },
+            {"role": "user", "content": "Look up Paris."},
+            {"role": "assistant", "content": "Paris."},
+        ],
+        [
+            {
                 "role": "user",
                 "content": [
                     {"type": "text", "text": "Look."},
@@ -466,7 +483,9 @@ def test_valid_and_malformed_tool_parsing() -> None:
     renderer = _renderer()
 
     def assert_unparsed(text: str, error: str) -> None:
-        message, _ok = renderer.parse_response(renderer.tokenizer.encode(text + _EOS))
+        message, termination = renderer.parse_response(renderer.tokenizer.encode(text + _EOS))
+        assert termination is ParseTermination.MALFORMED
+        assert not termination.is_clean
         [unparsed] = message["unparsed_tool_calls"]
         assert unparsed.error == error
 
@@ -475,10 +494,21 @@ def test_valid_and_malformed_tool_parsing() -> None:
         '<｜DSML｜ parameter name="q" string="true">fireworks</｜DSML｜ parameter>\n'
         "</｜DSML｜ invoke>\n</｜DSML｜ calls>" + _EOS
     )
-    message, ok = renderer.parse_response(renderer.tokenizer.encode(valid))
-    assert ok
+    message, termination = renderer.parse_response(renderer.tokenizer.encode(valid))
+    assert termination is ParseTermination.STOP_SEQUENCE
+    assert termination.is_clean
     assert message["tool_calls"][0].function.name == "search"
     assert json.loads(message["tool_calls"][0].function.arguments) == {"q": "fireworks"}
+
+    truncated_message, truncated_termination = renderer.parse_response(
+        renderer.tokenizer.encode("Reason.</think>partial")
+    )
+    assert truncated_termination is ParseTermination.MALFORMED
+    assert not truncated_termination.is_clean
+    assert truncated_message["content"] == [
+        {"type": "thinking", "thinking": "Reason."},
+        {"type": "text", "text": "partial"},
+    ]
 
     assert_unparsed("Done.\n\n<｜DSML｜ calls>\nbroken", "Malformed tool_calls block")
     assert_unparsed(
@@ -497,3 +527,103 @@ def test_valid_and_malformed_tool_parsing() -> None:
         ),
         "Duplicate tool parameter: q",
     )
+    assert_unparsed(
+        'Reason.</think>Done.\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="weather">\n'
+        '<｜DSML｜ parameter name="days" string="false">two</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+        "Invalid JSON tool parameter: days",
+    )
+
+    unclosed_message, unclosed_termination = renderer.parse_response(
+        renderer.tokenizer.encode("Still thinking..." + _EOS)
+    )
+    assert unclosed_termination is ParseTermination.MALFORMED
+    assert not unclosed_termination.is_clean
+    assert unclosed_message["content"] == [{"type": "thinking", "thinking": "Still thinking..."}]
+    assert renderer.to_openai_message(unclosed_message)["content"] == ""
+
+    unfinished = valid.replace("Reason.</think>Done.", "<think>Draft")
+    partial, end = renderer.parse_response(renderer.tokenizer.encode(unfinished))
+    assert end is ParseTermination.MALFORMED
+    wire = renderer.to_openai_message(partial)
+    assert wire["content"] == ""
+    assert wire["reasoning_content"] == "Draft"
+    assert wire["tool_calls"][0]["function"]["name"] == "search"
+
+    prefilled_message, prefilled_termination = renderer.parse_response(
+        renderer.tokenizer.encode("Draft answer." + _EOS),
+        prefill="</think>",
+    )
+    assert prefilled_termination is ParseTermination.STOP_SEQUENCE
+    assert prefilled_termination.is_clean
+    assert prefilled_message["content"] == "Draft answer."
+
+
+@pytest.mark.parametrize(
+    ("effort", "expected_budget"),
+    [
+        (None, 75),
+        ("low", 50),
+        ("high", 75),
+        ("max", 100),
+        (1, 1),
+        (42, 42),
+        (100, 100),
+    ],
+)
+def test_reasoning_effort_matches_publisher_encoder(effort: str | int | None, expected_budget: int) -> None:
+    renderer = DeepseekV41Renderer(_Tokenizer(), reasoning_effort=effort)
+    assert renderer.reasoning_effort_budget == expected_budget
+    for messages in (
+        [{"role": "system", "content": "Be concise."}, {"role": "user", "content": "Hi"}],
+        [{"role": "user", "content": "Hi"}],
+    ):
+        rendered = renderer.tokenizer.decode(renderer.build_generation_prompt(messages).to_ints())
+        expected = _publisher_encoder().encode_messages(
+            messages,
+            thinking_mode="thinking",
+            reasoning_effort="high" if effort is None else effort,
+        )
+        assert rendered == expected
+        assert f"Reasoning Effort: {expected_budget} " in rendered
+
+
+@pytest.mark.parametrize("effort", list(DEEPSEEK_V41_REASONING_EFFORTS))
+def test_registered_effort_renderer_variants(effort: str) -> None:
+    renderer = get_renderer(f"deepseek_v41_{effort}", _Tokenizer())
+    assert isinstance(renderer, DeepseekV41Renderer)
+    assert renderer.reasoning_effort_budget == DEEPSEEK_V41_REASONING_EFFORTS[effort]
+    messages = [{"role": "user", "content": "Hi"}]
+    rendered = renderer.tokenizer.decode(renderer.build_generation_prompt(messages).to_ints())
+    expected = _publisher_encoder().encode_messages(
+        messages,
+        thinking_mode="thinking",
+        reasoning_effort=effort,
+    )
+    assert rendered == expected
+
+
+@pytest.mark.parametrize("bad_effort", ["medium", "minimal", "", 0, 101, -5, True, False, 75.0])
+def test_invalid_reasoning_effort_raises(bad_effort: object) -> None:
+    with pytest.raises(ValueError, match="Invalid reasoning_effort for deepseek_v41"):
+        DeepseekV41Renderer(_Tokenizer(), reasoning_effort=bad_effort)  # type: ignore[arg-type]
+
+
+def test_initial_system_whitespace_retains_message_weight() -> None:
+    renderer = _renderer()
+    model_input, weights = renderer.build_supervised_example(
+        [{"role": "system", "content": "\n\n\nText"}], train_on_what=TrainOnWhat.ALL_MESSAGES
+    )
+    trained = [token for token, weight in zip(model_input.to_ints(), weights, strict=True) if weight]
+    assert renderer.tokenizer.decode(trained) == "\n\n\nText"
+
+
+@pytest.mark.parametrize("leading", ["\n", "\n\n"])
+def test_initial_system_newlines_merge_into_effort_token(leading: str) -> None:
+    renderer = DeepseekV41Renderer(_MergingTokenizer())
+    messages = [{"role": "system", "content": leading + "Text"}]
+    model_input, weights = renderer.build_supervised_example(messages, train_on_what=TrainOnWhat.ALL_MESSAGES)
+    expected = _publisher_encoder().encode_messages(messages, thinking_mode="thinking")
+    assert model_input.to_ints() == renderer.tokenizer.encode(expected)
+    trained = [token for token, weight in zip(model_input.to_ints(), weights, strict=True) if weight]
+    assert renderer.tokenizer.decode(trained) == "Text"

@@ -32,6 +32,23 @@ from fireworks.training.sdk.tokenizer_identity import (
 
 TOKENIZER_IDENTITY_BACKEND = "sdk"
 
+_COOKBOOK_CODE_FREE_RENDERER_NAMES = frozenset(
+    {
+        "deepseek_v41_low",
+        "deepseek_v41_high",
+        "deepseek_v41_max",
+    }
+)
+
+
+def is_code_free_renderer_name(renderer_name: str | None) -> bool:
+    """Restrictive selected renderer context, including cookbook-only aliases."""
+    if is_code_free_model_name(renderer_name):
+        return True
+    if not renderer_name:
+        return False
+    return renderer_name.strip().rstrip("/").lower() in _COOKBOOK_CODE_FREE_RENDERER_NAMES
+
 
 __all__ = [
     "DEEPSEEK_V41_MODEL_RE",
@@ -52,6 +69,7 @@ __all__ = [
     "KIMI_K3_REPOSITORY",
     "TOKENIZER_IDENTITY_BACKEND",
     "is_code_free_model_name",
+    "is_code_free_renderer_name",
     "is_deepseek_v4_model_name",
     "is_deepseek_v4_tokenizer_source",
     "is_glm5_model_name",

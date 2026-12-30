@@ -15,7 +15,7 @@ from transformers import AutoTokenizer
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from training.tokenizer_identity import (
-    is_code_free_model_name,
+    is_code_free_renderer_name,
     is_kimi_k3_k31_tokenizer_source,
     requires_code_free_tokenizer_loading,
 )
@@ -61,7 +61,7 @@ def _load_tokenizer(
             "token": os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN"),
             "trust_remote_code": (
                 False
-                if is_code_free_model_name(renderer_name)
+                if is_code_free_renderer_name(renderer_name)
                 or requires_code_free_tokenizer_loading(tokenizer_model, revision=tokenizer_revision)
                 else (tokenizer_trust_remote_code if tokenizer_trust_remote_code is not None else True)
             ),
@@ -82,7 +82,7 @@ def _load_tokenizer(
             # an explicit True cannot reopen checkpoint-staged Python.
             trust_remote_code=(
                 False
-                if is_code_free_model_name(renderer_name)
+                if is_code_free_renderer_name(renderer_name)
                 or requires_code_free_tokenizer_loading(
                     tokenizer_model,
                     revision=tokenizer_revision,
@@ -249,6 +249,10 @@ def compare_renderer_to_hf(
         require_mapping=renderer_name
         in _ERGO_RENDERERS
         | {
+            "deepseek_v41",
+            "deepseek_v41_low",
+            "deepseek_v41_high",
+            "deepseek_v41_max",
             "inkling2",
             "inkling2_disable_thinking",
             "gemma4",
