@@ -375,6 +375,7 @@ def main(
                 example["rejected"],
                 renderer=renderer,
                 tokenizer=tokenizer,
+                tools=example.get("tools"),
             )
             if pair is None:
                 continue
