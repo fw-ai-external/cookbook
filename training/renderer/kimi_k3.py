@@ -1202,3 +1202,12 @@ def _kimi_k3_disable_thinking_factory(
 
 register_renderer("kimi_k3", _kimi_k3_factory)
 register_renderer("kimi_k3_disable_thinking", _kimi_k3_disable_thinking_factory)
+
+register_renderer(
+    "kimi_k3_no_effort",
+    lambda tokenizer, image_processor=None: KimiK3Renderer(
+        tokenizer,
+        image_processor=image_processor,
+        options=KimiK3RenderOptions(thinking=True, thinking_effort=None),
+    ),
+)

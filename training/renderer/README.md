@@ -96,12 +96,14 @@ main, consistent with the other public-tokenizer matrix entries.
 
 ## Kimi K3
 
-Kimi K3 uses the registered `kimi_k3` renderer (or
-`kimi_k3_disable_thinking`). The model release has no Jinja chat-template
-string: `tokenization_kimi.py` owns `apply_chat_template`, while
-`encoding_k3.py` owns the XTML segments. The cookbook renderer resolves and
-calls those Python helpers from the loaded tokenizer so there is only one
-template implementation. The reviewed tokenizer/processor source is
+Use `kimi_k3` for maximum reasoning effort. Choose `kimi_k3_no_effort`
+to match serverless chat requests that omit `reasoning_effort`. Thinking
+stays enabled without an effort message. Use `kimi_k3_disable_thinking`
+to disable thinking.
+
+The release uses a Python chat template. The cookbook uses the vendored
+XTML encoder and loads tokenizer data without running checkpoint Python.
+The reviewed tokenizer/processor source is
 `moonshotai/Kimi-K3` revision
 `301be1b88c89c0d3a763da6301352cb8fe399e90`; training configs should use that
 HF repository as `tokenizer_model` and may pin the revision through

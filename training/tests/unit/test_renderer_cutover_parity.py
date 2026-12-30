@@ -66,6 +66,7 @@ _BASELINE_CUSTOM_RENDERERS = (
     "kimi_k27_code_preserved",
     "kimi_k3",
     "kimi_k3_disable_thinking",
+    "kimi_k3_no_effort",
     "kimi_k31",
     "kimi_k31_disable_thinking",
     "kimi_k31_low",

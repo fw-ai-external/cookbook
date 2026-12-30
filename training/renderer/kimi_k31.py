@@ -626,6 +626,7 @@ for _effort in THINKING_EFFORTS:
 # supervised builders consult this loader first, and so does pickle restore.
 for _name in (
     "kimi_k3",
+    "kimi_k3_no_effort",
     "kimi_k3_disable_thinking",
     "kimi_k31",
     "kimi_k31_disable_thinking",
