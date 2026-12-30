@@ -158,6 +158,36 @@ def test_orpo_full_and_partial_batches_checkpoint_and_report(
     run.service.close.assert_called_once()
 
 
+def test_orpo_keeps_shared_answer_tokens_but_excludes_history(
+    orpo_run: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = [
+        {"role": "user", "content": "2 + 3?"},
+        {"role": "assistant", "content": "Five."},
+        {"role": "user", "content": "Now add seven."},
+    ]
+    pair = {
+        key: {"messages": [*history, {"role": "assistant", "content": answer}]}
+        for key, answer in [("chosen", "The answer is 12"), ("rejected", "The answer is 13")]
+    }
+    Path(orpo_run.cfg.dataset).write_text(json.dumps(pair) + "\n")
+
+    def render(messages, train_on_what):
+        last = int(messages[-1]["content"].split()[-1])
+        # The first assistant turn also has weight, but belongs to the prompt.
+        return torch.tensor([1, 2, 3, 4, 5, 6, last]), torch.tensor([0, 1, 0, 1, 1, 1, 1])
+
+    renderer = SimpleNamespace(build_supervised_example=render)
+    monkeypatch.setattr(orpo_loop, "build_renderer_from_resolved_name", lambda *a, **kw: renderer)
+    orpo_loop.main(orpo_run.cfg)
+
+    chosen, rejected = orpo_run.gradients[0]
+    # Logprob i predicts token i+1. The full four-token answer contributes.
+    assert (chosen[:2] == 0).all() and (rejected[:2] == 0).all()
+    assert (chosen[2:] < 0).all()
+    assert (rejected[2:] > 0).all()
+
+
 def test_orpo_resume_filters_invalid_and_long_pairs(orpo_run: SimpleNamespace) -> None:
     run = orpo_run
     _write_pairs(
