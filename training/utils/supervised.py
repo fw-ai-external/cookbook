@@ -1361,8 +1361,14 @@ def render_messages_to_datum(
     train_on_what: str | TrainOnWhat = TrainOnWhat.ALL_ASSISTANT_MESSAGES,
     max_seq_len: int | None = None,
     include_loss_mask: bool = False,
+    tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> RenderedSupervisedDatum:
     """Render a multi-turn conversation into the shared weighted datum format.
+
+    ``tools`` is the top-level OpenAI function-calling array. It is encoded
+    through :func:`build_tool_prefixed_messages`, exactly as in
+    :func:`render_messages_to_datums`; renderers without tool-prefix support
+    drop it.
 
     When any message in the conversation carries an explicit ``weight`` or
     ``trainable`` field, ``train_on_what`` is overridden to ``CUSTOMIZED`` so
@@ -1371,9 +1377,7 @@ def render_messages_to_datum(
     prevents the cookbook from silently training on assistant turns the
     dataset author explicitly excluded.
     """
-    normalized_messages = normalize_messages(
-        messages, preserve_tool_argument_literals=renderer_preserves_tool_argument_literals(renderer)
-    )
+    normalized_messages = build_tool_prefixed_messages(messages, renderer=renderer, tools=tools)
     requested_train_on_what = parse_train_on_what(train_on_what)
     effective_train_on_what = requested_train_on_what
     if any("trainable" in m for m in normalized_messages):
@@ -1610,12 +1614,13 @@ def _render_preference_item_tokens(
     *,
     renderer: Renderer,
     tokenizer: Any,
+    tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[list[int], sdk.Datum] | None:
     if "messages" in item:
         messages = item.get("messages") or []
         if not messages:
             return None
-        rendered = render_messages_to_datum(messages, renderer=renderer)
+        rendered = render_messages_to_datum(messages, renderer=renderer, tools=tools)
         return rendered.token_ids, rendered.datum
     if isinstance(item.get("text"), str):
         token_ids = [int(x) for x in tokenizer.encode(item["text"])]
@@ -1630,10 +1635,26 @@ def render_preference_pair(
     renderer: Renderer,
     tokenizer: Any,
     max_seq_len: int | None = None,
+    tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> RenderedPreferencePair | None:
-    """Render a chosen/rejected pair through the shared tokenizer path."""
-    chosen_rendered = _render_preference_item_tokens(chosen, renderer=renderer, tokenizer=tokenizer)
-    rejected_rendered = _render_preference_item_tokens(rejected, renderer=renderer, tokenizer=tokenizer)
+    """Render a chosen/rejected pair through the shared tokenizer path.
+
+    ``tools`` is the pair's top-level OpenAI function-calling array. An item
+    may also carry its own ``tools`` key, which takes precedence over the
+    shared value. Both sides of a pair must resolve to the same tools: the
+    declaration is part of the shared prompt prefix, and differing prefixes
+    would shift ``response_start``.
+    """
+    chosen_tools = chosen.get("tools") or tools
+    rejected_tools = rejected.get("tools") or tools
+    if chosen_tools != rejected_tools:
+        raise DatasetError("Preference pair has different `tools` for chosen and rejected; they must be identical.")
+    chosen_rendered = _render_preference_item_tokens(
+        chosen, renderer=renderer, tokenizer=tokenizer, tools=chosen_tools
+    )
+    rejected_rendered = _render_preference_item_tokens(
+        rejected, renderer=renderer, tokenizer=tokenizer, tools=rejected_tools
+    )
     if chosen_rendered is None or rejected_rendered is None:
         return None
     chosen_tokens, chosen_datum = chosen_rendered

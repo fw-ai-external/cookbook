@@ -87,8 +87,25 @@ def _to_msgs(v: Any) -> List[Dict[str, Any]]:
     return []
 
 
+def _input_tools(row: Dict[str, Any]) -> Any:
+    """Top-level ``tools`` of an OpenAI-style preference row (row-level or ``input.tools``)."""
+    inp = row.get("input")
+    return row.get("tools") or (inp.get("tools") if isinstance(inp, dict) else None)
+
+
+def _with_tools(pair: Dict[str, Any], tools: Any) -> Dict[str, Any]:
+    """Attach the row's top-level ``tools`` to a normalized pair, only when present."""
+    if tools:
+        pair["tools"] = tools
+    return pair
+
+
 def normalize_preference_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
     """Normalize one JSONL row to ``{"chosen": ..., "rejected": ...}`` or None.
+
+    A row's top-level ``tools`` (OpenAI function-calling array; for the
+    ``input`` format also ``input.tools``) is carried through as a ``tools`` key
+    on the returned pair so the renderer can encode it.
 
     Supports three on-disk formats:
 
@@ -109,10 +126,11 @@ def normalize_preference_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
             elif score == 0.0:
                 rejected = s
         if chosen and rejected:
-            return {"chosen": chosen, "rejected": rejected}
+            return _with_tools({"chosen": chosen, "rejected": rejected}, row.get("tools"))
         return None
     if "preferred_output" in row and "non_preferred_output" in row:
         inp = row.get("input", {})
+        tools = _input_tools(row)
         if isinstance(inp, dict) and "messages" in inp:
             input_msgs = inp["messages"]
         elif isinstance(inp, list):
@@ -121,10 +139,13 @@ def normalize_preference_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
             input_msgs = [{"role": "user", "content": inp}]
         else:
             input_msgs = []
-        return {
-            "chosen": {"messages": input_msgs + _to_msgs(row["preferred_output"])},
-            "rejected": {"messages": input_msgs + _to_msgs(row["non_preferred_output"])},
-        }
+        return _with_tools(
+            {
+                "chosen": {"messages": input_msgs + _to_msgs(row["preferred_output"])},
+                "rejected": {"messages": input_msgs + _to_msgs(row["non_preferred_output"])},
+            },
+            tools,
+        )
     return None
 
 
@@ -271,7 +292,7 @@ def _load_preference_shard(path: str, data: list[dict[str, Any]], max_pairs: int
                         f"rejected={rejected is not None}). Each preference "
                         f"row must contain at least one of each."
                     )
-                data.append({"chosen": chosen, "rejected": rejected})
+                data.append(_with_tools({"chosen": chosen, "rejected": rejected}, row.get("tools")))
             elif "preferred_output" in row and "non_preferred_output" in row:
                 inp = row.get("input", {})
                 if isinstance(inp, dict) and "messages" in inp:
@@ -283,10 +304,13 @@ def _load_preference_shard(path: str, data: list[dict[str, Any]], max_pairs: int
                 else:
                     input_msgs = []
                 data.append(
-                    {
-                        "chosen": {"messages": input_msgs + _to_msgs(row["preferred_output"])},
-                        "rejected": {"messages": input_msgs + _to_msgs(row["non_preferred_output"])},
-                    }
+                    _with_tools(
+                        {
+                            "chosen": {"messages": input_msgs + _to_msgs(row["preferred_output"])},
+                            "rejected": {"messages": input_msgs + _to_msgs(row["non_preferred_output"])},
+                        },
+                        _input_tools(row),
+                    )
                 )
             else:
                 raise DatasetError(
