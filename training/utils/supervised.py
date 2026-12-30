@@ -577,6 +577,7 @@ def renderer_supports_tool_images(renderer_name: str) -> bool:
         "glm53_flash_interleaved",
         "glm53_flash_preserve_thinking",
         "kimi_k3",
+        "kimi_k3_no_effort",
         "kimi_k3_disable_thinking",
         # K3.1 shares K3's XTML tool-result rendering and release image processor.
         "kimi_k31",

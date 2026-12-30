@@ -121,7 +121,9 @@ not be selected by the history-mode enum.
   vocabulary with installed code, or reloads an already-built fast bundle.
   The SDK's message sampler uses the reviewed, packaged K3 XTML encoder;
   the Cookbook renderer uses its byte-identical vendored encoder.
-  `kimi_k3` preserves reasoning in every assistant history turn;
+  `kimi_k3` preserves reasoning in every assistant history turn and uses
+  maximum effort. To match serverless requests that omit `reasoning_effort`,
+  use `kimi_k3_no_effort`. It keeps thinking enabled and omits the effort message.
   `kimi_k3_disable_thinking` removes the thinking channel entirely. Use the
   public `moonshotai/Kimi-K3` tokenizer and pin revision
   `301be1b88c89c0d3a763da6301352cb8fe399e90` for reproducible training.

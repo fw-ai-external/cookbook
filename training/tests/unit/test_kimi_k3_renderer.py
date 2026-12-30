@@ -1530,3 +1530,22 @@ def test_multipart_thinking_content_matches_reasoning_content_field(
             add_generation_prompt=False,
         )
     )
+
+
+def test_no_effort_keeps_thinking_and_accepts_explicit_max(native_tokenizer, tokenizer) -> None:
+    renderer = get_renderer("kimi_k3_no_effort", native_tokenizer)
+    messages = [{"role": "user", "content": "Look up Paris."}]
+    prompt = renderer.prepare_conversation(messages, tools=TOOLS)
+    assert prompt.options == KimiK3RenderOptions(thinking=True, thinking_effort=None)
+    tokens = _ids(renderer.build_generation_prompt(prompt))
+    assert "thinking-effort" not in native_tokenizer.decode(tokens)
+    assert tokens == list(
+        tokenizer.apply_chat_template(
+            messages, tools=TOOLS, thinking=True, thinking_effort=None, tokenize=True, add_generation_prompt=True
+        )
+    )
+    explicit = renderer.prepare_conversation(messages, tools=TOOLS, request_kwargs={"reasoning_effort": "max"})
+    default = get_renderer("kimi_k3", native_tokenizer)
+    expected = _ids(default.build_generation_prompt(default.prepare_conversation(messages, tools=TOOLS)))
+    assert tokens != expected
+    assert _ids(renderer.build_generation_prompt(explicit)) == expected

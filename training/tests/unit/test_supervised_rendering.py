@@ -1342,7 +1342,14 @@ def test_image_processor_failure_restores_remote_code_environment(
 
 @pytest.mark.parametrize(
     "renderer_name",
-    ["kimi_k3", "kimi_k3_disable_thinking", "kimi_k31", "kimi_k31_disable_thinking", "kimi_k31_high"],
+    [
+        "kimi_k3",
+        "kimi_k3_no_effort",
+        "kimi_k3_disable_thinking",
+        "kimi_k31",
+        "kimi_k31_disable_thinking",
+        "kimi_k31_high",
+    ],
 )
 def test_kimi_counts_image_tokens_without_checkpoint_code(
     monkeypatch: pytest.MonkeyPatch,
@@ -1654,6 +1661,7 @@ def test_resolve_renderer_name_prefers_glm5_variants_for_glm_5_family() -> None:
         ("qwen3_8", True),
         ("kimi_k25", True),
         ("kimi_k3", True),
+        ("kimi_k3_no_effort", True),
         ("kimi_k3_disable_thinking", True),
         ("kimi_k31", True),
         ("kimi_k31_disable_thinking", True),
@@ -1687,6 +1695,7 @@ def test_renderer_supports_images_matches_renderer_capability(
     ("renderer_name", "expected"),
     [
         ("kimi_k3", True),
+        ("kimi_k3_no_effort", True),
         ("kimi_k3_disable_thinking", True),
         ("kimi_k31", True),
         ("kimi_k31_disable_thinking", True),

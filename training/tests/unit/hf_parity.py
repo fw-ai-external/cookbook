@@ -170,6 +170,7 @@ def _hf_messages_with_reasoning_parts(messages: list[dict], *, renderer_name: st
         "inkling2_disable_thinking",
         "minimax_m3",
         "kimi_k3",
+        "kimi_k3_no_effort",
         "kimi_k3_disable_thinking",
         "kimi_k31",
         "kimi_k31_disable_thinking",
