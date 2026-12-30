@@ -27,7 +27,7 @@ from typing import Any
 import pytest
 import transformers
 from training.renderer import get_renderer
-from training.renderer.base import Renderer, ToolCall, TrainOnWhat
+from training.renderer.base import ParseTermination, Renderer, ToolCall, TrainOnWhat
 from training.renderer.deepseek_v4 import (
     _ASSISTANT_SP,
     _BOS_TEXT,
@@ -1573,8 +1573,9 @@ def test_parse_response_recovers_thinking_and_content(
     text = "the answer is 4"
     full = "compute" + _THINK_CLOSE + text + _EOS_TEXT
     ids = tokenizer.encode(full, add_special_tokens=False)
-    msg, ok = renderer_thinking_keep.parse_response(ids)
-    assert ok is True
+    msg, termination = renderer_thinking_keep.parse_response(ids)
+    assert termination is ParseTermination.STOP_SEQUENCE
+    assert termination.is_clean
     assert msg["content"] == [
         {"type": "thinking", "thinking": "compute"},
         {"type": "text", "text": text},
@@ -1586,15 +1587,37 @@ def test_parse_response_recovers_thinking_and_content(
     }
 
 
-def test_parse_response_returns_false_without_eos(tokenizer, renderer_thinking_keep):
+def test_parse_response_returns_malformed_without_eos(tokenizer, renderer_thinking_keep):
     text = "compute" + _THINK_CLOSE + "partial answer"
     ids = tokenizer.encode(text, add_special_tokens=False)
-    msg, ok = renderer_thinking_keep.parse_response(ids)
-    assert ok is False
+    msg, termination = renderer_thinking_keep.parse_response(ids)
+    assert termination is ParseTermination.MALFORMED
+    assert not termination.is_clean
     assert msg["content"] == [
         {"type": "thinking", "thinking": "compute"},
         {"type": "text", "text": "partial answer"},
     ]
+
+
+def test_parse_response_malformed_without_think_close(tokenizer, renderer_thinking_keep, renderer_chat):
+    text = "Working through the problem" + _EOS_TEXT
+    ids = tokenizer.encode(text, add_special_tokens=False)
+
+    msg, termination = renderer_thinking_keep.parse_response(ids)
+    assert termination is ParseTermination.MALFORMED
+    assert not termination.is_clean
+    assert msg["content"] == [{"type": "thinking", "thinking": "Working through the problem"}]
+    assert renderer_thinking_keep.to_openai_message(msg)["content"] == ""
+
+    prefilled_msg, prefilled_termination = renderer_thinking_keep.parse_response(ids, prefill=_THINK_CLOSE)
+    assert prefilled_termination is ParseTermination.STOP_SEQUENCE
+    assert prefilled_termination.is_clean
+    assert prefilled_msg["content"] == "Working through the problem"
+
+    chat_msg, chat_termination = renderer_chat.parse_response(ids)
+    assert chat_termination is ParseTermination.STOP_SEQUENCE
+    assert chat_termination.is_clean
+    assert chat_msg["content"] == "Working through the problem"
 
 
 def test_parse_response_extracts_tool_call(tokenizer, renderer_thinking_keep):
@@ -1610,8 +1633,9 @@ def test_parse_response_extracts_tool_call(tokenizer, renderer_thinking_keep):
         f"{_EOS_TEXT}"
     )
     ids = tokenizer.encode(body, add_special_tokens=False)
-    msg, ok = renderer_thinking_keep.parse_response(ids)
-    assert ok is True
+    msg, termination = renderer_thinking_keep.parse_response(ids)
+    assert termination is ParseTermination.STOP_SEQUENCE
+    assert termination.is_clean
     assert msg["content"] == [{"type": "thinking", "thinking": "reasoning"}]
     assert len(msg["tool_calls"]) == 1
     tc = msg["tool_calls"][0]

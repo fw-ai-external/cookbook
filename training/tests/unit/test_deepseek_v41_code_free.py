@@ -183,3 +183,41 @@ def test_hub_restriction_and_semantic_identity_are_separate(etag: str) -> None:
 
     assert tokenizer_identity._metadata_decision(None, etag, include_v41=True) is True
     assert tokenizer_identity._metadata_decision(None, etag) is False
+
+
+@pytest.mark.parametrize("renderer_name", ["deepseek_v41_low", "deepseek_v41_high", "deepseek_v41_max"])
+@pytest.mark.parametrize("loader", ["renderer", "parity", "worker"])
+def test_effort_aliases_stay_code_free_without_base_model(
+    staged: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    renderer_name: str,
+    loader: str,
+) -> None:
+    assert identity.is_code_free_renderer_name(renderer_name)
+    # Tamper config.json model_type and tokenizer.json so only renderer_name supplies code-free context.
+    config = json.loads((staged / "config.json").read_text())
+    config["model_type"] = "opaque_custom"
+    (staged / "config.json").write_text(json.dumps(config))
+    with (staged / "tokenizer.json").open("ab") as handle:
+        handle.write(b"\n")
+    marker = tmp_path / f"{renderer_name}-{loader}-canary"
+    arm(staged, marker)
+    monkeypatch.setenv("HF_TRUST_REMOTE_CODE", "1")
+    source = str(staged)
+    if loader == "renderer":
+        loaded = _tokenizer_utils.get_tokenizer(source, renderer_name=renderer_name)
+    elif loader == "parity":
+        loaded = hf_parity._load_tokenizer(source, "local", True, renderer_name=renderer_name)
+    else:
+        state: dict[str, Any] = {}
+        supervised.populate_render_worker_state(
+            state,
+            tokenizer_model=source,
+            renderer_name=renderer_name,
+            tokenizer_trust_remote_code=None,
+            max_seq_len=256,
+        )
+        loaded = state["tokenizer"]
+    assert not marker.exists()
+    assert_stock(loaded, staged)

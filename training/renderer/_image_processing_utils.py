@@ -12,7 +12,11 @@ from functools import cache, cached_property
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from training.model_defaults import qwen4_tokenizer_revision
-from training.tokenizer_identity import is_code_free_model_name, requires_code_free_tokenizer_loading
+from training.tokenizer_identity import (
+    is_code_free_model_name,
+    is_code_free_renderer_name,
+    requires_code_free_tokenizer_loading,
+)
 from PIL import Image
 
 if TYPE_CHECKING:
@@ -81,7 +85,7 @@ def get_image_processor(
         kwargs["revision"] = "b5aabbfb20227ed42becbf5541dbffd213942c58"
 
     if (
-        is_code_free_model_name(renderer_name)
+        is_code_free_renderer_name(renderer_name)
         or is_code_free_model_name(base_model)
         or requires_code_free_tokenizer_loading(model_name, revision=kwargs.get("revision"))
     ):

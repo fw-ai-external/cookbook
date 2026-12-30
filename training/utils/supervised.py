@@ -79,6 +79,7 @@ from training.renderer.thinking_trace import (
 )
 from training.tokenizer_identity import (
     is_code_free_model_name,
+    is_code_free_renderer_name,
     is_deepseek_v4_model_name,
     is_deepseek_v4_tokenizer_source,
     is_standard_tokenizer_renderer_name,
@@ -442,7 +443,7 @@ def populate_render_worker_state(
         tokenizer_model,
         tokenizer_revision,
         False
-        if is_code_free_model_name(renderer_name) or is_standard_tokenizer_renderer_name(renderer_name)
+        if is_code_free_renderer_name(renderer_name) or is_standard_tokenizer_renderer_name(renderer_name)
         else tokenizer_trust_remote_code,
         base_model=base_model,
     )
@@ -497,7 +498,7 @@ def _get_image_processor_with_remote_code_default(
         # preprocessing and independently checks the declared chunk length.
         return _muse_glimmer_renderer.MuseGlimmerImageTokenCounter.from_pretrained(tokenizer_model)
 
-    if renderer_name == "deepseek_v41":
+    if renderer_name == "deepseek_v41" or renderer_name in _deepseek_v41_renderer.DEEPSEEK_V41_EFFORT_RENDERERS:
         return _deepseek_v41_renderer.DeepseekV41ImageTokenCounter.from_pretrained(tokenizer_model)
 
     if renderer_name in {

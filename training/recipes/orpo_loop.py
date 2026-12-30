@@ -51,6 +51,7 @@ from fireworks.training.sdk.training_spec import (
     default_constant_schedule,
     normalize_lr_scheduler_spec,
 )
+from training.tokenizer_identity import is_code_free_renderer_name
 from training.utils import (
     DEFAULT_ADAM,
     NO_VALID_PREFERENCE_PAIRS_MESSAGE,
@@ -346,7 +347,9 @@ def main(
         tokenizer = load_tokenizer(
             cfg.tokenizer_model,
             cfg.tokenizer_revision,
-            False if resolved_renderer_name in {"deepseek_v4", "deepseek_v41"} else cfg.tokenizer_trust_remote_code,
+            False
+            if is_code_free_renderer_name(resolved_renderer_name)
+            else cfg.tokenizer_trust_remote_code,
             base_model=tokenizer_base_model,
         )
         renderer = build_renderer_from_resolved_name(

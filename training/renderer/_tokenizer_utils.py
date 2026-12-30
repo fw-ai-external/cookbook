@@ -16,7 +16,7 @@ from fireworks.training.sdk.kimi.k2_identity import get_k2_profile
 
 from training.model_defaults import qwen4_tokenizer_revision
 from training.tokenizer_identity import (
-    is_code_free_model_name,
+    is_code_free_renderer_name,
     is_kimi_k3_k31_model_name,
     is_kimi_k3_k31_tokenizer_source,
     is_minimax_m2_model_name,
@@ -161,7 +161,7 @@ def _get_hf_tokenizer(
     local_base = base_model is not None and os.path.isdir(base_model)
     base_context = None if local_base else base_model
     independent_code_free_context = any(
-        is_code_free_model_name(name)
+        is_code_free_renderer_name(name)
         or is_standard_tokenizer_model_name(name)
         or is_standard_tokenizer_renderer_name(name)
         for name in (renderer_name, base_context)
