@@ -203,6 +203,7 @@ def build_tool_prefixed_messages(
     if (
         normalized_messages
         and normalized_messages[0].get("role") == "system"
+        and not normalized_messages[0].get("tools")
         and not getattr(renderer, "_separate_system_turn_with_tools", False)
     ):
         system_message = normalized_messages.pop(0)
@@ -1375,8 +1376,14 @@ def render_messages_to_datum(
     train_on_what: str | TrainOnWhat = TrainOnWhat.ALL_ASSISTANT_MESSAGES,
     max_seq_len: int | None = None,
     include_loss_mask: bool = False,
+    tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> RenderedSupervisedDatum:
     """Render a multi-turn conversation into the shared weighted datum format.
+
+    ``tools`` is the top-level OpenAI function-calling array. It is encoded
+    through :func:`build_tool_prefixed_messages`, exactly as in
+    :func:`render_messages_to_datums`; renderers without tool-prefix support
+    drop it.
 
     When any message in the conversation carries an explicit ``weight`` or
     ``trainable`` field, ``train_on_what`` is overridden to ``CUSTOMIZED`` so
@@ -1385,9 +1392,7 @@ def render_messages_to_datum(
     prevents the cookbook from silently training on assistant turns the
     dataset author explicitly excluded.
     """
-    normalized_messages = normalize_messages(
-        messages, preserve_tool_argument_literals=renderer_preserves_tool_argument_literals(renderer)
-    )
+    normalized_messages = build_tool_prefixed_messages(messages, renderer=renderer, tools=tools)
     requested_train_on_what = parse_train_on_what(train_on_what)
     effective_train_on_what = requested_train_on_what
     if any("trainable" in m for m in normalized_messages):
@@ -1633,12 +1638,13 @@ def _render_preference_item_tokens(
     *,
     renderer: Renderer,
     tokenizer: Any,
+    tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[list[int], sdk.Datum] | None:
     if "messages" in item:
         messages = item.get("messages") or []
         if not messages:
             return None
-        rendered = render_messages_to_datum(messages, renderer=renderer)
+        rendered = render_messages_to_datum(messages, renderer=renderer, tools=tools)
         return rendered.token_ids, rendered.datum
     if isinstance(item.get("text"), str):
         token_ids = [int(x) for x in tokenizer.encode(item["text"])]
@@ -1653,10 +1659,28 @@ def render_preference_pair(
     renderer: Renderer,
     tokenizer: Any,
     max_seq_len: int | None = None,
+    tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> RenderedPreferencePair | None:
-    """Render a chosen/rejected pair through the shared tokenizer path."""
-    chosen_rendered = _render_preference_item_tokens(chosen, renderer=renderer, tokenizer=tokenizer)
-    rejected_rendered = _render_preference_item_tokens(rejected, renderer=renderer, tokenizer=tokenizer)
+    """Render a chosen/rejected pair through the shared tokenizer path.
+
+    ``tools`` is the pair's top-level OpenAI function-calling array. An item
+    may override it with its own list (including an empty one). Missing
+    or null values inherit the shared declarations. Both sides must use the
+    same tools because different prompt prefixes shift ``response_start``.
+    """
+    shared_tools = tools or []
+    chosen_tools = shared_tools if chosen.get("tools") is None else chosen["tools"]
+    rejected_tools = shared_tools if rejected.get("tools") is None else rejected["tools"]
+    if chosen_tools != rejected_tools:
+        raise DatasetError("Preference pair has different `tools` for chosen and rejected; they must be identical.")
+    # Equal dictionaries can serialize in different key orders. Render both
+    # sides from one declaration so the prefix is token-identical.
+    chosen_rendered = _render_preference_item_tokens(
+        chosen, renderer=renderer, tokenizer=tokenizer, tools=chosen_tools
+    )
+    rejected_rendered = _render_preference_item_tokens(
+        rejected, renderer=renderer, tokenizer=tokenizer, tools=chosen_tools
+    )
     if chosen_rendered is None or rejected_rendered is None:
         return None
     chosen_tokens, chosen_datum = chosen_rendered

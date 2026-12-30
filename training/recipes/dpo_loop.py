@@ -349,6 +349,7 @@ def _render_pair_worker(row: dict[str, Any]) -> dict[str, Any] | DatasetError | 
             pair["rejected"],
             renderer=_pair_worker_state["renderer"],
             tokenizer=_pair_worker_state["tokenizer"],
+            tools=pair.get("tools"),
         )
     except DatasetError as exc:
         return dataset_error_for_rendered_row(row, exc)
