@@ -90,7 +90,9 @@ def _to_msgs(v: Any) -> List[Dict[str, Any]]:
 def _input_tools(row: Dict[str, Any]) -> Any:
     """Top-level ``tools`` of an OpenAI-style preference row (row-level or ``input.tools``)."""
     inp = row.get("input")
-    return row.get("tools") or (inp.get("tools") if isinstance(inp, dict) else None)
+    if row.get("tools") is not None:
+        return row["tools"]
+    return inp.get("tools") if isinstance(inp, dict) else None
 
 
 def _with_tools(pair: Dict[str, Any], tools: Any) -> Dict[str, Any]:

@@ -190,7 +190,11 @@ def build_tool_prefixed_messages(
     system_prompt = ""
     response_format: dict[str, Any] | None = None
     has_explicit_empty_system_message = False
-    if normalized_messages and normalized_messages[0].get("role") == "system":
+    if (
+        normalized_messages
+        and normalized_messages[0].get("role") == "system"
+        and not normalized_messages[0].get("tools")
+    ):
         system_message = normalized_messages.pop(0)
         sys_content = system_message.get("content")
         raw_response_format = system_message.get("response_format")
@@ -1640,20 +1644,22 @@ def render_preference_pair(
     """Render a chosen/rejected pair through the shared tokenizer path.
 
     ``tools`` is the pair's top-level OpenAI function-calling array. An item
-    may also carry its own ``tools`` key, which takes precedence over the
-    shared value. Both sides of a pair must resolve to the same tools: the
-    declaration is part of the shared prompt prefix, and differing prefixes
-    would shift ``response_start``.
+    may override it with its own list (including an empty one). Missing
+    or null values inherit the shared declarations. Both sides must use the
+    same tools because different prompt prefixes shift ``response_start``.
     """
-    chosen_tools = chosen.get("tools") or tools
-    rejected_tools = rejected.get("tools") or tools
+    shared_tools = tools or []
+    chosen_tools = shared_tools if chosen.get("tools") is None else chosen["tools"]
+    rejected_tools = shared_tools if rejected.get("tools") is None else rejected["tools"]
     if chosen_tools != rejected_tools:
         raise DatasetError("Preference pair has different `tools` for chosen and rejected; they must be identical.")
+    # Equal dictionaries can serialize in different key orders. Render both
+    # sides from one declaration so the prefix is token-identical.
     chosen_rendered = _render_preference_item_tokens(
         chosen, renderer=renderer, tokenizer=tokenizer, tools=chosen_tools
     )
     rejected_rendered = _render_preference_item_tokens(
-        rejected, renderer=renderer, tokenizer=tokenizer, tools=rejected_tools
+        rejected, renderer=renderer, tokenizer=tokenizer, tools=chosen_tools
     )
     if chosen_rendered is None or rejected_rendered is None:
         return None

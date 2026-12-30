@@ -175,3 +175,85 @@ def test_load_preference_dataset_keeps_tools_for_every_format(tmp_path):
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     loaded = load_preference_dataset(str(path))
     assert [pair["tools"] for pair in loaded] == [TOOLS, TOOLS, TOOLS]
+
+
+def test_explicit_empty_tools_do_not_inherit_shared_declarations() -> None:
+    with pytest.raises(DatasetError, match="different `tools`"):
+        render_preference_pair(
+            {"messages": _msgs("good"), "tools": []},
+            {"messages": _msgs("bad")},
+            renderer=ToolPrefixRenderer(),
+            tokenizer=None,
+            tools=TOOLS,
+        )
+
+
+def test_tool_calls_survive_preference_rendering() -> None:
+    renderer = ToolPrefixRenderer()
+
+    def item(city: str) -> dict:
+        messages = _msgs("")
+        messages[-1]["tool_calls"] = [
+            {
+                "type": "function",
+                "id": "call_1",
+                "function": {"name": "get_weather", "arguments": json.dumps({"city": city})},
+            }
+        ]
+        return {"messages": messages}
+
+    render_preference_pair(item("Paris"), item("Rome"), renderer=renderer, tokenizer=None, tools=TOOLS)
+    assert len(renderer.calls) == 2
+    for messages, city in zip(renderer.calls, ("Paris", "Rome"), strict=True):
+        assert messages[0]["content"] == "TOOLS:get_weather"
+        (call,) = messages[-1]["tool_calls"]
+        assert call.function.name == "get_weather"
+        assert json.loads(call.function.arguments) == {"city": city}
+
+
+def test_null_tools_inherit_input_and_shared_declarations() -> None:
+    pair = normalize_preference_row(
+        {
+            "tools": None,
+            "input": {"messages": [{"role": "user", "content": "weather?"}], "tools": TOOLS},
+            "preferred_output": "Paris",
+            "non_preferred_output": "Rome",
+        }
+    )
+    assert pair is not None and pair["tools"] == TOOLS
+    renderer = ToolPrefixRenderer()
+    render_preference_pair(
+        {**pair["chosen"], "tools": None},
+        pair["rejected"],
+        renderer=renderer,
+        tokenizer=None,
+        tools=pair["tools"],
+    )
+    assert [messages[0]["content"] for messages in renderer.calls] == ["TOOLS:get_weather"] * 2
+
+
+def test_shared_tools_keep_the_first_system_declaration() -> None:
+    messages = _msgs("answer")
+    messages[0]["tools"] = [{"type": "function", "function": {"name": "other"}}]
+    renderer = ToolPrefixRenderer()
+    render_messages_to_datum(messages, renderer=renderer, tools=TOOLS)
+    prefix, system, user, assistant = renderer.calls[0]
+    assert prefix["content"] == "TOOLS:get_weather"
+    assert system == messages[0]
+
+
+def test_equal_schemas_render_in_one_key_order() -> None:
+    class OrderedRenderer(ToolPrefixRenderer):
+        def create_conversation_prefix_with_tools(self, tools: list[dict], system_prompt: str = "") -> list[Message]:
+            return [Message(role="system", content=json.dumps(tools))]
+
+    renderer = OrderedRenderer()
+    reordered = [{"type": "function", "function": dict(reversed(list(TOOLS[0]["function"].items())))}]
+    render_preference_pair(
+        {"messages": _msgs("good"), "tools": TOOLS},
+        {"messages": _msgs("bad"), "tools": reordered},
+        renderer=renderer,
+        tokenizer=None,
+    )
+    chosen, rejected = renderer.calls
+    assert chosen[0]["content"] == rejected[0]["content"]
