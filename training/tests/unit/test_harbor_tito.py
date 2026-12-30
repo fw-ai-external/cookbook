@@ -261,6 +261,28 @@ def _bundle_env(extracted: Path) -> dict[str, str]:
     }
 
 
+def test_extracted_bundle_imports_serve_dependencies(tmp_path: Path) -> None:
+    """Catch missing SDK modules before a live sidecar exits at startup."""
+    bundle = sidecar_runtime.build_sidecar_bundle(
+        _bundle_setup(tmp_path), tmp_path / "bundles"
+    )
+    extracted = _extract_bundle(bundle, tmp_path / "extracted")
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from fireworks.training.sdk import "
+                "DeploymentSampler, TITOLocalDebugConfig, "
+                "TITOLocalDebugSink, TITOFailureTraceConfig"
+            ),
+        ],
+        check=True,
+        cwd=extracted,
+        env=_bundle_env(extracted),
+    )
+
+
 def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
     setup = _bundle_setup(tmp_path)
     first = sidecar_runtime.build_sidecar_bundle(setup, tmp_path / "bundles")
@@ -287,7 +309,12 @@ def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
     assert "tokenizer/chat_template.jinja" in names
     assert not any("model_formats/" in name for name in names)
     assert "python-sdk/fireworks/training/sdk/tito/_sidecar.py" in names
+    sdk_source, _ = sidecar_runtime._source_roots()
+    if (sdk_source / "_constants.py").is_file():
+        assert "python-sdk/fireworks/training/sdk/_constants.py" in names
     assert any(name.endswith("/tito/_native.abi3.so") for name in names)
+    assert "python-sdk/fireworks/training/sdk/tito/_native_musl.abi3.so" not in names
+    assert "python-sdk/fireworks/training/sdk/tito/libgcc_s.so.1" not in names
     with zipfile.ZipFile(first.path) as archive:
         assert all(
             info.compress_type == zipfile.ZIP_LZMA for info in archive.infolist()
@@ -310,6 +337,8 @@ def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
             "-c",
             (
                 "from fireworks.training.sdk import "
+                "DeploymentSampler, TITOLocalDebugConfig, "
+                "TITOLocalDebugSink, TITOFailureTraceConfig, "
                 "TITOSidecar, TrajectoryDriftPolicy; "
                 "from training.renderer.tito import "
                 "build_sidecar_tito_renderer; "
@@ -320,6 +349,57 @@ def test_sidecar_bundle_is_deterministic_and_minimal(tmp_path) -> None:
         cwd=extracted,
         env=_bundle_env(extracted),
     )
+
+
+def test_sidecar_bundle_selects_opt_in_musl_native(tmp_path: Path, monkeypatch) -> None:
+    musl = tmp_path / "musl-native.so"
+    libgcc = tmp_path / "musl-libgcc.so"
+    musl.write_bytes(b"\x7fELFmusl-native-fixture")
+    libgcc.write_bytes(b"\x7fELFmusl-libgcc-fixture")
+    setup = _bundle_setup(tmp_path)
+    ordinary = sidecar_runtime.build_sidecar_bundle(setup, tmp_path / "bundles")
+    selected = sidecar_runtime.build_sidecar_bundle(
+        setup,
+        tmp_path / "bundles",
+        musl_native_extension=musl,
+        musl_libgcc=libgcc,
+    )
+    assert selected.digest != ordinary.digest
+    assert selected == sidecar_runtime.build_sidecar_bundle(
+        setup,
+        tmp_path / "bundles",
+        musl_native_extension=musl,
+        musl_libgcc=libgcc,
+    )
+    extracted = _extract_bundle(selected, tmp_path / "extracted")
+    native_dir = extracted / "python-sdk/fireworks/training/sdk/tito"
+    manifest = json.loads((extracted / "manifest.json").read_text())
+    assert (native_dir / "_native_musl.abi3.so").read_bytes() == musl.read_bytes()
+    assert (native_dir / "libgcc_s.so.1").read_bytes() == libgcc.read_bytes()
+    assert manifest["musl_native_sha256"] == hashlib.sha256(musl.read_bytes()).hexdigest()
+    assert manifest["musl_libgcc_sha256"] == hashlib.sha256(libgcc.read_bytes()).hexdigest()
+
+    original = (native_dir / "_native.abi3.so").read_bytes()
+    monkeypatch.setattr(sidecar_runtime, "SIDECAR_BUNDLE_ROOT", str(extracted))
+    monkeypatch.setattr(sidecar_runtime, "_python_uses_musl", lambda: False)
+    sidecar_runtime._select_native_extension(manifest)
+    assert (native_dir / "_native.abi3.so").read_bytes() == original
+    monkeypatch.setattr(sidecar_runtime, "_python_uses_musl", lambda: True)
+    sidecar_runtime._select_native_extension(manifest)
+    assert (native_dir / "_native.abi3.so").read_bytes() == musl.read_bytes()
+
+    (native_dir / "libgcc_s.so.1").write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        sidecar_runtime._select_native_extension(manifest)
+
+
+def test_sidecar_bundle_rejects_incomplete_musl_native_pair(tmp_path: Path) -> None:
+    musl = tmp_path / "musl-native.so"
+    musl.write_bytes(b"\x7fELFmusl-native-fixture")
+    with pytest.raises(ValueError, match="supplied together"):
+        sidecar_runtime.build_sidecar_bundle(
+            _bundle_setup(tmp_path), tmp_path / "bundles", musl_native_extension=musl
+        )
 
 
 # Runs the bundled entry point in a subprocess. Only the certified renderer and
