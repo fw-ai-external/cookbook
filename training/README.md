@@ -54,6 +54,8 @@ which exercises explicit optimizer selection and checks one update numerically.
 
 ## Recipes
 
+New to reinforcement learning? [RL 101](https://docs.fireworks.ai/fine-tuning/rl-101) walks through four attempts at a restaurant booking and shows how their scores guide a model update. Watch the captioned video or read the illustrated guide.
+
 | Recipe | File | What it does |
 | --- | --- | --- |
 | GRPO | `recipes/rl_loop.py` | Synchronous on-policy RL; trainer's built-in GRPO loss clipped against rollout logprobs. IGPO runs here via `prepare_batch_fn` |
