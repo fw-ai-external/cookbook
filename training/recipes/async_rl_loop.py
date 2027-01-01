@@ -74,7 +74,7 @@ from training.utils.logging import ASYNC_RL_WANDB_METRIC_STEPS, finish_metrics_o
 from training.utils.metrics import sampler_metrics, weight_sync_metrics
 from training.utils.phase_tracing import phase_span
 from training.utils.tokenizers import resolve_tokenizer_base_model
-from training.utils.rl.algorithm import grpo, server_reinforce
+from training.utils.rl.algorithm import dppo, grpo, server_reinforce
 from training.utils.rl.async_rl import (
     AsyncRLCoordinator,
     AsyncRLTelemetry,
@@ -165,6 +165,9 @@ class Config:
     max_incomplete_group_retries: int = 0
     """Rebuild a row this many times when fewer than ``min_group_size`` runs land."""
 
+    adam_eps: float = field(default=DEFAULT_ADAM["eps"], kw_only=True)
+    dppo_tv_threshold: float | None = field(default=None, kw_only=True)
+    """Use the server DPPO binary-TV objective instead of ratio clipping."""
     grad_clip_norm: float = 0.0
     """Max gradient norm for clipping. 0 disables clipping."""
     eps_clip: float = 0.2
@@ -206,6 +209,7 @@ def _run_optimizer_step(
     learning_rate: float,
 ):
     adam_kwargs = dict(DEFAULT_ADAM)
+    adam_kwargs["eps"] = config.adam_eps
     adam_kwargs["grad_clip_norm"] = config.grad_clip_norm
     adam_params = sdk.AdamParams(learning_rate=learning_rate, **adam_kwargs)
     return policy.optim_step(
@@ -249,7 +253,13 @@ async def main(
     _validate_selector(rollout_buffer_selector, cfg.sampling_steps_ahead)
     if evaluation_interval < 1:
         raise ValueError("evaluation_interval must be >= 1")
-    if cfg.reinforce is None:
+    if not 0 < cfg.adam_eps < float("inf"):
+        raise ValueError("adam_eps must be positive and finite")
+    if cfg.dppo_tv_threshold is not None:
+        if cfg.reinforce is not None or not 0 <= cfg.dppo_tv_threshold <= 1:
+            raise ValueError("DPPO-TV needs a threshold in [0, 1] and is exclusive with REINFORCE")
+        objective, policy_loss = dppo, dppo.DPPOConfig(threshold=cfg.dppo_tv_threshold)
+    elif cfg.reinforce is None:
         objective, policy_loss = grpo, grpo.GRPOConfig(eps_clip=cfg.eps_clip, eps_clip_high=cfg.eps_clip_high)
     else:
         if cfg.temperature != 1.0:
@@ -306,12 +316,13 @@ async def main(
                 "tokenizer_id": cfg.deployment.tokenizer_model,
                 "shuffle": cfg.shuffle,
                 "seed": cfg.seed,
-                "algorithm": "grpo",
+                "algorithm": "dppo_tv" if objective is dppo else "grpo",
+                "adam_eps": cfg.adam_eps,
                 "trainer_loss": f"server_{objective.LOSS_FN}",
                 **(
                     {"eps_clip": policy_loss.eps_clip, "eps_clip_high": policy_loss.upper_eps}
-                    if cfg.reinforce is None
-                    else {"loss_fn_config": server_reinforce.loss_fn_config(cfg.reinforce)}
+                    if objective is grpo
+                    else {"loss_fn_config": objective.loss_fn_config(policy_loss)}
                 ),
                 "grad_clip_norm": cfg.grad_clip_norm,
                 "lr": cfg.learning_rate,

@@ -89,6 +89,8 @@ class ModalAgent:
     cpu: float = 2
     memory: int = 4096
     mini_swe: bool = False
+    collect: Callable[[Any, dict, Attempt], Awaitable[dict[str, str]]] | None = None
+    """Optional evidence collection after CLI exit and before sandbox teardown."""
 
     async def __call__(self, row: dict, attempt: Attempt) -> dict[str, str]:
         import modal
@@ -128,6 +130,11 @@ class ModalAgent:
             files = await _drive(process.stdout, send, attempt, self.artifacts)
             if await process.wait.aio():
                 raise RuntimeError("sandbox relay failed")
+            if self.collect is not None:
+                evidence = await self.collect(sandbox, row, attempt)
+                if evidence.keys() & files.keys():
+                    raise ValueError("collector cannot replace agent artifacts")
+                files.update(evidence)
             return files
         finally:
             await sandbox.terminate.aio()

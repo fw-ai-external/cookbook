@@ -602,7 +602,8 @@ def _config(**overrides):
     )
 
 
-def test_train_group_runs_server_grpo_on_the_rollout_anchor(monkeypatch) -> None:
+@pytest.mark.parametrize("threshold", [None, 0.1])
+def test_train_group_runs_server_objective_on_the_rollout_anchor(monkeypatch, threshold) -> None:
     calls = []
 
     class FakePolicy:
@@ -630,21 +631,25 @@ def test_train_group_runs_server_grpo_on_the_rollout_anchor(monkeypatch) -> None
 
     result = _run_train_group(
         monkeypatch,
-        _config(),
+        _config(dppo_tv_threshold=threshold),
         _policy_group(),
         FakePolicy(),
     )
 
     ((server_data, loss_fn, loss_config),) = calls
-    assert loss_fn == "ppo"
-    assert loss_config == {"clip_low_threshold": 0.8, "clip_high_threshold": 1.2}
+    if threshold is None:
+        assert loss_fn == "ppo"
+        assert loss_config == {"clip_low_threshold": 0.8, "clip_high_threshold": 1.2}
+    else:
+        assert loss_fn == "dppo"
+        assert loss_config == {"divergence": "binary_tv", "threshold": threshold, "ratio_log_cap": 20.0}
     inputs = server_data[0].loss_fn_inputs
     assert inputs["logprobs"].data == pytest.approx([0.0, -0.3, -0.1])
     assert inputs["advantages"].data == [0.0, 1.0, 1.0]
     assert inputs["response_mask"].data == [0, 1, 1]
     assert result.metrics["inference_k3"] >= 0
     assert result.metrics["raw_inference_logprob_coverage"] == 1.0
-    assert result.metrics["ppo_ratio_mean"] > 0
+    assert result.metrics[f"{loss_fn}_ratio_mean"] > 0
     assert result.metrics["active_tokens"] == 2
 
 

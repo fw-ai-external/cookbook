@@ -44,13 +44,14 @@ def main():
             OPENAI_API_BASE=url, OPENAI_BASE_URL=url, OPENAI_API_KEY="sandbox"
         )
         if config["mini_swe"]:
-            path = Path.home() / ".config/mini-swe-agent/.env"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                f"OPENAI_API_BASE={url}\nOPENAI_BASE_URL={url}\n"
-                "OPENAI_API_KEY=sandbox\nMSWEA_CONFIGURED=true\n"
-                "MSWEA_GLOBAL_MODEL=openai/policy\nMSWEA_COST_TRACKING=ignore_errors\n"
+            os.environ.update(
+                MSWEA_CONFIGURED="true",
+                MSWEA_GLOBAL_MODEL="openai/policy",
+                MSWEA_COST_TRACKING="ignore_errors",
+                LITELLM_LOCAL_MODEL_COST_MAP="True",
             )
+        for name in ("NO_PROXY", "no_proxy"):
+            os.environ[name] = "127.0.0.1,localhost," + os.environ.get(name, "")
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with subprocess.Popen(
             config["argv"],

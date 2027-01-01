@@ -150,3 +150,55 @@ flags assume a single-action task. Replace them for tasks where multiple
 writes are expected. An example flag never changes the training reward.
 Malformed tool calls appear as dropped attempts with parser diagnostics
 in the review output, separate from scored trajectories.
+
+## DeepSeek terminal RL
+
+The [terminal launcher](terminal.py) adapts the dedicated settings from
+[rLLM terminal-rl](https://github.com/rllm-org/rllm/blob/a7e3e0e3f37f36fad479da6f1aca42521b4b7383/cookbooks/terminal-rl/train_fireworks_deepseek.sh).
+Run from the Cookbook checkout with the training package installed.
+
+For an offline integration test, put mini-swe-agent 2.4.7 on PATH and
+provide the local DeepSeek-V4-Flash-0731 tokenizer folder. This runs two
+scripted trajectories with the real CLI and fixed shell commands in temporary
+directories. A toy CPU parameter verifies the client DPPO gradient. The
+sampler is scripted and does not call a model. Never replace it with
+untrusted generation on the host.
+
+```sh
+python -m training.examples.rl.agentic.terminal_smoke --tokenizer /path/to/tokenizer
+```
+
+For dedicated training, install Modal 1.7.1 in the training environment.
+Both commands below print plans only. Adding `--launch` provisions paid
+Fireworks and Modal resources and calls a paid judge for successes.
+
+```sh
+python -m training.examples.rl.agentic.terminal --run-dir ./runs/sum
+python -m training.examples.rl.agentic.terminal --run-dir ./runs/terminal \
+    --tasks /path/to/tasks --full
+```
+
+The default is a generated addition task, two samples, eight turns and
+one deployment replica. Equal rewards produce zero updates by design.
+The full profile uses five epochs, 16 completions per task, 16 accepted
+groups per update, four batches of sampling headroom, up to 256 active
+rollouts, 512 turns, 32,768 output tokens per call, four deployment replicas
+and a checkpoint interval of ten. Both use the dedicated 524k B300 LoRA
+shape, rank 128, mean-centered advantages, token-mean binary-TV DPPO
+at 0.1 and Adam at 1e-4 with epsilon 1e-10. The recipe requests router
+replay based on trainer support. Sampling headroom approximates the reference
+staleness setting. Each turn uses a separate rendered prompt. Long runs
+can use substantial disk and prompt-processing capacity.
+
+Supply trusted single-container training tasks under TASK/ or TASK/VERSION/
+with task.toml, instruction.md, environment/Dockerfile and tests/test.sh.
+The image must support /app, Python 3.12, Bash and offline verification.
+The launcher sends the environment build context to Modal, adds the CLI
+and pytest, then stages verifier files after the CLI exits. It does not
+interpret Compose, custom task.toml runtime settings or install arbitrary
+verifier dependencies. Test a single task before scaling. A valid submission
+needs a binary /logs/verifier/reward.txt. Missing grades and non-submitted
+trajectories are dropped. This same-sandbox verifier is not tamper-proof.
+The independent model judge reads the task and trajectory on positive
+outcomes and flags possible cheating with zero reward penalty. Its prompt
+differs from the reference. Review outcomes before trusting results.
