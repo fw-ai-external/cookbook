@@ -59,6 +59,7 @@ TOKENIZER_MODELS: dict[str, str] = {
     "accounts/fireworks/models/kimi-k2p7-code": "moonshotai/Kimi-K2.7-Code",
     "accounts/fireworks/models/kimi-k3": "moonshotai/Kimi-K3",
     "accounts/fireworks/models/kimi-k3p1-pro": "moonshotai/Kimi-K3.1-Pro",
+    "accounts/fireworks/models/kimi-k3p2-flash": "moonshotai/Kimi-K3.2-Flash",
     "accounts/fireworks/models/llama-3p1-8b": "meta-llama/Llama-3.1-8B",
     "accounts/fireworks/models/llama-v3p1-8b-instruct": "meta-llama/Llama-3.1-8B-Instruct",
     "accounts/fireworks/models/llama-v3p1-nemotron-70b-instruct": "nvidia/Llama-3.1-Nemotron-70B-Instruct",
@@ -135,9 +136,6 @@ AMBIGUOUS_TOKENIZER_MODELS: dict[str, tuple[str, ...]] = {
     "accounts/fireworks/models/qwen3-235b-a22b-instruct-2507": ("Qwen/Qwen3-235B-A22B-Instruct-2507", "Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"),
 }
 # END GENERATED TOKENIZER MODELS
-
-# Catalog models onboarded before the manifest sweep adds them above.
-TOKENIZER_MODELS.setdefault("accounts/fireworks/models/kimi-k3p2-flash", "moonshotai/Kimi-K3.2-Flash")
 
 
 def resolve_tokenizer_model(base_model: str, tokenizer_model: str = "") -> str:

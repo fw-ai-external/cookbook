@@ -25,6 +25,7 @@ from training.examples.harbor_rl.tito._runtime_config import (
 )
 
 if TYPE_CHECKING:
+    from fireworks.training.sdk import DeploymentSampler
     from training.utils.rl.rollout.setup import RolloutSetup
 
 SIDECAR_ROOT = "/tmp/fireworks-tito-sidecar"
@@ -147,6 +148,7 @@ class TITOSidecarLaunchSpec:
     debug_min_free_bytes: int | None
     debug_redact_text: bool
     r3_store_id: str | None = None
+    replay_recipient: str | None = None
 
 
 def _source_roots() -> tuple[Path, Path]:
@@ -438,7 +440,8 @@ def build_launch_spec(
     debug_enabled = settings.debug_enabled
     return TITOSidecarLaunchSpec(
         schema_version=3,
-        r3_store_id=getattr(setup.sampler, "r3_store_id", None),
+        r3_store_id=getattr(setup.sampler, "negotiated_replay_store", getattr(setup.sampler, "r3_store_id", None)),
+        replay_recipient=getattr(setup.sampler, "replay_recipient", None),
         bundle_digest=bundle.digest,
         inference_base_url=setup.inference_base_url,
         api_key=setup.api_key,
@@ -459,6 +462,21 @@ def build_launch_spec(
         debug_min_free_bytes=_DEBUG_MIN_FREE_BYTES if debug_enabled else None,
         debug_redact_text=settings.debug_redact_text,
     )
+
+
+def _restore_replay_binding(sampler: DeploymentSampler, spec: Mapping[str, Any]) -> None:
+    # Carry the negotiated marker and recipient together. Only the SDK interprets the store format.
+    recipient = spec.get("replay_recipient")
+    if store_id := spec.get("r3_store_id"):
+        if recipient is not None:
+            sampler.negotiate_routing_matrix_format("parquet_v1", store_id, replay_recipient=recipient)
+        else:
+            # Version 3 specs and SDKs from before protected replay take only the physical store.
+            sampler.negotiate_routing_matrix_format("parquet_v1", store_id)
+    elif recipient is not None or any((spec.get("sampling_defaults") or {}).get(key) for key in (
+        "include_routing_matrix", "top_sampling_logprobs", "sampling_mask", "sample_extra_tokens"
+    )):
+        raise ValueError("Replay capture requires a sampler bound to the trainer shared store")
 
 
 def launch_spec_json(spec: TITOSidecarLaunchSpec) -> str:
@@ -616,12 +634,7 @@ async def serve(
         api_key=str(spec["api_key"]),
         tokenizer=tokenizer,
     )
-    if store_id := spec.get("r3_store_id"):
-        sampler.negotiate_routing_matrix_format("parquet_v1", store_id)
-    elif any((spec.get("sampling_defaults") or {}).get(key) for key in (
-        "include_routing_matrix", "top_sampling_logprobs", "sampling_mask", "sample_extra_tokens"
-    )):
-        raise ValueError("Replay capture requires a sampler bound to the trainer shared store")
+    _restore_replay_binding(sampler, spec)
     observer = None
     if bool(spec.get("debug_enabled")):
         observer = TITOLocalDebugSink(
