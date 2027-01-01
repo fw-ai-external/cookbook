@@ -8,7 +8,10 @@ from training.examples.rl.agentic import terminal
 
 def test_terminal_reference(tmp_path):
     cfg = terminal.config(tmp_path, True)
+    assert cfg.base_model == "accounts/fireworks/models/deepseek-v4p1-flash-1214"
+    assert cfg.deployment.tokenizer_model == "deepseek-ai/DeepSeek-V4.1-Flash-1214"
     assert cfg.trainer.training_shape_id == terminal.SHAPE
+    assert terminal.SHAPE.endswith("deepseek-v4p1-flash-1214-524k-b300-lora/versions/j8lvcr8x")
     assert cfg.deployment.replica_count == 4 and cfg.lora_rank == 128
     assert cfg.completions_per_prompt == cfg.prompt_groups_per_step == 16
     assert cfg.sampling_steps_ahead == 4

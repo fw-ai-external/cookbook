@@ -11,9 +11,9 @@ from training.recipes import async_rl_loop as recipe
 from training.utils.rl.agentic import Audit, ModalAgent, Score, agent_rollouts
 from training.utils.rl.losses import has_reward_variance
 
-MODEL = "accounts/fireworks/models/deepseek-v4-flash-0731"
-SHAPE = "accounts/fireworks/trainingShapes/deepseek-v4-flash-0731-524k-b300-lora"
-TOKENIZER = "deepseek-ai/DeepSeek-V4-Flash-0731"
+MODEL = "accounts/fireworks/models/deepseek-v4p1-flash-1214"
+SHAPE = "accounts/fireworks/trainingShapes/deepseek-v4p1-flash-1214-524k-b300-lora/versions/j8lvcr8x"
+TOKENIZER = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
 JUDGE = "accounts/fireworks/models/deepseek-v4p1-flash"
 TRAJECTORY = "/tmp/mini-trajectory.json"
 
@@ -234,7 +234,7 @@ def launch(cfg, rows, full):
             agent,
             verify,
             traces=root,
-            renderer_name="deepseek_v4",
+            renderer_name="deepseek_v41",
             max_turns=turns,
             timeout=16500 if full else 1200,
         ),

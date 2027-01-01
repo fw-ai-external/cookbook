@@ -168,7 +168,11 @@ untrusted generation on the host.
 python -m training.examples.rl.agentic.terminal_smoke --tokenizer /path/to/tokenizer
 ```
 
-For dedicated training, install Modal 1.7.1 in the training environment.
+Dedicated training uses DeepSeek V4.1 Flash 1214 with the deepseek_v41
+renderer. The 524k LoRA profile is pinned to j8lvcr8x because Fireworks
+rejected the rollout image paired with m9ez357c. Keep the training and
+rollout versions paired when upgrading. The offline fixture still uses V4.
+Install Modal 1.7.1 in the training environment.
 Both commands below print plans only. Adding `--launch` provisions paid
 Fireworks and Modal resources and calls a paid judge for successes.
 
