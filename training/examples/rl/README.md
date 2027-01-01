@@ -15,5 +15,6 @@ IGPO example) and `train_*_serverless.py` on the shared pool
 | [`experiment/sao/`](./experiment/sao/) | experimental SAO/PPO with a value-head critic | `qwen3_4b_sao.py` | — |
 | [`nemo_gym/`](./nemo_gym/) | multi-turn tool use via NeMo Gym resources/agent servers, token-exact proxy | `train.py` | — |
 
-Sandboxed agentic RL lives in [`../harbor_rl/`](../harbor_rl/). Deprecated
+For Python agents or network-isolated Modal CLIs, see [agentic](./agentic/README.md).
+Harbor sandbox integrations live in [`../harbor_rl/`](../harbor_rl/). Deprecated
 examples are in [`../archive/`](../archive/).

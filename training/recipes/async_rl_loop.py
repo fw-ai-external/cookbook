@@ -90,7 +90,7 @@ from training.utils.rl.heldout import (
 from training.utils.rl.heldout import (
     run_evaluation as evaluate_rollouts,
 )
-from training.utils.rl.losses import combine_prompt_groups
+from training.utils.rl.losses import PromptGroup, combine_prompt_groups
 from training.utils.rl.rollout.lifecycle import close_rollout_fn
 from training.utils.rl.rollout.setup import (
     DynamicFilterFn,
@@ -227,6 +227,7 @@ async def main(
     rollout_buffer_selector: RolloutBufferSelector | None = None,
     evaluation_fn: RolloutEvaluationFn | None = None,
     evaluation_interval: int = 1,
+    on_optimizer_step: Callable[[int, tuple[PromptGroup, ...], tuple[int, ...]], None] | None = None,
     rows: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Run the async RL loop with a user-supplied rollout factory.
@@ -617,6 +618,8 @@ async def main(
                         )
 
                         ckpt.last_optimizer_result = optim_result
+                        if on_optimizer_step is not None:
+                            on_optimizer_step(batch.batch_id, batch.prompt_groups, batch.submit_versions)
 
                         evaluation_step = evaluations.active_step
                         if evaluation_step is not None:

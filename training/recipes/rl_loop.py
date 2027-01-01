@@ -207,6 +207,7 @@ async def main(
     prepare_batch_fn: PrepareBatchFn | None = None,
     evaluation_fn: RolloutEvaluationFn | None = None,
     evaluation_interval: int = 1,
+    on_optimizer_step: Callable[[int, tuple[PromptGroup, ...], tuple[int, ...]], None] | None = None,
 ) -> dict[str, Any]:
     """Collect, optionally prepare, train and publish one complete on-policy batch."""
     # A completed rollout batch must not carry old-policy prefix KV into the
@@ -505,6 +506,8 @@ async def main(
                     )
                 checkpoint.last_optimizer_result = optim_result
                 step = next_step
+                if on_optimizer_step is not None:
+                    on_optimizer_step(step, tuple(prompt_groups), ())
 
                 # 3. Publish this policy before the next rollout batch.
                 with elapsed_timer("weight_sync"):

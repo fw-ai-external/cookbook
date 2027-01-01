@@ -1112,3 +1112,22 @@ def test_periodic_checkpoint_wait_leaves_event_loop_responsive(monkeypatch) -> N
         checkpoint_fn=checkpoint,
     )
     assert "checkpoint:step-1" in events
+
+
+def test_optimizer_observer_reports_realized_groups_before_publication(monkeypatch):
+    events = []
+
+    def observe(step, groups, versions):
+        assert events[-1] == "optim"
+        assert versions == ()
+        events.append(f"observed:{step}:{len(groups)}")
+
+    _run_loop(
+        monkeypatch,
+        policy=_Policy(events),
+        events=events,
+        rows=[{"id": 0}, {"id": 1}, {"id": 2}],
+        prompt_groups_per_step=2,
+        on_optimizer_step=observe,
+    )
+    assert [e for e in events if e.startswith("observed:")] == ["observed:1:2", "observed:2:1"]

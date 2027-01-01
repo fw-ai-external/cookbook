@@ -33,6 +33,7 @@ examples/             Task code + one recipe call; no loop logic
   rl/                 deepmath (text) · visual_toolbench (vision) ·
                       frozen_lake (multi-turn env) · multihop_qa (IGPO) ·
                       experiment/sao
+  rl/agentic/         Python agents and network-isolated Modal CLIs with per-attempt audit logs
   harbor_rl/          Sandboxed agentic RL: tasks/ × harnesses/ over tito/
   tools/              Standalone checkpoint, promotion and trainer utilities
   archive/            Deprecated examples, kept importable; do not extend
