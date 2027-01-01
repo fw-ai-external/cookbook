@@ -33,6 +33,7 @@ from training.renderer import kimi_k26 as _kimi_k26  # noqa: F401  (registers Ki
 from training.renderer import kimi_k27_code as _kimi_k27_code  # noqa: F401  (registers "kimi_k27_code")
 from training.renderer import kimi_k3 as _kimi_k3  # noqa: F401  (registers "kimi_k3")
 from training.renderer import kimi_k31 as _kimi_k31  # noqa: F401  (registers "kimi_k31")
+from training.renderer import kimi_k32_flash as _kimi_k32_flash  # noqa: F401  (registers "kimi_k32_flash")
 from training.renderer import minimax_m2 as _minimax_m2  # noqa: F401  (registers "minimax_m2")
 from training.renderer import minimax_m3 as _minimax_m3  # noqa: F401  (registers "minimax_m3")
 from training.renderer import mistral as _mistral  # noqa: F401  (registers "mistral")

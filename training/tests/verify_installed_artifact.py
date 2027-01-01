@@ -45,6 +45,8 @@ def main() -> None:
     modules = [
         "training.renderer._vendored.kimi_k3.encoding_k3",
         "training.renderer.tito._vendored.kimi_k31.encoding_k3",
+        "training.renderer.tito.kimi_k32_flash",
+        "training.renderer.tito._vendored.kimi_k32_flash.encoding_k32_flash",
         "training.renderer.tito.qwen4",
         "training.renderer.tito._vendored.qwen4.encoding_qwen4",
         "training.renderer._kimi_native_encoding",
@@ -78,6 +80,8 @@ def main() -> None:
         "renderer/_vendored/kimi_k3/PROVENANCE.md",
         "renderer/tito/_vendored/kimi_k31/LICENSE",
         "renderer/tito/_vendored/kimi_k31/PROVENANCE.md",
+        "renderer/tito/_vendored/kimi_k32_flash/LICENSE",
+        "renderer/tito/_vendored/kimi_k32_flash/PROVENANCE.md",
         "renderer/tito/_vendored/qwen4/LICENSE",
         "renderer/tito/_vendored/qwen4/PROVENANCE.md",
         "renderer/tito/_vendored/qwen4/encoding_qwen4.py",

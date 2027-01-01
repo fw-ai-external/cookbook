@@ -177,6 +177,13 @@ def _hf_messages_with_reasoning_parts(messages: list[dict], *, renderer_name: st
         "kimi_k31_low",
         "kimi_k31_high",
         "kimi_k31_max",
+        "kimi_k32_flash",
+        "kimi_k32_flash_disable_thinking",
+        "kimi_k32_flash_low",
+        "kimi_k32_flash_medium",
+        "kimi_k32_flash_high",
+        "kimi_k32_flash_xhigh",
+        "kimi_k32_flash_max",
     }
     if renderer_name not in supports_reasoning_parts:
         return messages

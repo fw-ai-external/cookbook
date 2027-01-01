@@ -31,6 +31,8 @@ import training.renderer.ergo as _ergo_renderer  # noqa: F401 — triggers regis
 import training.renderer.gemma4 as _gemma4_renderer  # noqa: F401 — triggers register_renderer
 import training.renderer.glm5 as _glm5_renderer  # noqa: F401 — triggers register_renderer
 import training.renderer.kimi_k3 as _kimi_k3_renderer  # noqa: F401 — triggers register_renderer
+import training.renderer.kimi_k31 as _kimi_k31_renderer  # noqa: F401 — triggers register_renderer
+import training.renderer.kimi_k32_flash as _kimi_k32_flash_renderer  # noqa: F401 — triggers register_renderer
 import training.renderer.kimi_k27_code as _kimi_k27_code_renderer  # noqa: F401 — triggers register_renderer
 import training.renderer.minimax_m2 as _minimax_m2_renderer  # noqa: F401 — triggers register_renderer
 import training.renderer.minimax_m3 as _minimax_m3_renderer  # noqa: F401 — triggers register_renderer

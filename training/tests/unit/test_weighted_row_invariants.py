@@ -143,6 +143,13 @@ _UNCOVERED_RENDERERS = {
     "muse_spark_xhigh": "same gated tokenizer and class as muse_spark, with the xhigh effort pin",
     "nemotron35_vl": "gated vision checkpoint tokenizer; private renderer QA covers the contract",
     "nemotron35_vl_disable_thinking": "same gated tokenizer as nemotron35_vl, with thinking disabled",
+    "kimi_k32_flash": "unreleased HF tokenizer; dedicated unit & HF parity tests cover weighted rows",
+    "kimi_k32_flash_disable_thinking": "same unreleased tokenizer and class as kimi_k32_flash, with thinking disabled",
+    "kimi_k32_flash_low": "same unreleased tokenizer and class as kimi_k32_flash, with the low effort pin",
+    "kimi_k32_flash_medium": "same unreleased tokenizer and class as kimi_k32_flash, with the medium effort pin",
+    "kimi_k32_flash_high": "same unreleased tokenizer and class as kimi_k32_flash, with the high effort pin",
+    "kimi_k32_flash_xhigh": "same unreleased tokenizer and class as kimi_k32_flash, with the xhigh effort pin",
+    "kimi_k32_flash_max": "same unreleased tokenizer and class as kimi_k32_flash, with the max effort pin",
 }
 
 # Renderers that cannot render ANY multi-target multi-turn row, weighted or not.

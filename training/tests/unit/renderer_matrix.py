@@ -153,6 +153,7 @@ _KIMI_K3_TOKENIZER_REVISION = "301be1b88c89c0d3a763da6301352cb8fe399e90"
 _KIMI_K31_TOKENIZER = "moonshotai/Kimi-K3.1-Pro"
 _KIMI_K31_TOKENIZER_REVISION = "d9e99b0792a5e93b78ea9bea62a68167e36ddd9e"
 _KIMI_K31_UNSUPPORTED_SCENARIOS = frozenset({"developer_first", "developer_midconversation", "developer_with_tools"})
+_KIMI_K32_FLASH_TOKENIZER = "moonshotai/Kimi-K3.2-Flash"
 # A name without digits, so the PR secret scan reads it as an identifier.
 _GLM_FLASH_REVISION = "690b705278a3a58e538fcb37c2ca8b5f9511213c"
 _DEEPSEEK_FLASH_TOKENIZER = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
@@ -732,6 +733,59 @@ RENDERER_MATRIX: list[RendererCase] = [
         trailing_hard_append_tokens=1,
         unsupported_scenarios=_KIMI_K31_UNSUPPORTED_SCENARIOS,
         local_fixture_env="KIMI_K31_MODEL_PATH",
+    ),
+    # -- Kimi K3.2 Flash ----------------------------------------------------
+    # Same XTML protocol and vocabulary as K3.1 with ``encoding_k32_flash``
+    # (continuous 1..100 effort scale + consecutive text-part merging). The
+    # default ``kimi_k32_flash`` renders 75 to match Fireworks serving when
+    # reasoning_effort is omitted; tier-pinned names match upstream mappings.
+    RendererCase(
+        renderer="kimi_k32_flash",
+        tokenizer_model=_KIMI_K32_FLASH_TOKENIZER,
+        tokenizer_trust_remote_code=True,
+        hf_kwargs={"reasoning_effort_value": 75},
+        supports_thinking=True,
+        supports_tools=True,
+        has_extension_property=True,
+        has_hf_chat_template=True,
+        supervised_hf_parity=True,
+        observation_equals_generation=True,
+        trailing_hard_append_tokens=1,
+        unsupported_scenarios=_KIMI_K31_UNSUPPORTED_SCENARIOS,
+        local_fixture_env="KIMI_K32_FLASH_MODEL_PATH",
+    ),
+    *[
+        RendererCase(
+            renderer=f"kimi_k32_flash_{effort}",
+            tokenizer_model=_KIMI_K32_FLASH_TOKENIZER,
+            tokenizer_trust_remote_code=True,
+            hf_kwargs={"reasoning_effort": effort},
+            supports_thinking=True,
+            supports_tools=True,
+            has_extension_property=True,
+            has_hf_chat_template=True,
+            supervised_hf_parity=True,
+            observation_equals_generation=True,
+            trailing_hard_append_tokens=1,
+            unsupported_scenarios=_KIMI_K31_UNSUPPORTED_SCENARIOS,
+            local_fixture_env="KIMI_K32_FLASH_MODEL_PATH",
+        )
+        for effort in ("low", "medium", "high", "xhigh", "max")
+    ],
+    RendererCase(
+        renderer="kimi_k32_flash_disable_thinking",
+        tokenizer_model=_KIMI_K32_FLASH_TOKENIZER,
+        tokenizer_trust_remote_code=True,
+        hf_kwargs={"thinking": False},
+        supports_thinking=False,
+        supports_tools=True,
+        has_extension_property=True,
+        has_hf_chat_template=True,
+        supervised_hf_parity=True,
+        observation_equals_generation=True,
+        trailing_hard_append_tokens=1,
+        unsupported_scenarios=_KIMI_K31_UNSUPPORTED_SCENARIOS,
+        local_fixture_env="KIMI_K32_FLASH_MODEL_PATH",
     ),
     # -- MiniMax M2 --------------------------------------------------------
     # Single-turn generation MATCHES the official HF MiniMax-M2 chat template

@@ -136,6 +136,9 @@ AMBIGUOUS_TOKENIZER_MODELS: dict[str, tuple[str, ...]] = {
 }
 # END GENERATED TOKENIZER MODELS
 
+# Catalog models onboarded before the manifest sweep adds them above.
+TOKENIZER_MODELS.setdefault("accounts/fireworks/models/kimi-k3p2-flash", "moonshotai/Kimi-K3.2-Flash")
+
 
 def resolve_tokenizer_model(base_model: str, tokenizer_model: str = "") -> str:
     """Use an explicit tokenizer, or the exact catalog model's default."""
