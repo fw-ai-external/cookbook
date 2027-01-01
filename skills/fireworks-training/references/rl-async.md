@@ -121,9 +121,12 @@ Bind replay captures to the training client. It supplies the shared store
 that inference writes and the trainer reads. The sampler returns compact
 Parquet references. Set `r3_ttl_seconds` to override artifact retention.
 
-Sampler wrappers must expose the underlying `r3_store_id` and the current
-`model` together after each snapshot replacement. Harbor copies that pair to
-the sidecar before it samples. Missing shared storage prevents replay capture.
+After replacing a snapshot, expose `model`, the physical `r3_store_id`,
+`negotiated_replay_store` and `replay_recipient` from the same sampler.
+Pass the negotiated store and recipient together to the sidecar before
+sampling. Keep the physical ID for validating returned file references.
+For example, when run B trains on samples from A, the model follows A
+and the replay recipient stays B. Missing shared storage prevents capture.
 
 The rollout may optionally declare any of these keyword parameters when it
 needs dataset position context: `cursor_index`, `row_index`, `epoch`,

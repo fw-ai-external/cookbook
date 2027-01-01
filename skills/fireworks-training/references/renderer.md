@@ -149,6 +149,20 @@ not be selected by the history-mode enum.
   and TITO. Saving/reloading a native bundle preserves its K3 or K3.1 chat
   profile. Both profiles share vocabulary/image special-token IDs, but use
   distinct pinned chat encoders; do not substitute one encoder for the other.
+- **Kimi K3.2 Flash**: shares K3.1's XTML framing, vocabulary/special-token IDs,
+  literal tool-argument preservation, and tool-result reordering, with the
+  hash-pinned `encoding_k32_flash.py` encoder (`moonshotai/Kimi-K3.2-Flash`,
+  catalog model `accounts/fireworks/models/kimi-k3p2-flash`). Reasoning effort
+  uses a continuous `1..100` integer scale instead of discrete tier strings:
+  `kimi_k32_flash` defaults to `75` (matching Fireworks serving when
+  `reasoning_effort` is omitted), `kimi_k32_flash_disable_thinking` disables
+  thinking, and `kimi_k32_flash_<low|medium|high|xhigh|max>` pin the upstream
+  tiers (`20`, `30`, `40`, `50`, `100`). Consecutive multipart text blocks are
+  concatenated before BPE encoding. Cookbook training and TITO are currently
+  text-only (user and tool images are rejected before batch submission; explicit
+  `KimiK31ImageTokenCounter` injection remains available for inference prompt
+  rendering). Build the fast bundle for TITO with
+  `python -m training.tokenization.kimi_k32_flash <out-dir> [--source <checkpoint-dir>]`.
 
 ### Tool calls
 - **GLM5** uses XML-ish: `<tool_call>{name}<arg_key>{k}</arg_key><arg_value>{v}</arg_value>...</tool_call>`.

@@ -1,5 +1,7 @@
 # RL examples
 
+[RL 101](https://docs.fireworks.ai/fine-tuning/rl-101) explains how a rollout becomes a training example, from scoring the final outcome to choosing which tokens contribute to the loss.
+
 Each example is task code (data, prompt, reward, rollout) handed to a recipe.
 Where both exist, `train_*.py` runs on a dedicated trainer + deployment
 (`recipes/async_rl_loop.py`; `recipes/rl_loop.py` for the strictly on-policy

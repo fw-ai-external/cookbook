@@ -16,6 +16,8 @@ from training.utils.tokenizers import needs_mistral_regex_fix
         ("Amazon-FMR/Ergo", "ergo"),
         ("moonshotai/Kimi-K3", "kimi_k3"),
         ("moonshotai/Kimi-K3.1-Pro", "kimi_k31"),
+        ("moonshotai/Kimi-K3.2-Flash", "kimi_k32_flash"),
+        ("accounts/fireworks/models/kimi-k3p2-flash", "kimi_k32_flash"),
         ("deepseek-ai/DeepSeek-V4.1-Flash", "deepseek_v41"),
         ("deepseek-ai/DeepSeek-V4.1-Flash-1214", "deepseek_v41"),
         ("zai-org/GLM-5.3", "glm53"),
@@ -44,7 +46,16 @@ def test_full_identity_not_basename_selects_renderer(model: str, renderer: str) 
 
 @pytest.mark.parametrize(
     "dirname",
-    ["opaque", "kimi_k3", "Kimi-K3.1-Pro", "DeepSeek-V4.1-Flash", "GLM-5.3", "MiniMax-M3", "Qwen3.8-27B"],
+    [
+        "opaque",
+        "kimi_k3",
+        "Kimi-K3.1-Pro",
+        "Kimi-K3.2-Flash",
+        "DeepSeek-V4.1-Flash",
+        "GLM-5.3",
+        "MiniMax-M3",
+        "Qwen3.8-27B",
+    ],
 )
 def test_local_renaming_cannot_select_a_renderer(tmp_path: Path, dirname: str) -> None:
     directory = tmp_path / dirname
@@ -53,6 +64,12 @@ def test_local_renaming_cannot_select_a_renderer(tmp_path: Path, dirname: str) -
     with pytest.raises(ValueError, match="Set Config.renderer_name explicitly"):
         resolve_renderer_name(str(directory))
     assert resolve_renderer_name(str(directory), "kimi_k3") == "kimi_k3"
+
+
+@pytest.mark.parametrize("model_type", ["kimi_k32_flash", "kimi_k32_flash_text"])
+def test_local_kimi_k32_flash_model_type_selects_renderer(tmp_path: Path, model_type: str) -> None:
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": model_type}))
+    assert resolve_renderer_name(str(tmp_path)) == "kimi_k32_flash"
 
 
 @pytest.mark.parametrize("dirname", ["opaque", "mistral", "ministral-3-3b", "Qwen3-8B"])

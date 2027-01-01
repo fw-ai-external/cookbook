@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,11 +125,28 @@ def load_sidecar_tokenizer(path: str | Path, *, renderer_name: str | None = None
 
 
 def _load_sidecar_bundle_tokenizer(path: str | Path) -> Any:
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
-
     root = Path(path)
     if not (root / "tokenizer.json").is_file():
         raise ValueError(f"TITO sidecar bundle is missing tokenizer.json: {root}")
+    if "torch" not in sys.modules and "transformers.tokenization_utils_tokenizers" not in sys.modules:
+        # lazy: transformers' GGUF helper imports torch at module import time when
+        # torch is installed, even though fast JSON tokenizers never use torch.
+        from transformers import utils as _hf_utils
+        from transformers.utils import import_utils as _hf_import_utils
+
+        saved_utils = _hf_utils.is_torch_available
+        saved_import_utils = _hf_import_utils.is_torch_available
+        _hf_utils.is_torch_available = lambda: False  # type: ignore[assignment]
+        _hf_import_utils.is_torch_available = lambda: False  # type: ignore[assignment]
+        try:
+            # lazy: import TokenizersBackend while suppressing GGUF's eager torch import.
+            from transformers.tokenization_utils_tokenizers import TokenizersBackend
+        finally:
+            _hf_utils.is_torch_available = saved_utils
+            _hf_import_utils.is_torch_available = saved_import_utils
+    else:
+        # lazy: keep sidecar module import lightweight until a bundle is loaded.
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
     return TokenizersBackend.from_pretrained(
         root, local_files_only=True, trust_remote_code=False
     )

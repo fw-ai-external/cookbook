@@ -6,6 +6,8 @@ unsupported environments before provisioning a sandbox. Training runs in
 the client process. Use the [remote sandbox performance preflight](../../../skills/fireworks-training/references/rl-agentic.md#remote-sandbox-performance-preflight)
 to measure valid rollout throughput and tail latency before increasing E2B concurrency.
 
+For the reasoning behind token-in/token-out (TITO), see [how a multi-turn agent preserves token IDs across tool calls](https://docs.fireworks.ai/fine-tuning/rl-101#first-match-the-tokens).
+
 The layers are separate so each can change on its own:
 
 | Layer | Location | Responsibility |

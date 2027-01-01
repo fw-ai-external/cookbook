@@ -90,6 +90,7 @@ The following additional text/function-tool pairs also use `full_history`:
 | `glm-5p4` | `glm54_preserve_thinking` (and `_low`, `_high`, `_max`) | `zai-org/GLM-5.4@e123c583d8cea643b7fec941d9b4b925a4ca4c2b` |
 | `qwen4-35b-a3b` | `qwen4`, `qwen4_vl` (high), `qwen4_vl_disable_thinking` (off) | `Qwen/Qwen4-35B-A3B@c93e56b88723044caa5fb44d752795e41f7a0cc8` |
 | `kimi-k3p1-pro` | `kimi_k31` | `moonshotai/Kimi-K3.1-Pro@d9e99b0792a5e93b78ea9bea62a68167e36ddd9e` |
+| `kimi-k3p2-flash` | `kimi_k32_flash` (and `_low`, `_medium`, `_high`, `_xhigh`, `_max`) | `moonshotai/Kimi-K3.2-Flash` (unpinned; pass local `--source <checkpoint-dir>` until published) |
 
 For Qwen4, [build the fast tokenizer](../../../training/renderer/README.md#qwen4-text-rl)
 with `python -m training.tokenization.qwen4 ./qwen4-fast` and pass
@@ -102,10 +103,11 @@ and Kimi pairs support text and function tools. Check tool calls, tool results,
 multi-turn history, and token alignment on your deployment before training.
 The [renderer verification guide](renderer-verification.md) covers these
 checks. For Qwen3.6-35B-A3B, validate `qwen3_6_preserved` in `full_history`
-mode on your deployment before training. For Kimi K3.1 Pro, build the
-compatible tokenizer with
-`python -m training.tokenization.kimi_k31 <out-dir>` and pass that directory
-as `--tokenizer-model`.
+mode on your deployment before training. For Kimi K3.1 Pro and Kimi K3.2 Flash,
+build the compatible tokenizer with
+`python -m training.tokenization.kimi_k31 <out-dir>` or
+`python -m training.tokenization.kimi_k32_flash <out-dir> [--source <checkpoint-dir>]`
+and pass that directory as `--tokenizer-model`.
 
 ### Host-side runtime for isolated Docker agents
 

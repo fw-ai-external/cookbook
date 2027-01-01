@@ -291,7 +291,9 @@ def test_hub_sources_skip_advisory_reads(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(tokenizer_identity, "_hub_download", unavailable)
     assert is_kimi_k3_k31_tokenizer_source(KIMI_K3_REPOSITORY) is True
     assert is_kimi_k3_k31_tokenizer_source(K31_REPOSITORY) is True
+    assert is_kimi_k3_k31_tokenizer_source("moonshotai/Kimi-K3.2-Flash") is True
     assert is_kimi_k3_k31_model_name("accounts/fireworks/models/kimi-k3p1-pro") is True
+    assert is_kimi_k3_k31_model_name("accounts/fireworks/models/kimi-k3p2-flash") is True
 
 
 def test_vendored_encoder_is_in_cookbook_artifacts() -> None:
@@ -301,7 +303,12 @@ def test_vendored_encoder_is_in_cookbook_artifacts() -> None:
     setuptools = metadata["tool"]["setuptools"]
     assert "training.renderer._vendored" in setuptools["packages"]
     assert "training.renderer._vendored.kimi_k3" in setuptools["packages"]
+    assert "training.renderer.tito._vendored.kimi_k32_flash" in setuptools["packages"]
     assert set(setuptools["package-data"]["training.renderer._vendored.kimi_k3"]) >= {
+        "LICENSE",
+        "PROVENANCE.md",
+    }
+    assert set(setuptools["package-data"]["training.renderer.tito._vendored.kimi_k32_flash"]) >= {
         "LICENSE",
         "PROVENANCE.md",
     }

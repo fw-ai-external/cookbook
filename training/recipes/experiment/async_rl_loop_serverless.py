@@ -198,6 +198,15 @@ class ServerlessSampler:
     def r3_store_id(self) -> str | None:
         return getattr(self._require_client().deployment_sampler, "r3_store_id", None)
 
+    @property
+    def negotiated_replay_store(self) -> str | None:
+        sampler = self._require_client().deployment_sampler
+        return getattr(sampler, "negotiated_replay_store", getattr(sampler, "r3_store_id", None))
+
+    @property
+    def replay_recipient(self) -> str | None:
+        return getattr(self._require_client().deployment_sampler, "replay_recipient", None)
+
     async def sample_with_prompt_tokens(self, *args: Any, **kwargs: Any) -> Any:
         async with self._lock:
             client = self._require_client()

@@ -20,6 +20,7 @@ QWEN = "accounts/fireworks/models/qwen3-8b"
     ("model", "tokenizer"),
     [
         ("glm-5p4", "zai-org/GLM-5.4"),
+        ("kimi-k3p2-flash", "moonshotai/Kimi-K3.2-Flash"),
         ("gemma-4-31b-it", "google/gemma-4-31B-it"),
         ("llama-v3p3-70b-instruct", "meta-llama/Llama-3.3-70B-Instruct"),
         ("gpt-oss-120b", "openai/gpt-oss-120b"),
